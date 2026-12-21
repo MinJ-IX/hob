@@ -96,6 +96,19 @@ function jsonEscaped(value: string): string {
   return JSON.stringify(value).slice(1, -1);
 }
 
+const FORBIDDEN_API_KEY_HEADERS = new Set(["host", "content-length", "content-type", "connection", "transfer-encoding", "upgrade", "expect", "cookie", "accept"]);
+
+/** API Key 请求头只能用普通自定义头名，不能拿 Host、Content-Type 之类协议头来放 Key。 */
+export function checkApiKeyHeader(header: string): void {
+  if (!/^[A-Za-z0-9-]+$/.test(header)) throw new Error("API Key 请求头名称无效，只能包含字母、数字和连字符。");
+  if (FORBIDDEN_API_KEY_HEADERS.has(header.toLowerCase())) throw new Error(`API Key 请求头不能使用 ${header}。`);
+}
+
+function fillTemplate(template: string, query: string, count: number, escape: (value: string) => string): string {
+  // 单次扫描替换，搜索词里带 {count} 之类字样也不会被二次改写
+  return template.replace(/\{(query|count)\}/g, (_, key: string) => (key === "query" ? escape(query) : String(count)));
+}
+
 function errorDetail(rawText: string, apiKey: string): string {
   let detail = "";
   const trimmed = rawText.trim();
@@ -116,9 +129,7 @@ export function buildCustomSearchRequest(provider: SearchProviderSetting, apiKey
   const endpoint = provider.baseUrl?.trim();
   if (!endpoint) throw new Error("自定义搜索服务商未填写服务地址。");
   const method = provider.method === "POST" ? "POST" : "GET";
-  const url = endpoint
-    .replaceAll("{query}", encodeURIComponent(query))
-    .replaceAll("{count}", String(count));
+  const url = fillTemplate(endpoint, query, count, encodeURIComponent);
   const parsed = normalizeHttpUrl(url);
   if (!parsed) throw new Error("自定义搜索服务地址无效，仅支持 http 和 https。");
   if (method === "GET" && !endpoint.includes("{query}")) throw new Error("自定义搜索服务地址需要包含 {query} 占位符。");
@@ -127,12 +138,13 @@ export function buildCustomSearchRequest(provider: SearchProviderSetting, apiKey
   if (method === "POST") {
     const template = provider.body?.trim() || DEFAULT_CUSTOM_SEARCH_BODY;
     if (!template.includes("{query}") && !endpoint.includes("{query}")) throw new Error("自定义搜索的请求体或服务地址需要包含 {query} 占位符。");
-    body = template.replaceAll("{query}", jsonEscaped(query)).replaceAll("{count}", String(count));
+    body = fillTemplate(template, query, count, jsonEscaped);
     try { JSON.parse(body); } catch { throw new Error("自定义搜索请求体不是有效的 JSON。"); }
     headers["Content-Type"] = "application/json";
   }
   if (apiKey) {
     const header = provider.apiKeyHeader?.trim() || "Authorization";
+    checkApiKeyHeader(header);
     const prefix = provider.apiKeyPrefix !== undefined ? provider.apiKeyPrefix : header.toLowerCase() === "authorization" ? "Bearer " : "";
     headers[header] = `${prefix}${apiKey}`;
   }

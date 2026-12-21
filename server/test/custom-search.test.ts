@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { normalizeSearch, type SearchProviderSetting } from "../../shared/search.ts";
 import { buildCustomSearchRequest, createCustomSearchProvider, parseCustomSearchResults } from "../src/custom-search.ts";
 import { WebSearch } from "../src/search.ts";
-import { writeSecret } from "../src/secrets.ts";
+import { readSecrets, writeSecret } from "../src/secrets.ts";
 import { createApp } from "../src/http.ts";
 import { makeHob } from "./helpers.ts";
 
@@ -41,6 +41,16 @@ describe("自定义联网搜索", () => {
     expect(post.init.body).toBe('{"query":"a\\"b","count":3}');
     expect(() => buildCustomSearchRequest({ ...custom, baseUrl: "https://search.example.test/api" }, "", "q", 3)).toThrow("{query}");
     expect(() => buildCustomSearchRequest({ ...custom, baseUrl: "ftp://x/{query}" }, "", "q", 3)).toThrow("http");
+    // 搜索词里带 {count} 时按字面量替换，不会被二次改写
+    const tricky = buildCustomSearchRequest(custom, "", "x{count}", 3);
+    expect(tricky.url).toBe("https://search.example.test/api?q=x%7Bcount%7D&limit=3");
+    const trickyPost = buildCustomSearchRequest({ ...custom, method: "POST", baseUrl: "https://search.example.test/api", body: '{"query":"{query}","count":{count}}' }, "", "x{count}", 3);
+    expect(trickyPost.init.body).toBe('{"query":"x{count}","count":3}');
+    // API Key 请求头只接受普通头名，协议头和敏感头拒绝
+    expect(() => buildCustomSearchRequest({ ...custom, apiKeyHeader: "X Bad" }, "k", "q", 3)).toThrow("请求头名称无效");
+    for (const header of ["Host", "Content-Type", "Content-Length", "Cookie", "Accept"]) {
+      expect(() => buildCustomSearchRequest({ ...custom, apiKeyHeader: header }, "k", "q", 3)).toThrow(`不能使用 ${header}`);
+    }
   });
 
   it("解析自动识别的响应与显式字段路径", () => {
@@ -88,12 +98,47 @@ describe("自定义联网搜索", () => {
       expect(hob.runtime.settings.settings.search.find((p) => p.name === "custom:1")).toMatchObject({ label: "我的搜索", baseUrl: custom.baseUrl });
       const view = await (await app.request("/api/search", { headers: { cookie } })).json() as { providers: { name: string; keyConfigured: boolean }[] };
       expect(view.providers.find((p) => p.name === "custom:1")?.keyConfigured).toBe(true);
-      const tested = await (await app.request("/api/search/test", { method: "POST", headers, body: JSON.stringify({ name: "custom:1", setting: { baseUrl: "https://other.test/search?q={query}", responsePath: "results" } }) })).json();
+      // 改了地址却没重填 Key：不拿旧 Key 去测新地址
+      const blocked = await (await app.request("/api/search/test", { method: "POST", headers, body: JSON.stringify({ name: "custom:1", setting: { baseUrl: "https://other.test/search?q={query}", responsePath: "results" } }) })).json();
+      expect(blocked).toEqual({ ok: false, error: "服务地址或 API Key 请求头已修改，请重新填写 API Key 后再测试。" });
+      const tested = await (await app.request("/api/search/test", { method: "POST", headers, body: JSON.stringify({ name: "custom:1", apiKey: "new-key", setting: { baseUrl: "https://other.test/search?q={query}", responsePath: "results" } }) })).json();
       expect(tested).toEqual({ ok: true, count: 1 });
       expect(fetchMock.mock.calls[0][0]).toBe("https://other.test/search?q=hob");
+      expect((fetchMock.mock.calls[0][1]?.headers as Record<string, string>).Authorization).toBe("Bearer new-key");
       const provider = createCustomSearchProvider(custom, "secret-key");
       const res = await provider.search("q", 3);
       expect(res.results[0].title).toBe("T");
+    } finally { fetchMock.mockRestore(); hob.close(); }
+  });
+
+  it("测试搜索只覆盖传入的字段，删除自定义服务商时同步清掉密钥", async () => {
+    const hob = makeHob();
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(JSON.stringify({ results: [{ title: "T", url: "https://t.test", snippet: "S" }] }), { status: 200, headers: { "content-type": "application/json" } }));
+    try {
+      const app = createApp(hob.runtime, { home: hob.home });
+      const login = await app.request("/api/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ password: "test" }) });
+      const cookie = login.headers.get("set-cookie")!.split(";")[0];
+      const headers = { cookie, "content-type": "application/json" };
+      const saved: SearchProviderSetting = { name: "custom:2", enabled: true, label: "POST 搜索", baseUrl: "https://a.test/api", method: "POST", body: '{"q":"{query}"}', apiKeyHeader: "X-Key", apiKeyPrefix: "" };
+      let revision = hob.runtime.settings.get().revision;
+      const put = await app.request("/api/search", { method: "PUT", headers, body: JSON.stringify({ revision, providers: [saved], keys: { "custom:2": "secret-key" } }) });
+      expect(put.status).toBe(200);
+      expect(readSecrets(hob.home)["search:custom:2"]).toBe("secret-key");
+      // 只传 baseUrl 和 responsePath 时，已保存的 method/body/请求头前缀照旧生效
+      revision = hob.runtime.settings.get().revision;
+      const tested = await (await app.request("/api/search/test", { method: "POST", headers, body: JSON.stringify({ name: "custom:2", apiKey: "k2", setting: { baseUrl: "https://b.test/api", responsePath: "results" } }) })).json();
+      expect(tested).toEqual({ ok: true, count: 1 });
+      expect(fetchMock.mock.calls[0][0]).toBe("https://b.test/api");
+      expect(fetchMock.mock.calls[0][1]?.method).toBe("POST");
+      expect(fetchMock.mock.calls[0][1]?.body).toBe('{"q":"hob"}');
+      expect((fetchMock.mock.calls[0][1]?.headers as Record<string, string>)["X-Key"]).toBe("k2");
+      // 保存时拒绝非法或敏感的 API Key 请求头
+      const badHeader = await app.request("/api/search", { method: "PUT", headers, body: JSON.stringify({ revision, providers: [{ ...saved, apiKeyHeader: "Host" }] }) });
+      expect(badHeader.status).toBe(400);
+      // 删掉服务商后密钥一起清掉
+      const removed = await app.request("/api/search", { method: "PUT", headers, body: JSON.stringify({ revision, providers: [] }) });
+      expect(removed.status).toBe(200);
+      expect(readSecrets(hob.home)["search:custom:2"]).toBeUndefined();
     } finally { fetchMock.mockRestore(); hob.close(); }
   });
 });

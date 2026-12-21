@@ -86,6 +86,7 @@ import { sanitizeErrorSummary, sanitizeModelErrorMessage } from "./text.ts";
 import type { HobRuntime } from "./runtime.ts";
 import { WebSearch } from "./search.ts";
 import { readSecrets, writeSecret } from "./secrets.ts";
+import { checkApiKeyHeader } from "./custom-search.ts";
 import { generalSkillsDir, skillViews } from "./skills.ts";
 import { THINKING_LEVELS } from "../../shared/thinking.ts";
 
@@ -845,6 +846,13 @@ export function updateSearchSettings(
   keys?: Record<string, unknown>,
 ): SettingsFile {
   if (!Array.isArray(providers)) throw new SettingsActionError("联网搜索配置无效。", 400);
+  for (const item of providers) {
+    if (!item || typeof item !== "object") continue;
+    const { name, apiKeyHeader } = item as { name?: unknown; apiKeyHeader?: unknown };
+    if (typeof name === "string" && isCustomSearchProvider(name) && typeof apiKeyHeader === "string" && apiKeyHeader.trim()) {
+      try { checkApiKeyHeader(apiKeyHeader.trim()); } catch (error) { throw new SettingsActionError(error instanceof Error ? error.message : String(error), 400); }
+    }
+  }
   const settings = ctx.runtime.settings.setSearch(revision, providers);
   if (!settings) throw new SettingsActionError(CONFLICT_ERROR, 409);
   if (keys) {
@@ -853,6 +861,12 @@ export function updateSearchSettings(
       if (!KEYED_SEARCH_PROVIDERS.includes(name as BuiltinSearchProviderName) && !isCustomSearchProvider(name)) continue;
       writeSecret(ctx.home, `search:${name}`, value.trim());
     }
+  }
+  // 删掉的自定义服务商连同密钥一起清掉，免得以后复用同名时旧 Key 被悄悄带给新地址
+  const customNames = new Set<string>(settings.settings.search.map((p) => p.name).filter(isCustomSearchProvider));
+  for (const secretKey of Object.keys(readSecrets(ctx.home))) {
+    if (!secretKey.startsWith("search:custom:")) continue;
+    if (!customNames.has(secretKey.slice("search:".length))) writeSecret(ctx.home, secretKey, "");
   }
   ctx.releaseSessions();
   emitSettingsChanged(ctx);
@@ -867,17 +881,19 @@ export async function testSearchProvider(
   const customPatch: Partial<SearchProviderSetting> = {};
   if (saved && isCustomSearchProvider(saved.name) && input.setting && typeof input.setting === "object") {
     const patch = input.setting;
+    const has = (key: string) => Object.prototype.hasOwnProperty.call(patch, key);
     const text = (key: string) => typeof patch[key] === "string" ? (patch[key] as string).trim() || undefined : undefined;
-    customPatch.label = text("label");
-    customPatch.baseUrl = text("baseUrl");
-    customPatch.method = patch.method === "POST" ? "POST" : undefined;
-    customPatch.body = text("body");
-    customPatch.apiKeyHeader = text("apiKeyHeader");
-    customPatch.apiKeyPrefix = typeof patch.apiKeyPrefix === "string" && patch.apiKeyPrefix ? patch.apiKeyPrefix : undefined;
-    customPatch.responsePath = text("responsePath");
-    customPatch.titlePath = text("titlePath");
-    customPatch.urlPath = text("urlPath");
-    customPatch.snippetPath = text("snippetPath");
+    // 只覆盖这次传入的字段，没传的沿用已保存的值
+    if (has("label")) customPatch.label = text("label");
+    if (has("baseUrl")) customPatch.baseUrl = text("baseUrl");
+    if (has("method")) customPatch.method = patch.method === "POST" ? "POST" : undefined;
+    if (has("body")) customPatch.body = text("body");
+    if (has("apiKeyHeader")) customPatch.apiKeyHeader = text("apiKeyHeader");
+    if (has("apiKeyPrefix")) customPatch.apiKeyPrefix = typeof patch.apiKeyPrefix === "string" ? patch.apiKeyPrefix : undefined;
+    if (has("responsePath")) customPatch.responsePath = text("responsePath");
+    if (has("titlePath")) customPatch.titlePath = text("titlePath");
+    if (has("urlPath")) customPatch.urlPath = text("urlPath");
+    if (has("snippetPath")) customPatch.snippetPath = text("snippetPath");
   }
   const provider = saved && {
     ...saved,
@@ -887,6 +903,13 @@ export async function testSearchProvider(
     ...(saved.name === "openai" && typeof input.model === "string" ? { model: input.model.trim() || undefined } : {}),
   };
   if (!provider) return { ok: false, error: "服务商不存在。" };
+  // 改了服务地址或 Key 请求头又没重填 Key 时，不能拿已存的旧 Key 去测新地址
+  if (saved && isCustomSearchProvider(saved.name) && !(typeof input.apiKey === "string" && input.apiKey.trim())) {
+    const hasSavedKey = Boolean(readSecrets(ctx.home)[`search:${provider.name}`]);
+    const addressChanged = (provider.baseUrl ?? "") !== (saved.baseUrl ?? "");
+    const headerChanged = (provider.apiKeyHeader ?? "") !== (saved.apiKeyHeader ?? "");
+    if (hasSavedKey && (addressChanged || headerChanged)) return { ok: false, error: "服务地址或 API Key 请求头已修改，请重新填写 API Key 后再测试。" };
+  }
   try {
     const overrides = typeof input.apiKey === "string" && input.apiKey.trim()
       ? { [`search:${provider.name}`]: input.apiKey.trim() }
