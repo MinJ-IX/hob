@@ -1989,7 +1989,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
   });
 
   app.post("/api/search/test", async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as { name?: string; baseUrl?: string; apiKey?: string; providerId?: string; model?: string };
+    const body = (await c.req.json().catch(() => ({}))) as { name?: string; baseUrl?: string; apiKey?: string; providerId?: string; model?: string; setting?: Record<string, unknown> };
     return c.json(await testSearchProvider(settingsCtx, body));
   });
 

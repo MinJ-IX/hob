@@ -24,7 +24,7 @@ import {
 import { FEED_DAILY_LIMITS, FEED_SEARCH_BUDGETS, feedSettings } from "../../shared/feed.ts";
 import { setLocale, t } from "../../shared/i18n.ts";
 import { PROACTIVE_DAILY_LIMITS, PROACTIVE_INTERVALS, proactiveSettings } from "../../shared/proactive.ts";
-import { KEYED_SEARCH_PROVIDERS, SEARCH_PROVIDERS, type SearchProviderName } from "../../shared/search.ts";
+import { isCustomSearchProvider, KEYED_SEARCH_PROVIDERS, SEARCH_PROVIDERS, type BuiltinSearchProviderName, type SearchProviderName, type SearchProviderSetting } from "../../shared/search.ts";
 import type {
   BackupSaveBody,
   BackupSettings,
@@ -848,10 +848,10 @@ export function updateSearchSettings(
   const settings = ctx.runtime.settings.setSearch(revision, providers);
   if (!settings) throw new SettingsActionError(CONFLICT_ERROR, 409);
   if (keys) {
-    for (const name of KEYED_SEARCH_PROVIDERS) {
-      if (typeof keys[name] === "string") {
-        writeSecret(ctx.home, `search:${name}`, (keys[name] as string).trim());
-      }
+    for (const [name, value] of Object.entries(keys)) {
+      if (typeof value !== "string") continue;
+      if (!KEYED_SEARCH_PROVIDERS.includes(name as BuiltinSearchProviderName) && !isCustomSearchProvider(name)) continue;
+      writeSecret(ctx.home, `search:${name}`, value.trim());
     }
   }
   ctx.releaseSessions();
@@ -861,12 +861,28 @@ export function updateSearchSettings(
 
 export async function testSearchProvider(
   ctx: SettingsAreaContext,
-  input: { name?: string; baseUrl?: string; apiKey?: string; providerId?: string; model?: string },
+  input: { name?: string; baseUrl?: string; apiKey?: string; providerId?: string; model?: string; setting?: Record<string, unknown> },
 ): Promise<{ ok: true; count: number } | { ok: false; error: string }> {
   const saved = ctx.runtime.settings.settings.search.find((p) => p.name === input.name);
+  const customPatch: Partial<SearchProviderSetting> = {};
+  if (saved && isCustomSearchProvider(saved.name) && input.setting && typeof input.setting === "object") {
+    const patch = input.setting;
+    const text = (key: string) => typeof patch[key] === "string" ? (patch[key] as string).trim() || undefined : undefined;
+    customPatch.label = text("label");
+    customPatch.baseUrl = text("baseUrl");
+    customPatch.method = patch.method === "POST" ? "POST" : undefined;
+    customPatch.body = text("body");
+    customPatch.apiKeyHeader = text("apiKeyHeader");
+    customPatch.apiKeyPrefix = typeof patch.apiKeyPrefix === "string" && patch.apiKeyPrefix ? patch.apiKeyPrefix : undefined;
+    customPatch.responsePath = text("responsePath");
+    customPatch.titlePath = text("titlePath");
+    customPatch.urlPath = text("urlPath");
+    customPatch.snippetPath = text("snippetPath");
+  }
   const provider = saved && {
     ...saved,
-    ...(typeof input.baseUrl === "string" ? { baseUrl: input.baseUrl.trim() || undefined } : {}),
+    ...customPatch,
+    ...(typeof input.baseUrl === "string" && !isCustomSearchProvider(saved.name) ? { baseUrl: input.baseUrl.trim() || undefined } : {}),
     ...(saved.name === "openai" && typeof input.providerId === "string" ? { providerId: input.providerId.trim() || undefined } : {}),
     ...(saved.name === "openai" && typeof input.model === "string" ? { model: input.model.trim() || undefined } : {}),
   };
@@ -1801,7 +1817,7 @@ const SEARCH_AREA: SettingsArea = {
       name: "providers",
       label: "联网搜索服务商",
       type: "array",
-      description: `服务商数组，按优先级排序；每项为 { name (${SEARCH_PROVIDERS.join("|")}), enabled, baseUrl?, providerId?, model? }`,
+      description: `服务商数组，按优先级排序；每项为 { name (${SEARCH_PROVIDERS.join("|")} 或 custom:<自定义标识>), enabled, baseUrl?, providerId?, model?, label?, method? (GET|POST), body?, apiKeyHeader?, apiKeyPrefix?, responsePath?, titlePath?, urlPath?, snippetPath? }`,
       options: [...SEARCH_PROVIDERS],
     },
   ],
@@ -1821,15 +1837,26 @@ const SEARCH_AREA: SettingsArea = {
         ? { ...p, ...inspectOpenAISearchStatus(p, modelProviders, keys) }
         : { ...p, keyConfigured: Boolean(keys[`search:${p.name}`]) }
     ));
+    const customSecrets = ctx.runtime.settings.settings.search
+      .filter((p) => isCustomSearchProvider(p.name))
+      .map((p) => ({
+        field: `key:${p.name}`,
+        label: `联网搜索「${p.label || p.name}」API Key`,
+        configured: Boolean(keys[`search:${p.name}`]),
+        description: `使用 request_secret(area="search", field="key:${p.name}", reason="...") 请用户填写`,
+      }));
     return {
       values: { providers: list },
       // webrouter 不用 Key，不列出它的密钥字段。
-      secrets: KEYED_SEARCH_PROVIDERS.map((name) => ({
-        field: `key:${name}`,
-        label: `联网搜索「${name}」API Key`,
-        configured: Boolean(keys[`search:${name}`]),
-        description: `使用 request_secret(area="search", field="key:${name}", reason="...") 请用户填写`,
-      })),
+      secrets: [
+        ...KEYED_SEARCH_PROVIDERS.map((name) => ({
+          field: `key:${name}`,
+          label: `联网搜索「${name}」API Key`,
+          configured: Boolean(keys[`search:${name}`]),
+          description: `使用 request_secret(area="search", field="key:${name}", reason="...") 请用户填写`,
+        })),
+        ...customSecrets,
+      ],
     };
   },
   update: async (ctx, changes) => {
@@ -2559,10 +2586,12 @@ export async function resolveSecretField(
 
   if (area.id === "search") {
     const name = field.startsWith("key:") ? field.slice(4).trim() : field;
-    if (!KEYED_SEARCH_PROVIDERS.includes(name as SearchProviderName)) {
-      throw new SettingsActionError(`search 的 field 请写成 key:<服务商名>，可选：${KEYED_SEARCH_PROVIDERS.map((n) => `key:${n}`).join("、")}。`, 400);
+    const custom = ctx.runtime.settings.settings.search.find((p) => p.name === name && isCustomSearchProvider(p.name));
+    if (!KEYED_SEARCH_PROVIDERS.includes(name as BuiltinSearchProviderName) && !custom) {
+      const customNames = ctx.runtime.settings.settings.search.filter((p) => isCustomSearchProvider(p.name)).map((p) => `key:${p.name}`);
+      throw new SettingsActionError(`search 的 field 请写成 key:<服务商名>，可选：${[...KEYED_SEARCH_PROVIDERS.map((n) => `key:${n}`), ...customNames].join("、")}。`, 400);
     }
-    return { area, field: `key:${name}`, label: `联网搜索「${name}」的 API Key` };
+    return { area, field: `key:${name}`, label: `联网搜索「${custom ? custom.label || name : name}」的 API Key` };
   }
 
   if (area.id === "desktop") {

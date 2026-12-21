@@ -92,7 +92,7 @@ function sectionKeywords(id: SettingsSection): string {
     case "knowledge":
       return [t("知识库"), t("向量模型"), t("服务地址"), t("模型名称"), "knowledge embedding vector"].join(" ");
     case "search":
-      return [t("联网搜索"), t("已启用"), t("其他服务商"), t("选择服务商"), t("服务商来源"), t("模型名称"), t("服务地址"), "search web searxng exa tavily brave"].join(" ");
+      return [t("联网搜索"), t("已启用"), t("其他服务商"), t("选择服务商"), t("服务商来源"), t("模型名称"), t("服务地址"), t("自定义搜索"), "search web searxng exa tavily brave custom"].join(" ");
     case "skills":
       return [t("技能"), t("Hob 的技能"), t("Lore 技能"), t("本机技能"), t("导入技能"), "skills claude codex"].join(" ");
     case "desktop":
