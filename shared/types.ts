@@ -578,6 +578,8 @@ export interface ModelSettings {
   suggest?: ModelPick;
   /** 各后台分类单独选的模型：未设时辅助、主动联系跟随对话模型，动态跟随任务执行模型，整理跟随当前会话模型 */
   background?: BackgroundModelSettings;
+  /** 视图模型：主模型（对话或任务）不能看图时，先把图片交给它转成文字描述；不设表示不启用 */
+  vision?: ModelPick;
   thinkingChoice?: "auto" | "fixed"; // 缺省 auto：助手按任务选择；fixed：使用模型默认档
   /** 压缩方式：缺省（旧设置文件没有这个字段）按智能压缩；每次判断要不要压缩时现读，切换对已打开的会话生效。 */
   compaction?: CompactionMode;
@@ -2480,7 +2482,7 @@ export interface UsageSettings {
 /**
  * 用量的来源：助手自己的对话、任务的会话，以及后台功能自己调模型的那几种。
  * 对话、任务、沉淀技能、定时任务、会话压缩和动态从会话文件统计；主动联系按轮次标记统计；
- * 推荐提问、首页推荐、话题起名、头像标志物、头像构思记在 system/background-usage.jsonl。
+ * 推荐提问、首页推荐、话题起名、头像标志物、头像构思和视图模型描述图片记在 system/background-usage.jsonl。
  */
 export type UsageSource =
   | "chat"
@@ -2494,7 +2496,8 @@ export type UsageSource =
   | "home"
   | "topic-name"
   | "look"
-  | "avatar-cast";
+  | "avatar-cast"
+  | "vision";
 
 export type UsageRange = "today" | "week" | "month" | "all";
 export type UsageGranularity = "day" | "month";

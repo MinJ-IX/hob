@@ -40,6 +40,7 @@ import { boundKnowledge, findKnowledgeTool, searchKnowledgeTool } from "./knowle
 import { pluginCommandToolsForAssistant, pluginToolDisplayNames, pluginToolsForAssistant, type PluginToolOptions } from "./plugin-host.ts";
 import { engineDir } from "./config.ts";
 import { jobModel, assistantForPlace, compactionSummaryOptions } from "./models.ts";
+import { describeImages } from "./vision.ts";
 import { duration, jobProcessLines, reviewedSkillsText } from "./job-view.ts";
 import { overviewTool } from "./overview.ts";
 import { buildWorkerPrompt, type Abilities, type PromptSettings } from "./prompt.ts";
@@ -1040,7 +1041,13 @@ export class JobManager {
       worker.queued.push(step);
       this.emitStep(running.id, step);
     }
-    const images = followUp === undefined ? imageContents(running.inputs) : [];
+    let images = followUp === undefined ? imageContents(running.inputs) : [];
+    let visionNote = "";
+    if (images.length && !session.model?.input.includes("image")) {
+      // 任务模型看不了图：选了视图模型就先把图片转成文字描述，没选就照旧只留附件路径
+      visionNote = (await describeImages(this.runtime, job.assistantId, images)) ?? "";
+      images = [];
+    }
 
     session.subscribe((event) => {
       if (worker.stopped) return;
@@ -1160,7 +1167,7 @@ export class JobManager {
     });
 
     const inputFiles = running.inputs?.length ? `附带文件：\n${running.inputs.map((file) => `- ${file}`).join("\n")}` : "";
-    const instruction = followUp ?? [running.instruction, inputFiles, this.afterBrief(running)].filter(Boolean).join("\n\n");
+    const instruction = followUp ?? [running.instruction, inputFiles, this.afterBrief(running), visionNote].filter(Boolean).join("\n\n");
     void session
       .prompt(instruction, images.length ? { images } : undefined)
       .catch(async (error: unknown) => {

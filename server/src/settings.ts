@@ -235,6 +235,12 @@ function normalizeModels(raw: unknown, base: ModelSettings): ModelSettings {
     if (chosen) background[category] = chosen;
   }
   const suggest = background.assist;
+  let vision: ModelPick | undefined;
+  if (input.vision !== undefined) {
+    vision = normalizeBgPick(input.vision, "off");
+  } else if (base.vision && roster.some((entry) => entry.ref === base.vision!.ref)) {
+    vision = base.vision;
+  }
   const thinking = input.thinking === undefined ? undefined : normalizeThinking(input.thinking);
   return {
     roster,
@@ -242,6 +248,7 @@ function normalizeModels(raw: unknown, base: ModelSettings): ModelSettings {
     work,
     ...(suggest !== undefined ? { suggest } : {}),
     ...(Object.keys(background).length ? { background } : {}),
+    ...(vision ? { vision } : {}),
     ...(input.thinkingChoice === "auto" || input.thinkingChoice === "fixed" ? { thinkingChoice: input.thinkingChoice } : {}),
     ...(input.compaction === "basic" ? { compaction: "basic" } : {}),
     ...(thinking ? { thinking } : {}),
@@ -643,6 +650,9 @@ export class SettingsStore {
         }
       }
     }
+    if (models.vision !== undefined && models.vision !== null && (typeof models.vision !== "object" || Array.isArray(models.vision))) {
+      throw new Error("视图模型配置格式无效。");
+    }
     const nextBackground = mergeBackgroundModels(current.models, models);
     const merged = normalize(
       {
@@ -656,6 +666,7 @@ export class SettingsStore {
           conversation: models.conversation ?? current.models.conversation,
           work: models.work ?? current.models.work,
           background: nextBackground ?? {},
+          ...(models.vision !== undefined ? { vision: models.vision } : current.models.vision ? { vision: current.models.vision } : {}),
           thinkingChoice: models.thinkingChoice ?? current.models.thinkingChoice,
           compaction: models.compaction ?? current.models.compaction,
           ...((models.thinking ?? current.models.thinking) ? { thinking: models.thinking ?? current.models.thinking } : {}),

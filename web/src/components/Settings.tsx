@@ -3409,6 +3409,7 @@ function useModelSettings() {
     [
       models.conversation.ref === ref ? t("对话") : null,
       models.work.ref === ref ? t("任务执行") : null,
+      models.vision?.ref === ref ? t("视图模型") : null,
       ...BACKGROUND_MODEL_CATEGORIES.map((category) =>
         savedBackgroundModel(models, category)?.ref === ref ? backgroundCategoryLabel(category) : null,
       ),
@@ -3499,6 +3500,11 @@ function ModelsHome({ view, providerNames = {} }: { view: ModelsView; providerNa
     );
   };
 
+  const visionRef = models.vision?.ref ?? "";
+  const visionOptions = [
+    { value: "", text: t("关闭（不启用）") },
+    ...pickOptions(visionRef).filter((option) => option.value !== "" && (byRef.get(option.value)?.input.includes("image") || !byRef.has(option.value))),
+  ];
   return (
     <>
       <PageHead title={t("模型")} desc={t("可用模型来自「服务商」，默认模型从可用模型中选择。")} />
@@ -3509,8 +3515,20 @@ function ModelsHome({ view, providerNames = {} }: { view: ModelsView; providerNa
         <div className="group-card settings-card">
           {role("conversation", t("对话"), t("对话模型"))}
           {role("work", t("任务执行"), t("默认任务模型"))}
+          <div className="mline">
+            <span className="k">{t("视图模型")}</span>
+            <span className="vals">
+              <ValuePick
+                value={visionRef}
+                label={t("视图模型")}
+                options={visionOptions}
+                onChange={(ref) => save({ vision: ref ? { ref, thinking: fitThinking(byRef.get(ref), "off") } : { ref: "", thinking: "off" } })}
+              />
+            </span>
+          </div>
         </div>
         <div className="note">{t("助手分派任务时未指定模型，使用任务执行的模型。")}</div>
+        <div className="note">{t("视图模型：对话或任务的模型不能看图时，先把图片交给它转成文字描述；不选则不启用。")}</div>
         <div className="lbl">{t("任务的思考档")}</div>
         <Seg items={[{ key: "auto", label: t("助手按任务选择") }, { key: "fixed", label: t("固定使用默认档") }]} value={models.thinkingChoice ?? "auto"} onChange={(thinkingChoice) => save({ thinkingChoice })} />
         <div className="note">{t("按任务选择时，助手会给简单的活用低档、复杂的活用高档；固定时一律使用上面设置的默认档。")}</div>

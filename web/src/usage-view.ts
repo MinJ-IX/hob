@@ -33,6 +33,7 @@ export const USAGE_SOURCES: UsageSource[] = [
   "topic-name",
   "look",
   "avatar-cast",
+  "vision",
 ];
 
 export function usageSourceLabel(source: UsageSource): string {
@@ -49,6 +50,7 @@ export function usageSourceLabel(source: UsageSource): string {
     case "topic-name": return t("话题自动起名");
     case "look": return t("头像标志物");
     case "avatar-cast": return t("头像构思");
+    case "vision": return t("视图模型");
   }
 }
 

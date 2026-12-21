@@ -49,8 +49,9 @@ const VALID_SOURCES = new Set<string>([
   "topic-name",
   "look",
   "avatar-cast",
+  "vision",
 ]);
-const BG_SOURCES = new Set<string>(["follow-up", "home", "topic-name", "look", "avatar-cast"]);
+const BG_SOURCES = new Set<string>(["follow-up", "home", "topic-name", "look", "avatar-cast", "vision"]);
 
 /** 一条 assistant 消息的用量（流式读行临时对象，累加进桶后即丢弃）。 */
 interface UsageRecord {

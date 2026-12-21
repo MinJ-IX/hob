@@ -39,6 +39,7 @@ import {
   thinkingPlan,
 } from "../../shared/thinking.ts";
 import type { PiHost } from "./pi.ts";
+import { visionModelRef } from "./vision.ts";
 
 // 思考档的规则（档位、默认范围、默认字符、规整）在 shared/thinking.ts：前后端和假后端共用一份。
 export { THINKING_LEVELS, isThinkingLevel };
@@ -607,7 +608,7 @@ export function jobModel(input: JobModelInput): JobModelPick {
   let modelReason: string | undefined;
   if (input.hasImages) {
     const info = catalog.find(ref);
-    if (!info?.input.includes("image")) {
+    if (!info?.input.includes("image") && !visionModelRef(settings, catalog)) {
       const withImage = usable.find((candidate) => catalog.find(candidate)?.input.includes("image"));
       if (!withImage) {
         throw new Error(
@@ -694,6 +695,18 @@ export async function checkModelsPatch(
       }
       checkBackgroundPick(key, pick);
     }
+  }
+  if (next.vision !== undefined && next.vision !== null) {
+    if (typeof next.vision !== "object" || Array.isArray(next.vision)) throw new Error("视图模型配置格式无效。");
+    const raw = next.vision as Partial<ModelPick>;
+    const ref = typeof raw.ref === "string" ? raw.ref.trim() : "";
+    if (ref) {
+      if (!rosterRefs.has(ref)) throw new Error(`视图模型 ${ref} 不在模型列表中。`);
+      const info = catalog.find(ref);
+      if (!info) throw new Error(`视图模型 ${ref} 当前不可用（该模型的服务商已删除或未配置 Key）。`);
+      if (!info.input.includes("image")) throw new Error(`视图模型 ${ref} 不支持图片输入。`);
+    }
+    checkThinking(raw.thinking);
   }
 }
 

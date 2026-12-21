@@ -58,6 +58,8 @@ import { saveSkillTool } from "./save-skill.ts";
 import { lockedByParent, resolveCwd } from "./ownership.ts";
 import { existingTopicCwdImmutable, isWorkspaceCwdChanged, normalizeWorkspaceCwdInput, resolveWorkspaceCwd, topicCwdLockedByAssistant } from "./workspace.ts";
 import { deleteTopicRule, setTopicRule } from "./topic-config.ts";
+import { imageContents } from "./jobs.ts";
+import { describeImages } from "./vision.ts";
 
 type Tool = ToolDefinition<any, any>;
 
@@ -547,7 +549,11 @@ export function buildRouterTools(
         try {
           const path = checkFile(resolve(cwd, args.path));
           if (IMAGE_TYPES[extname(path).toLowerCase()]) {
-            if (ctx?.model && !ctx.model.input.includes("image")) return fail("当前对话模型无法查看图片");
+            if (ctx?.model && !ctx.model.input.includes("image")) {
+              const described = await describeImages(runtime, assistantId, imageContents([path]));
+              if (described) return ok(`图片 ${path}：\n${described}`);
+              return fail("当前对话模型无法查看图片");
+            }
             return await read.execute(id, { ...args, path }, signal, update, ctx);
           }
           const lines = (await readFile(checkFile(path), "utf8")).split("\n");
