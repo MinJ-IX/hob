@@ -48,7 +48,7 @@ import { visibleSkills } from "./skills.ts";
 import { activityLabel, thinkingLine } from "./router-activity.ts";
 import { publicCardRecord } from "./cards.ts";
 import { imageContents } from "./jobs.ts";
-import { describeImages } from "./vision.ts";
+import { describeImages, formatVisionDescription } from "./vision.ts";
 import { nowBlock } from "./now.ts";
 import { allowedWorkspaceDirs, loadWorkspaceAgentsFile, resolveWorkspaceCwd, validateWorkspaceCwd } from "./workspace.ts";
 
@@ -254,7 +254,7 @@ async function eventContent(runtime: HobRuntime, assistantId: string, text: stri
   const prompt = `${text}\n附件：${files.join("、")}`;
   if (!model?.input.includes("image")) {
     const described = await describeImages(runtime, assistantId, imageContents(inlineFiles ?? files));
-    return described ? `${prompt}\n\n${described}` : prompt;
+    return described ? `${prompt}\n\n${formatVisionDescription(described)}` : prompt;
   }
   const images = [];
   for (const file of imageContents(inlineFiles ?? files)) {
@@ -3639,7 +3639,7 @@ export class RouterManager {
     const images = seesImages ? imageContents(this.safeImageFiles(files)) : [];
     if (files.length && !seesImages) {
       const described = await describeImages(this.runtime, assistantId, imageContents(this.safeImageFiles(files)));
-      if (described) fullText = `${fullText}\n\n${described}`;
+      if (described) fullText = `${fullText}\n\n${formatVisionDescription(described)}`;
     }
     this.expirePendingApprovals(assistantId, { groupId });
     const unsubscribe = this.onUserReceived(state, fullText, () => {
@@ -3714,7 +3714,7 @@ export class RouterManager {
       const images = options.files?.length && seesImages ? imageContents(this.safeImageFiles(options.files)) : [];
       if (options.files?.length && !seesImages) {
         const described = await describeImages(this.runtime, state.assistantId, imageContents(this.safeImageFiles(options.files)));
-        if (described) promptText = `${promptText}\n\n${described}`;
+        if (described) promptText = `${promptText}\n\n${formatVisionDescription(described)}`;
       }
       const isStreaming = Boolean(state.session!.isStreaming);
       const receivedCallback = isStreaming && options.expirePendingApprovals

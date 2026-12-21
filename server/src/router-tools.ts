@@ -59,7 +59,7 @@ import { lockedByParent, resolveCwd } from "./ownership.ts";
 import { existingTopicCwdImmutable, isWorkspaceCwdChanged, normalizeWorkspaceCwdInput, resolveWorkspaceCwd, topicCwdLockedByAssistant } from "./workspace.ts";
 import { deleteTopicRule, setTopicRule } from "./topic-config.ts";
 import { imageContents } from "./jobs.ts";
-import { describeImages } from "./vision.ts";
+import { describeImages, formatVisionDescription } from "./vision.ts";
 
 type Tool = ToolDefinition<any, any>;
 
@@ -551,7 +551,8 @@ export function buildRouterTools(
           if (IMAGE_TYPES[extname(path).toLowerCase()]) {
             if (ctx?.model && !ctx.model.input.includes("image")) {
               const described = await describeImages(runtime, assistantId, imageContents([path]));
-              if (described) return ok(`图片 ${path}：\n${described}`);
+              if (described?.ok) return ok(`图片 ${path}：\n${formatVisionDescription(described)}`);
+              if (described) return fail(`视图模型描述图片失败：${described.error}`);
               return fail("当前对话模型无法查看图片");
             }
             return await read.execute(id, { ...args, path }, signal, update, ctx);

@@ -4,7 +4,8 @@ import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import type { AssistantMessage, Model } from "@earendil-works/pi-ai";
 import { describe, expect, it, vi } from "vitest";
 import { checkModelsPatch, jobModel } from "../src/models.ts";
-import { describeImages, visionModelRef } from "../src/vision.ts";
+import { buildRouterTools } from "../src/router-tools.ts";
+import { describeImages, formatVisionDescription, visionModelRef } from "../src/vision.ts";
 import { makeHob } from "./helpers.ts";
 
 function fakeCompleteMessage(model: Model<any>, content: string): AssistantMessage {
@@ -21,12 +22,12 @@ function fakeCompleteMessage(model: Model<any>, content: string): AssistantMessa
 }
 
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
-const MODELS: { id: string; input: ("text" | "image")[] }[] = [
+const MODELS: { id: string; input: ("text" | "image")[]; reasoning?: boolean }[] = [
   { id: "chat", input: ["text"] },
   { id: "see", input: ["text", "image"] },
 ];
 
-function visionHob(vision?: { ref: string; thinking: "off" }) {
+function visionHob(vision?: { ref: string; thinking: "off" | "low" | "medium" | "high" }) {
   return makeHob({}, {
     models: MODELS,
     settings: {
@@ -85,18 +86,94 @@ describe("视图模型", () => {
     try {
       await hob.runtime.models.get();
       const piRuntime = await hob.runtime.pi.runtime();
-      const calls: { model: string; content: unknown }[] = [];
-      vi.spyOn(piRuntime, "completeSimple").mockImplementation((async (model: Model<any>, context: any) => {
-        calls.push({ model: `${model.provider}/${model.id}`, content: context.messages.at(-1).content });
+      const calls: { model: string; content: unknown; reasoning?: string }[] = [];
+      vi.spyOn(piRuntime, "completeSimple").mockImplementation((async (model: Model<any>, context: any, options: any) => {
+        calls.push({ model: `${model.provider}/${model.id}`, content: context.messages.at(-1).content, reasoning: options?.reasoning });
         return fakeCompleteMessage(model, "一碗红烧肉。");
       }) as typeof piRuntime.completeSimple);
-      const text = await describeImages(hob.runtime, "hob", [{ type: "image", data: PNG.toString("base64"), mimeType: "image/png" }]);
-      expect(text).toContain("[视图模型图片描述]");
-      expect(text).toContain("一碗红烧肉。");
+      const described = await describeImages(hob.runtime, "hob", [{ type: "image", data: PNG.toString("base64"), mimeType: "image/png" }]);
+      expect(described).toEqual({ ok: true, text: "一碗红烧肉。" });
+      expect(formatVisionDescription(described!)).toBe("[视图模型图片描述]\n一碗红烧肉。");
       expect(calls[0].model).toBe("hob-faux/see");
+      expect(calls[0].reasoning).toBe("off");
       expect((calls[0].content as { type: string }[]).some((block) => block.type === "image")).toBe(true);
       const usage = readFileSync(join(hob.home, "system", "background-usage.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
       expect(usage.at(-1)).toMatchObject({ source: "vision", model: "see", assistantId: "hob" });
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("视图模型失败时返回 ok: false 和原因，不抛错", async () => {
+    const hob = visionHob({ ref: "hob-faux/see", thinking: "off" });
+    try {
+      await hob.runtime.models.get();
+      const piRuntime = await hob.runtime.pi.runtime();
+      const spy = vi.spyOn(piRuntime, "completeSimple");
+      spy.mockImplementationOnce((async (model: Model<any>) => ({ ...fakeCompleteMessage(model, ""), stopReason: "error", errorMessage: "接口挂了" })) as typeof piRuntime.completeSimple);
+      const failed = await describeImages(hob.runtime, "hob", [{ type: "image", data: PNG.toString("base64"), mimeType: "image/png" }]);
+      expect(failed).toEqual({ ok: false, error: "接口挂了" });
+      expect(formatVisionDescription(failed!)).toBe("（视图模型描述图片失败：接口挂了）");
+      spy.mockImplementationOnce((async () => { throw new Error("网络断了"); }) as typeof piRuntime.completeSimple);
+      const thrown = await describeImages(hob.runtime, "hob", [{ type: "image", data: PNG.toString("base64"), mimeType: "image/png" }]);
+      expect(thrown).toEqual({ ok: false, error: "网络断了" });
+      spy.mockImplementationOnce((async (model: Model<any>) => fakeCompleteMessage(model, "   ")) as typeof piRuntime.completeSimple);
+      const empty = await describeImages(hob.runtime, "hob", [{ type: "image", data: PNG.toString("base64"), mimeType: "image/png" }]);
+      expect(empty).toEqual({ ok: false, error: "模型没有给出图片描述" });
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("视图模型的思考档按设置来，模型没有这一档就往下取最近的", async () => {
+    const hob = makeHob({}, {
+      models: [{ id: "chat", input: ["text"] }, { id: "see", input: ["text", "image"], reasoning: true }],
+      settings: {
+        models: {
+          roster: [{ ref: "hob-faux/chat", note: "" }, { ref: "hob-faux/see", note: "" }],
+          conversation: { ref: "hob-faux/chat", thinking: "off" },
+          work: { ref: "hob-faux/chat", thinking: "off" },
+          vision: { ref: "hob-faux/see", thinking: "high" },
+        },
+      },
+    });
+    try {
+      await hob.runtime.models.get();
+      const piRuntime = await hob.runtime.pi.runtime();
+      const seen: string[] = [];
+      vi.spyOn(piRuntime, "completeSimple").mockImplementation((async (model: Model<any>, _context: any, options: any) => {
+        seen.push(options?.reasoning);
+        return fakeCompleteMessage(model, "描述");
+      }) as typeof piRuntime.completeSimple);
+      await describeImages(hob.runtime, "hob", [{ type: "image", data: PNG.toString("base64"), mimeType: "image/png" }]);
+      expect(seen[0]).toBe("high");
+      const store = hob.runtime.settings;
+      store.patch(store.get().revision, { models: { vision: { ref: "hob-faux/see", thinking: "medium" } } });
+      await describeImages(hob.runtime, "hob", [{ type: "image", data: PNG.toString("base64"), mimeType: "image/png" }]);
+      expect(seen[1]).toBe("medium");
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("读图工具：视图模型成功返回描述，失败报错而不是当成读到了", async () => {
+    const hob = visionHob({ ref: "hob-faux/see", thinking: "off" });
+    try {
+      await hob.runtime.models.get();
+      const path = join(hob.home, "a.png");
+      writeFileSync(path, PNG);
+      const piRuntime = await hob.runtime.pi.runtime();
+      const spy = vi.spyOn(piRuntime, "completeSimple");
+      const read = buildRouterTools(hob.runtime, "hob").find((tool) => tool.name === "read")!;
+      const ctx = { model: { input: ["text"] } } as any;
+      spy.mockImplementationOnce((async (model: Model<any>) => fakeCompleteMessage(model, "一张白色小图。")) as typeof piRuntime.completeSimple);
+      const good = await read.execute("x", { path }, undefined, undefined, ctx);
+      expect(good.isError).not.toBe(true);
+      expect(good.content[0].text).toContain("[视图模型图片描述]\n一张白色小图。");
+      spy.mockImplementationOnce((async (model: Model<any>) => ({ ...fakeCompleteMessage(model, ""), stopReason: "error", errorMessage: "接口挂了" })) as typeof piRuntime.completeSimple);
+      const bad = await read.execute("x", { path }, undefined, undefined, ctx);
+      expect(bad.isError).toBe(true);
+      expect(bad.content[0].text).toBe("视图模型描述图片失败：接口挂了");
     } finally {
       hob.close();
     }
@@ -120,6 +197,7 @@ describe("视图模型", () => {
       await hob.runtime.router.send("hob", { text: "我吃的啥", files: [png] });
       await hob.runtime.router.waitIdle("hob");
       const text = JSON.stringify(seen);
+      expect(text).toContain("[视图模型图片描述]");
       expect(text).toContain("图片里是一碗红烧肉。");
       expect(text).toContain(png);
       expect((Array.isArray(seen) ? seen : []).some((part: any) => part?.type === "image")).toBe(false);
