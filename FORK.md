@@ -31,6 +31,8 @@
 
 v2 决策层：快照收全页交互元素（穿透 open shadow DOM 和同源 iframe），视口外、被遮挡、禁用分别标记（» / ⊘ / ⊗），排序后截断到 150 个；滚动不算页面变化；视口外元素点击前先滚入视口再重测遮挡；步数、决策次数、连续无变化、总时长（默认 180s，可传 `timeout_sec`）四个预算分开；BLOCKED 前自动下滚扫描最多 3 屏，内部页（chrome:// 等）直接返回 `internal_page`；DONE 可带确定性核对（url/text/element/value），不满足则继续；交回主模型的报告含每步耗时、置信度、结果和总耗时统计。
 
+v2.1：同一动作（含 fill 文本、select 值，scroll 按方向）上次页面变化后已执行且无变化，再选中不执行并提示模型换目标，被提醒后仍选同一动作则以 `repeated_action` 停手，页面变化后重置；无进展阈值 12 → 5，滚动位置没变也计无进展；点击打开的新标签页（`target=_blank`）自动接管继续操作，旧页保留，慢加载最多等 1.2 秒；`recent_actions` 带 `outcome`。
+
 ### 5. 历史图片瘦身
 
 入口：设置 → 模型 → 历史图片瘦身
@@ -45,6 +47,7 @@ v2 决策层：快照收全页交互元素（穿透 open shadow DOM 和同源 if
 - [#5 feat/browser-model](https://github.com/MinJ-IX/hob/pull/5) —— 浏览器模型（Jev）
 - [#6 feat/image-prune](https://github.com/MinJ-IX/hob/pull/6) —— 历史图片瘦身
 - [#7 feat/jev-v2](https://github.com/MinJ-IX/hob/pull/7) —— Jev v2 决策层
+- [#8 feat/jev-v2.1](https://github.com/MinJ-IX/hob/pull/8) —— Jev v2.1 重复动作去重与新标签页接管
 
 ## 约定
 
