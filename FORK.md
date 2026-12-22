@@ -27,7 +27,15 @@
 
 入口：设置 → 模型 → 浏览器模型（Jev）
 
-默认关闭，关闭时行为与原版一致。开启后桌面会话多出 `jev_browser` 工具：浏览器操作先由决策模型（SystemOne 格式）逐步决策（第一层），主模型垫底（第二层）。服务地址与模型可配，默认 `gemini-decision-1`，兼容 `/v1/systemone`、`/v1/decisions`、`/v1beta/decisions`。Jev 完成后交回主模型确认；被拦截、出错、无进展或到步数上限时，把已走步骤和当前页面交回主模型继续。填表（TYPE_TEXT）不硬编码、不猜测：可另配 OpenAI 兼容文本模型，不配则用「后台功能 → 辅助」模型（跟随对话模型）。API Key 存本机 secrets，不回显。
+默认关闭，关闭时行为与原版一致。开启后桌面会话多出 `jev_browser` 工具：浏览器操作先由决策模型（SystemOne 格式）逐步决策（第一层），主模型垫底（第二层）。服务地址与模型可配，默认 `gemini-decision-1`，兼容 `/v1/systemone`、`/v1/decisions`、`/v1beta/decisions`。填表（TYPE_TEXT）不硬编码、不猜测：可另配 OpenAI 兼容文本模型，不配则用「后台功能 → 辅助」模型（跟随对话模型）。API Key 存本机 secrets，不回显。
+
+v2 决策层：快照收全页交互元素（穿透 open shadow DOM 和同源 iframe），视口外、被遮挡、禁用分别标记（» / ⊘ / ⊗），排序后截断到 150 个；滚动不算页面变化；视口外元素点击前先滚入视口再重测遮挡；步数、决策次数、连续无变化、总时长（默认 180s，可传 `timeout_sec`）四个预算分开；BLOCKED 前自动下滚扫描最多 3 屏，内部页（chrome:// 等）直接返回 `internal_page`；DONE 可带确定性核对（url/text/element/value），不满足则继续；交回主模型的报告含每步耗时、置信度、结果和总耗时统计。
+
+### 5. 历史图片瘦身
+
+入口：设置 → 模型 → 历史图片瘦身
+
+默认关闭。开启后发请求前把历史消息里更早的图片换成文字占位 `[此处曾有一张图片，已省略]`，只保留最近几张（默认 3，可设 1–20）；会话记录本身不改，只改发给模型的那份。可选只对指定模型生效（不选 = 全部模型）。压缩和分支摘要请求不受影响。
 
 ## 对应 PR
 
@@ -35,6 +43,8 @@
 - [#2 feat/vision-model](https://github.com/MinJ-IX/hob/pull/2) —— 视图模型
 - [#3 feat/custom-search](https://github.com/MinJ-IX/hob/pull/3) —— 自定义联网搜索
 - [#5 feat/browser-model](https://github.com/MinJ-IX/hob/pull/5) —— 浏览器模型（Jev）
+- [#6 feat/image-prune](https://github.com/MinJ-IX/hob/pull/6) —— 历史图片瘦身
+- [#7 feat/jev-v2](https://github.com/MinJ-IX/hob/pull/7) —— Jev v2 决策层
 
 ## 约定
 
