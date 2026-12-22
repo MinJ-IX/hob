@@ -450,7 +450,7 @@ export interface HobApi {
   installPluginProviderCli(id: string, providerId: string): Promise<PluginCliStatusView>;
   search(): Promise<SearchView>;
   putSearch(revision: number, providers: SearchSettings, keys?: Record<string, string>): Promise<SettingsFile>;
-  testSearch(name: string, baseUrl?: string, apiKey?: string, extra?: { providerId?: string; model?: string }): Promise<{ ok: boolean; count?: number; error?: string }>;
+  testSearch(name: string, baseUrl?: string, apiKey?: string, extra?: { providerId?: string; model?: string; setting?: Record<string, unknown> }): Promise<{ ok: boolean; count?: number; error?: string }>;
   imageKey(): Promise<ImageKeyView>;
   putImage(revision: number, image: ImageSettings, apiKey?: string): Promise<ImageSettingsSaved>;
   imageTest(body: { image?: ImageSettings; apiKey?: string }): Promise<ImageTestResult>;
@@ -851,6 +851,7 @@ export const realApi: HobApi = {
     apiKey,
     ...(extra?.providerId !== undefined ? { providerId: extra.providerId } : {}),
     ...(extra?.model !== undefined ? { model: extra.model } : {}),
+    ...(extra?.setting !== undefined ? { setting: extra.setting } : {}),
   })),
   imageKey: () => req<ImageKeyView>("api/image"),
   putImage: (revision, image, apiKey) =>

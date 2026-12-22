@@ -48,6 +48,8 @@ import type {
 import {
   DEFAULT_OPENAI_SEARCH_BASE_URL,
   DEFAULT_OPENAI_SEARCH_MODEL,
+  isCustomSearchProvider,
+  type BuiltinSearchProviderName,
   type SearchProviderName,
   type SearchProviderSetting,
   type SearchProviderView,
@@ -4898,7 +4900,7 @@ function ImportSkills({ onDone }: { onDone: (message: string) => void }) {
 /* ---------------- MCP ---------------- */
 
 /** MCP 页：列表 → 详情 / 添加 / 从本机导入（照服务商页的三层结构）。 */
-const SEARCH_INFO: Record<SearchProviderName, { label: string; url?: boolean; keyOptional?: boolean; keyless?: boolean }> = {
+const SEARCH_INFO: Record<BuiltinSearchProviderName, { label: string; url?: boolean; keyOptional?: boolean; keyless?: boolean }> = {
   searxng: { label: "SearXNG", url: true, keyOptional: true },
   exa: { label: "Exa" },
   tavily: { label: "Tavily" },
@@ -4914,6 +4916,7 @@ const SEARCH_INFO: Record<SearchProviderName, { label: string; url?: boolean; ke
   webrouter: { label: "WebRouter", keyless: true },
 };
 function searchDesc(name: SearchProviderName): string {
+  if (isCustomSearchProvider(name)) return t("自定义搜索服务：填写你自己的接口地址、请求方式与返回字段");
   switch (name) {
     case "searxng": return t("自建的元搜索服务，填写服务地址即可");
     case "exa": return t("语义搜索，适合查找技术资料");
@@ -4929,6 +4932,11 @@ function searchDesc(name: SearchProviderName): string {
     case "deepseek": return t("使用 DeepSeek 原生网页搜索与网页抓取（Markdown）");
     case "webrouter": return t("免 API Key 的网页搜索，需要本机装有 uv；查询先发给 Nimble，失败时换下一个免 Key 后端");
   }
+}
+
+function searchLabel(p: SearchProviderSetting): string {
+  if (isCustomSearchProvider(p.name)) return p.label?.trim() || `${t("自定义搜索")} ${p.name.slice("custom:".length)}`;
+  return SEARCH_INFO[p.name].label;
 }
 
 function isReusableOpenAIProvider(p: ProviderSettings): boolean {
@@ -4980,11 +4988,23 @@ function SearchSection() {
     if (!provider) return <><SubBack label={t("联网搜索")} /><div className="note">{t("没有这个服务商。")}</div></>;
     const saveOne = (next: SearchProviderSetting, key?: string) =>
       persist(providers.map((p) => (p.name === next.name ? next : p)), key === undefined ? undefined : { [next.name]: key });
+    if (isCustomSearchProvider(provider.name)) {
+      return <CustomSearchDetail provider={provider} configured={configured(provider.name)} busy={busy} save={saveOne} remove={async () => { if (!(await persist(providers.filter((p) => p.name !== provider.name)))) closeSub(); }} />;
+    }
     if (provider.name === "openai") {
       return <OpenAISearchDetail provider={provider} viewItem={viewItem("openai")} reusableProviders={reusableOpenAI} busy={busy} save={saveOne} />;
     }
     return <SearchProviderDetail provider={provider} configured={configured(provider.name)} busy={busy} save={saveOne} />;
   }
+
+  const addCustom = async () => {
+    const used = new Set(providers.map((p) => p.name));
+    let n = 1;
+    while (used.has(`custom:${n}`)) n += 1;
+    const name = `custom:${n}` as SearchProviderName;
+    const error = await persist([...providers, { name, enabled: false }]);
+    if (!error) openSub({ kind: "searchProvider", name, title: `${t("自定义搜索")} ${n}` });
+  };
 
   const status = (p: SearchProviderSetting) => {
     if (p.name === "openai") {
@@ -4997,6 +5017,7 @@ function SearchSection() {
       }
       return item?.keyConfigured ? t("已配置 Key") : p.baseUrl ? t("已填服务地址") : t("未配置");
     }
+    if (isCustomSearchProvider(p.name)) return configured(p.name) ? t("已配置 Key") : p.baseUrl ? t("已填服务地址") : t("未配置");
     if (SEARCH_INFO[p.name].keyless) return t("无需 Key");
     return configured(p.name) ? t("已配置 Key") : p.baseUrl ? t("已填服务地址") : t("未配置");
   };
@@ -5010,8 +5031,8 @@ function SearchSection() {
             {enabled.map((p, index) => (
               <div className="hob-row setting-row" key={p.name}>
                 <span className="rorder">{index + 1}</span>
-                <button className="rmain rbtn" onClick={() => openSub({ kind: "searchProvider", name: p.name, title: SEARCH_INFO[p.name].label })}>
-                  <div className="rname">{SEARCH_INFO[p.name].label}</div>
+                <button className="rmain rbtn" onClick={() => openSub({ kind: "searchProvider", name: p.name, title: searchLabel(p) })}>
+                  <div className="rname">{searchLabel(p)}</div>
                   <div className="rprov">{searchDesc(p.name)}</div>
                 </button>
                 <button className="hob-icon-btn rmove" title={t("上移")} disabled={busy || index === 0} onClick={() => move(p.name, -1)}><Icon name="down" size={15} className="up" /></button>
@@ -5026,15 +5047,19 @@ function SearchSection() {
         <div className="lbl">{enabled.length ? t("其他服务商") : t("选择服务商")}</div>
         <div className="group-card settings-card">
           {providers.filter((p) => !p.enabled).map((p) => (
-            <button className="hob-row setting-row" key={p.name} onClick={() => openSub({ kind: "searchProvider", name: p.name, title: SEARCH_INFO[p.name].label })}>
+            <button className="hob-row setting-row" key={p.name} onClick={() => openSub({ kind: "searchProvider", name: p.name, title: searchLabel(p) })}>
               <div className="rmain">
-                <div className="rname">{SEARCH_INFO[p.name].label}</div>
+                <div className="rname">{searchLabel(p)}</div>
                 <div className="rprov">{searchDesc(p.name)}</div>
               </div>
               <span className="note">{status(p)}</span>
               <Icon name="chev" size={15} className="rgo" />
             </button>
           ))}
+          <button className="maddrow" disabled={busy} onClick={() => void addCustom()}>
+            <Icon name="plus" size={16} />
+            {t("添加自定义搜索")}
+          </button>
         </div>
       </Group>
     </>
@@ -5232,8 +5257,152 @@ function OpenAISearchDetail({
   );
 }
 
+function CustomSearchDetail({ provider, configured, busy, save, remove }: { provider: SearchProviderSetting; configured: boolean; busy: boolean; save: (p: SearchProviderSetting, key?: string) => Promise<string | null>; remove: () => Promise<void> }) {
+  const [name, setName] = useState(provider.label ?? "");
+  const [url, setUrl] = useState(provider.baseUrl ?? "");
+  const [method, setMethod] = useState<"GET" | "POST">(provider.method === "POST" ? "POST" : "GET");
+  const [body, setBody] = useState(provider.body ?? "");
+  const [keyHeader, setKeyHeader] = useState(provider.apiKeyHeader ?? "");
+  const [keyPrefix, setKeyPrefix] = useState(provider.apiKeyPrefix ?? "");
+  const [responsePath, setResponsePath] = useState(provider.responsePath ?? "");
+  const [titlePath, setTitlePath] = useState(provider.titlePath ?? "");
+  const [urlPath, setUrlPath] = useState(provider.urlPath ?? "");
+  const [snippetPath, setSnippetPath] = useState(provider.snippetPath ?? "");
+  const [key, setKey] = useState("");
+  const [test, setTest] = useState<{ ok: boolean; text: string } | null>(null);
+  const [testing, setTesting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [saved, setSaved] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  useEffect(() => {
+    setName(provider.label ?? "");
+    setUrl(provider.baseUrl ?? "");
+    setMethod(provider.method === "POST" ? "POST" : "GET");
+    setBody(provider.body ?? "");
+    setKeyHeader(provider.apiKeyHeader ?? "");
+    setKeyPrefix(provider.apiKeyPrefix ?? "");
+    setResponsePath(provider.responsePath ?? "");
+    setTitlePath(provider.titlePath ?? "");
+    setUrlPath(provider.urlPath ?? "");
+    setSnippetPath(provider.snippetPath ?? "");
+    setKey("");
+    setTest(null);
+    setError(null);
+    setSaved(false);
+    setConfirmDelete(false);
+  }, [provider.name]);
+  const dirty = name.trim() !== (provider.label ?? "")
+    || url.trim() !== (provider.baseUrl ?? "")
+    || method !== (provider.method === "POST" ? "POST" : "GET")
+    || body.trim() !== (provider.body ?? "")
+    || keyHeader.trim() !== (provider.apiKeyHeader ?? "")
+    || keyPrefix !== (provider.apiKeyPrefix ?? "")
+    || responsePath.trim() !== (provider.responsePath ?? "")
+    || titlePath.trim() !== (provider.titlePath ?? "")
+    || urlPath.trim() !== (provider.urlPath ?? "")
+    || snippetPath.trim() !== (provider.snippetPath ?? "")
+    || !!key.trim();
+  const ready = !!url.trim();
+  const canToggleEnable = provider.enabled || (ready && !dirty);
+  const fields = {
+    label: name.trim() || undefined,
+    baseUrl: url.trim() || undefined,
+    method,
+    body: body.trim() || undefined,
+    apiKeyHeader: keyHeader.trim() || undefined,
+    apiKeyPrefix: keyPrefix || undefined,
+    responsePath: responsePath.trim() || undefined,
+    titlePath: titlePath.trim() || undefined,
+    urlPath: urlPath.trim() || undefined,
+    snippetPath: snippetPath.trim() || undefined,
+  };
+  const runTest = async () => {
+    setTesting(true); setTest(null);
+    try {
+      const result = await testSearch(provider.name, undefined, key.trim() || undefined, { setting: fields });
+      setTest({ ok: result.ok, text: result.ok ? t("搜索成功，返回 {n} 条结果", { n: result.count ?? 0 }) : result.error ?? t("搜索失败") });
+      return result.ok;
+    } catch (e) { setTest({ ok: false, text: errText(e) }); return false; }
+    finally { setTesting(false); }
+  };
+  const apply = async (next: SearchProviderSetting, nextKey?: string) => {
+    setError(null); setSaved(false);
+    const message = await save(next, nextKey);
+    if (message) { setError(message); return false; }
+    setSaved(true); return true;
+  };
+  const commit = async () => {
+    if (await runTest() && await apply({ name: provider.name, enabled: provider.enabled, ...fields }, key.trim() || undefined)) setKey("");
+  };
+  return (
+    <>
+      <SubBack label={t("联网搜索")} />
+      <PageHead title={searchLabel(provider)} desc={searchDesc(provider.name)} />
+      <Group>
+        <div className="ctl">
+          <span style={{ fontSize: "var(--fs-base)" }}>{t("启用")}</span>
+          <span className="sp" />
+          <button className={`tog${provider.enabled ? "" : " off"}`} aria-label={t("{name}启用", { name: searchLabel(provider) })} aria-pressed={provider.enabled}
+            disabled={busy || !canToggleEnable} onClick={() => void apply({ ...provider, enabled: !provider.enabled })} />
+        </div>
+        {!provider.enabled && !canToggleEnable ? <div className="note">{t("填写服务地址并保存后即可启用。")}</div> : null}
+      </Group>
+      <Group>
+        <div className="formcard">
+          <div className="lbl">{t("名称")}</div>
+          <div className="field"><input value={name} onChange={(e) => { setName(e.target.value); setTest(null); setError(null); }} placeholder={t("自定义搜索")} disabled={busy} /></div>
+          <div className="lbl">{t("服务地址")}</div>
+          <div className="field"><input inputMode="url" autoComplete="url" spellCheck={false} value={url} onChange={(e) => { setUrl(e.target.value); setTest(null); setError(null); }} placeholder="https://api.example.com/search?q={query}&limit={count}" disabled={busy} /></div>
+          <div className="note">{t("地址里可用 {query} 和 {count} 占位，发送时会替换成搜索词和条数。")}</div>
+          <div className="lbl">{t("请求方式")}</div>
+          <div className="field">
+            <Select className="grow" aria-label={t("请求方式")} value={method} disabled={busy}
+              onChange={(value) => { setMethod(value === "POST" ? "POST" : "GET"); setTest(null); setError(null); }}
+              options={[{ value: "GET", label: "GET" }, { value: "POST", label: "POST" }]} />
+          </div>
+          {method === "POST" ? (
+            <>
+              <div className="lbl">{t("请求体（JSON）")}</div>
+              <div className="field"><input value={body} onChange={(e) => { setBody(e.target.value); setTest(null); setError(null); }} placeholder={'{"query":"{query}","count":{count}}'} disabled={busy} /></div>
+              <div className="note">{t("留空时发送 {\"query\":\"{query}\",\"count\":{count}}；可用 {query} 和 {count} 占位。")}</div>
+            </>
+          ) : null}
+          <div className="lbl">{t("API Key 请求头")}</div>
+          <div className="field"><input value={keyHeader} onChange={(e) => { setKeyHeader(e.target.value); setTest(null); setError(null); }} placeholder="Authorization" disabled={busy} /></div>
+          <div className="lbl">{t("API Key 前缀")}</div>
+          <div className="field"><input value={keyPrefix} onChange={(e) => { setKeyPrefix(e.target.value); setTest(null); setError(null); }} placeholder={t("Authorization 默认 Bearer ，其他请求头留空")} disabled={busy} /></div>
+          <div className="lbl">{t("API Key")}</div>
+          <div className="field">
+            <input type="password" value={key} onChange={(e) => { setKey(e.target.value); setTest(null); }} placeholder={configured ? t("已保存，留空不变") : t("填写 API Key")} disabled={busy} />
+          </div>
+          <div className="note">{t("API Key 只保存在本机，保存后不再显示。")}</div>
+          <div className="lbl">{t("响应解析（选填）")}</div>
+          <div className="field"><input value={responsePath} onChange={(e) => { setResponsePath(e.target.value); setTest(null); setError(null); }} placeholder={t("结果数组路径，留空自动识别（如 results、data.items）")} disabled={busy} /></div>
+          <div className="field"><input value={titlePath} onChange={(e) => { setTitlePath(e.target.value); setTest(null); setError(null); }} placeholder={t("标题字段（默认 title）")} disabled={busy} /></div>
+          <div className="field"><input value={urlPath} onChange={(e) => { setUrlPath(e.target.value); setTest(null); setError(null); }} placeholder={t("链接字段（默认 url）")} disabled={busy} /></div>
+          <div className="field"><input value={snippetPath} onChange={(e) => { setSnippetPath(e.target.value); setTest(null); setError(null); }} placeholder={t("摘要字段（默认 snippet）")} disabled={busy} /></div>
+          <div className="note">{t("路径用点号分隔，如 data.items、title；留空时按常见字段名自动识别。")}</div>
+          <div className="testrow">
+            <button className="hob-btn" onClick={() => void runTest()} disabled={busy || testing || !ready}>{testing ? t("正在搜索…") : t("测试搜索")}</button>
+            {test ? <span className={test.ok ? "okline" : "badline"}>{test.text}</span> : null}
+          </div>
+          <SaveRow saved={saved && !dirty} error={error}>
+            {configured ? <button className="hob-btn" disabled={busy} onClick={() => void apply(provider, "")}>{t("删除 Key")}</button> : null}
+            <button className="hob-btn hob-btn-primary" disabled={busy || testing || !dirty} onClick={() => void commit()}>{t("保存")}</button>
+          </SaveRow>
+          <div className="testrow">
+            {confirmDelete
+              ? <button className="hob-btn" disabled={busy} onClick={() => void remove()}>{t("确认删除")}</button>
+              : <button className="hob-btn" disabled={busy} onClick={() => setConfirmDelete(true)}>{t("删除自定义搜索")}</button>}
+          </div>
+        </div>
+      </Group>
+    </>
+  );
+}
+
 function SearchProviderDetail({ provider, configured, busy, save }: { provider: SearchProviderSetting; configured: boolean; busy: boolean; save: (p: SearchProviderSetting, key?: string) => Promise<string | null> }) {
-  const info = SEARCH_INFO[provider.name];
+  const info = SEARCH_INFO[provider.name as BuiltinSearchProviderName];
   const [url, setUrl] = useState(provider.baseUrl ?? "");
   const [key, setKey] = useState("");
   const [test, setTest] = useState<{ ok: boolean; text: string } | null>(null);

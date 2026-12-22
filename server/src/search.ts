@@ -4,12 +4,13 @@ import { createSearchProvider } from "@juicesharp/rpiv-web-tools/providers/facto
 import { fetchViaGenericHtml } from "@juicesharp/rpiv-web-tools/providers/fetch-helpers.ts";
 import { GitHubInterceptor } from "@juicesharp/rpiv-web-tools/providers/interceptors/github.ts";
 import { join } from "node:path";
-import type { SearchSettings, SearchProviderSetting } from "../../shared/search.ts";
+import { isCustomSearchProvider, type SearchSettings, type SearchProviderSetting } from "../../shared/search.ts";
 import type { ProviderSettings } from "../../shared/types.ts";
 import type { ProxyEnvironmentSettings } from "./network-proxy.ts";
 import { createOpenAISearchProvider } from "./openai-search.ts";
 import { createDeepSeekSearchProvider } from "./deepseek-search.ts";
 import { createWebRouterSearchProvider } from "./webrouter-search.ts";
+import { createCustomSearchProvider } from "./custom-search.ts";
 import { readSecrets } from "./secrets.ts";
 
 export type SearchClient = ReturnType<typeof createSearchProvider>;
@@ -41,6 +42,9 @@ export class WebSearch {
     }
     if (provider.name === "webrouter" && this.factory === createSearchProvider) {
       return createWebRouterSearchProvider(this.proxySettings()) as unknown as SearchClient;
+    }
+    if (isCustomSearchProvider(provider.name) && this.factory === createSearchProvider) {
+      return createCustomSearchProvider(provider, keys[`search:${provider.name}`]) as unknown as SearchClient;
     }
     return this.factory(provider.name, { apiKey: keys[`search:${provider.name}`], baseUrl: provider.baseUrl });
   }

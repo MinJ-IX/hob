@@ -21,6 +21,7 @@
    - **WebRouter 免 Key**：详情里没有 Key 输入框和「保存」按钮，点「启用」开关就直接保存。它靠本机的 uv 运行，查询先发给 Nimble，失败时换下一个免 Key 后端；Docker 部署的镜像里没有 uv，要先在 Hob 容器里执行一次 `python3 -m pip install --user uv`。
    - 列表中「已启用」排在上方，可用「上移 / 下移」按钮调整顺序：搜索时按此顺序调用，前一个失败时自动换下一个。
    - **网页抓取**：其中 DeepSeek、Exa、Tavily、Jina、Firecrawl 兼作原生网页抓取，其余或抓原始网页时走通用 HTML 抓取。
+   - **自定义搜索**：列表底部点「添加自定义搜索」，可添加任意第三方 HTTP 搜索接口：填名称、服务地址（可用 `{query}`、`{count}` 占位）、请求方式（GET 或 POST，POST 可写 JSON 请求体模板）、API Key 及其请求头/前缀；选填结果数组路径与标题/链接/摘要字段名，留空时自动识别常见格式（如 `results`、`data.items`）。测试搜索通过后保存并启用即可，可添加多个、与其他服务商一起排序兜底。
 2. **配置图像生成（设置 → 图像生成）**：
    - 生成方式可选「关闭」或「OpenAI 兼容接口」。
    - 选择 OpenAI 兼容接口后，填写「服务地址」（如 `http://127.0.0.1:8080/v1`）、「模型名称」（如 `gpt-image-1`）、「默认尺寸」（可选，不指定则用接口默认值）与「API Key」。
@@ -30,7 +31,7 @@
 
 - **联网搜索与网页读取**：启用联网搜索后，助手和任务可直接调用 `web_search` 搜索互联网、调用 `web_fetch` 读取网页正文。
 - **生成图片**：配置好图像生成且当前助手开启了图像生成能力时，助手和任务可调用 `generate_image` 生成图片并直接显示在对话中。
-- **配置修改**：主助手可用 `show_settings` 查看并通过 `update_settings`（`search`、`image` 块）启用/停用或调整搜索服务商顺序与地址、修改图像生成接口地址/模型/默认尺寸；API Key 一律通过 `request_secret` 请用户在卡片上填写。WebRouter 不用 Key（`request_secret` 不接受 `key:webrouter`），在 `providers` 里把它设为启用即可。
+- **配置修改**：主助手可用 `show_settings` 查看并通过 `update_settings`（`search`、`image` 块）启用/停用或调整搜索服务商顺序与地址、修改图像生成接口地址/模型/默认尺寸；API Key 一律通过 `request_secret` 请用户在卡片上填写。WebRouter 不用 Key（`request_secret` 不接受 `key:webrouter`），在 `providers` 里把它设为启用即可。自定义搜索在 `providers` 里是 `name` 为 `custom:<标识>` 的项（可带 `label`、`baseUrl`、`method`、`body`、`apiKeyHeader`、`apiKeyPrefix`、`responsePath`、`titlePath`、`urlPath`、`snippetPath`），密钥用 `key:custom:<标识>` 填写。
 - **只能在界面做的事**：在「设置 → 图像生成」点击并预览「生成测试图片」原图；或者需要单独查看某一搜索服务商的删除 Key 按钮。
 
 ## 常见情况
@@ -40,3 +41,4 @@
 - **搜索偶尔慢或部分结果失败**：在「设置 → 联网搜索」给已启用的服务商排序，把最稳定或延迟低的服务商移到第一位，其余作为兜底。
 - **WebRouter 测试搜索提示「需要 uv」「搜索超时」或「搜索失败」**：「需要 uv」是本机没装 uv，按 `https://docs.astral.sh/uv/` 安装（Docker 部署见上）；第一次搜索要先下载 webrouter，可能超时，下载好后再点一次。网络受限时先在「设置 → 通用设置」配好网络代理。
 - **测试图像生成提示失败**：注意保存前「生成测试图片」会真实调用接口并可能产生费用，检查服务地址末尾路径、模型名称与 API Key 余额/权限。
+- **自定义搜索测试提示「找不到」或「不是数组」**：检查响应 JSON 里结果数组的路径（用点号分隔，如 `data.items`），以及标题/链接/摘要字段名是否与接口返回一致；接口返回非 JSON 时也会报错。
