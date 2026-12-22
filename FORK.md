@@ -1,6 +1,6 @@
 # 二开说明（MinJ-IX fork）
 
-本仓库是 [FFatTiger/hob](https://github.com/FFatTiger/hob) 的 fork，基线 v1.32.2。
+本仓库是 [FFatTiger/hob](https://github.com/FFatTiger/hob) 的 fork，基线 v1.33.0。
 上游代码保持原样，本 fork 的改动都在 `main`。
 
 ## 新增功能
@@ -32,5 +32,5 @@
 ## 约定
 
 - 一条功能一个 `feat/*` 分支，PR 合入本 fork 的 `main`；不给上游开 PR。
-- 部署用 compose 从本仓库 `main` 源码 `docker build` 出镜像（如 `hob-fork:1.32.2`），`pull_policy: never`；数据在命名卷里，换镜像不动数据。
+- 部署用 compose 从本仓库 `main` 源码 `docker build` 出镜像（如 `hob-fork:1.33.0`），`pull_policy: never`；数据在命名卷里，换镜像不动数据。
 - 同步上游：`git fetch upstream && git merge upstream/main`，解决冲突后重新构建镜像。
