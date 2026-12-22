@@ -40,6 +40,9 @@ import {
 import {
   classifyBrowserStartupFailure,
   createBoundedStderrCollector,
+  gpuLaunchArgs,
+  hasHardwareGpu,
+  proxyLaunchArgs,
   waitPortFile,
 } from "./browser-launch.mjs";
 
@@ -1556,7 +1559,7 @@ const orphanGcTimer = setInterval(() => {
 }, ORPHAN_GC_INTERVAL_MS);
 orphanGcTimer.unref();
 
-function chromiumArgs(profile, userDir, noSandbox, screen = null) {
+function chromiumArgs(profile, userDir, noSandbox, screen = null, { hasGpu = hasHardwareGpu() } = {}) {
   const langSetting = screen?.langSetting || LANG_SETTING;
   const args = [
     `--user-data-dir=${userDir}`,
@@ -1574,18 +1577,11 @@ function chromiumArgs(profile, userDir, noSandbox, screen = null) {
     // 部署方可能没给 --shm-size；/dev/shm 太小会让 Chromium 崩，直接用 /tmp
     "--disable-dev-shm-usage",
     "--disable-blink-features=AutomationControlled",
-    "--enable-features=ReducedSystemInfo,SpoofWebGLInfo",
-    "--enable-unsafe-swiftshader",
-    "--use-angle=gl",
-    "--use-gl=angle",
-    "--ignore-gpu-blocklist",
+    ...gpuLaunchArgs({ hasGpu }),
     "--webrtc-ip-handling-policy=disable_non_proxied_udp",
     "--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0",
+    ...proxyLaunchArgs(screen?.localProxyUrl),
   ];
-  if (screen?.localProxyUrl) {
-    args.push(`--proxy-server=${screen.localProxyUrl}`);
-    args.push("--proxy-bypass-list=localhost;127.0.0.1;[::1]");
-  }
   if (noSandbox) args.push("--no-sandbox");
   return args;
 }
@@ -1598,7 +1594,7 @@ async function launchBrowser(profile, entry) {
   }
   const { userDir } = resolveSafeProfileDir(profile, { create: true });
   const screenFiles = ensureScreenFilesDirs(DATA_DIR, profile);
-  alignChromiumPreferences(userDir, screenFiles);
+  alignChromiumPreferences(userDir, screenFiles, { proxyEnabled: Boolean(screen?.localProxyUrl) });
   // 容器被 SIGKILL（如 docker rm -f）时 Chromium 没清锁；换容器后主机名不同，
   // Chromium 会认为 profile 被别的机器锁着而不敢用。启动前清掉 Singleton 残留（会自动重建）。
   for (const f of ["SingletonLock", "SingletonSocket", "SingletonCookie"]) {
@@ -2784,12 +2780,93 @@ function relayWs(a, b) {
   b.on("error", bye);
 }
 
+// ---------- 共享虚拟音频（PipeWire null-sink） ----------
+const VIRTUAL_AUDIO_CONFIG = "/etc/pipewire/pipewire.conf.d/99-hob-virtual-audio.conf";
+const audioStoppers = [];
+
+function startAudioDaemon(name, cmd, env, { maxQuickCrashes = 5 } = {}) {
+  let child = null;
+  let timer = null;
+  let stopping = false;
+  let quickCrashes = 0;
+  let startedAt = 0;
+  const scheduleRestart = (reason) => {
+    if (stopping || shuttingDown) return;
+    const uptimeMs = Date.now() - startedAt;
+    quickCrashes = uptimeMs < 10000 ? quickCrashes + 1 : 1;
+    if (quickCrashes > maxQuickCrashes) {
+      console.error(`desktopd: ${name} 连续快速退出（${reason}），停止重启`);
+      return;
+    }
+    const delayMs = Math.min(30000, 2000 * 2 ** (quickCrashes - 1));
+    clearTimeout(timer);
+    timer = setTimeout(launch, delayMs);
+    timer.unref?.();
+  };
+  const launch = () => {
+    if (stopping || shuttingDown) return;
+    startedAt = Date.now();
+    const proc = spawn(cmd, [], { env, stdio: ["ignore", "ignore", "pipe"] });
+    child = proc;
+    let errTail = "";
+    let settled = false;
+    const finish = (reason) => {
+      if (settled) return;
+      settled = true;
+      if (child === proc) child = null;
+      scheduleRestart(reason);
+    };
+    proc.stderr?.on("data", (d) => { errTail = (errTail + d).slice(-1024); });
+    proc.on("error", (e) => {
+      if (e?.code === "ENOENT") {
+        settled = true;
+        if (child === proc) child = null;
+        stopping = true;
+        return;
+      }
+      finish(firstLine(e?.message || e));
+    });
+    proc.on("exit", (code, sig) => {
+      finish(`code=${code} signal=${sig} ${firstLine(errTail)}`.trim());
+    });
+  };
+  launch();
+  audioStoppers.push(() => {
+    stopping = true;
+    clearTimeout(timer);
+    try { child?.kill("SIGTERM"); } catch {}
+  });
+}
+
+async function startVirtualAudio() {
+  if (!fs.existsSync(VIRTUAL_AUDIO_CONFIG)) return;
+  fs.mkdirSync(RUNTIME_DIR, { recursive: true, mode: 0o700 });
+  const env = execEnvFor(null);
+  startAudioDaemon("pipewire", "pipewire", env);
+  const pwSocket = path.join(RUNTIME_DIR, "pipewire-0");
+  for (let i = 0; i < 40 && !shuttingDown; i++) {
+    if (fs.existsSync(pwSocket)) break;
+    await sleep(50);
+  }
+  if (!shuttingDown) {
+    startAudioDaemon("pipewire-pulse", "pipewire-pulse", env);
+  }
+}
+
+function stopVirtualAudio() {
+  while (audioStoppers.length) {
+    const stop = audioStoppers.pop();
+    try { stop(); } catch {}
+  }
+}
+
 // ---------- 停止 ----------
 function shutdown() {
   if (shuttingDown) return;
   shuttingDown = true;
   console.log("desktopd: 收到停止信号，关闭中");
   server.close();
+  stopVirtualAudio();
   Promise.allSettled([execManager.killAll(), appManager.shutdown(), windowController.close()])
     .then(() => Promise.all([...screens.keys()].map((id) => stopScreen(id, false, { internal: true }))))
     .catch(console.error)
@@ -2803,6 +2880,7 @@ sudoAvailable = await probeSudoAvailable();
 console.log(`desktopd ${version}：display ${width}x${height}，TZ=${TZ}，语言 ${LANG_SETTING.tag}（${LANG_SETTING.LANG}${LANG_SETTING.generated ? "，本次生成" : ""}），数据目录 ${DATA_DIR}，sudo=${sudoAvailable ? "可用" : "不可用"}`);
 await new Promise((resolve) => server.listen(PORT, "0.0.0.0", resolve));
 console.log(`desktopd: 监听 0.0.0.0:${PORT}（访问控制靠令牌；映射到哪个接口由部署方决定）`);
+void startVirtualAudio().catch((error) => console.error(`desktopd: 启动虚拟音频失败：${error.message || error}`));
 const bootPackagesTask = packageManager
   .reconcileOnBoot({ autoRestore: AUTO_RESTORE_PACKAGES })
   .catch((error) => console.error(`desktopd: 启动自动补装系统包失败：${error.message || error}`));

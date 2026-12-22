@@ -870,7 +870,17 @@ test("双屏并行代理/时区/语言完全隔离、真实回环转发、全链
   assert.notEqual(proxyArgA, proxyArgB);
   assert.ok(bA.args.includes("--proxy-bypass-list=localhost;127.0.0.1;[::1]"));
   assert.ok(bB.args.includes("--proxy-bypass-list=localhost;127.0.0.1;[::1]"));
+  assert.ok(bA.args.includes("--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1 , EXCLUDE localhost , EXCLUDE ::1"));
+  assert.ok(bB.args.includes("--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1 , EXCLUDE localhost , EXCLUDE ::1"));
   assert.equal(bC.args.some((a) => a.startsWith("--proxy-server=")), false);
+  assert.equal(bC.args.some((a) => a.startsWith("--host-resolver-rules=")), false);
+
+  const prefsA = JSON.parse(fs.readFileSync(path.join(dataDir, "profiles", "sc-jp", "Default", "Preferences"), "utf8"));
+  const prefsC = JSON.parse(fs.readFileSync(path.join(dataDir, "profiles", "sc-direct", "Default", "Preferences"), "utf8"));
+  assert.equal(prefsA.dns_prefetching?.enabled, false);
+  assert.equal(prefsA.net?.network_prediction_options, 2);
+  assert.equal(prefsC.dns_prefetching, undefined);
+  assert.equal(prefsC.net, undefined);
 
   assert.ok(bA.args.includes("--lang=ja-JP") && bA.args.includes("--accept-lang=ja-JP,ja"));
   assert.ok(bB.args.includes("--lang=en-US") && bB.args.includes("--accept-lang=en-US,en"));

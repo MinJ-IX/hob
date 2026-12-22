@@ -28,7 +28,7 @@ describe("设置页的关于", () => {
 
   it("云桌面设置显示更新命令", () => {
     const html = renderToStaticMarkup(<DesktopVersionStatus view={{ revision: 1, url: "http://desktop:6080", enabled: true, deployed: true, tokenConfigured: true, version: "1.29.0", needsUpdate: true }} />);
-    expect(html).toContain("当前版本 1.29.0，需要 1.31.0");
+    expect(html).toContain("当前版本 1.29.0，需要 1.33.0");
     expect(html).toContain("docker compose pull desktop &amp;&amp; docker compose up -d desktop");
     expect(html).toContain("ghcr.io/ffattiger/hob-desktop:latest");
   });

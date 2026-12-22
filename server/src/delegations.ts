@@ -31,11 +31,14 @@ export class DelegationManager {
     files: string[] = [],
     signal?: AbortSignal,
     fromTopicId?: string,
-    options?: { externalDriven?: boolean },
+    options?: { externalDriven?: boolean; fromGroupId?: string },
   ): Promise<Delegation> {
     const source = this.runtime.store.assistant(from);
     const target = this.runtime.store.assistant(to);
     if (!source || !target || from === to) throw new Error("目标助手不存在或不能转交给自己。");
+    const fromGroupId = options?.fromGroupId || undefined;
+    const sourceGroup = fromGroupId ? this.runtime.store.group(fromGroupId) : undefined;
+    if (fromGroupId && !sourceGroup) throw new Error(`群不存在：${fromGroupId}`);
     signal?.throwIfAborted();
     const externalDriven = Boolean(options?.externalDriven);
     const stored: StoredDelegation = {
@@ -48,14 +51,19 @@ export class DelegationManager {
       status: "running",
       jobIds: [],
       approvalIds: [],
-      ...(fromTopicId ? { fromTopicId } : {}),
+      ...(fromGroupId ? { fromGroupId } : fromTopicId ? { fromTopicId } : {}),
       ...(externalDriven ? { externalDriven: true } : {}),
     };
     const delegation = publicDelegation(stored);
     this.runtime.store.saveDelegation(stored);
-    const fromPlace = fromTopicId ? { topicId: fromTopicId } : undefined;
+    const fromPlace = !fromGroupId && fromTopicId ? { topicId: fromTopicId } : undefined;
     try {
-      await this.runtime.router.addItem(from, { kind: "delegation", delegationId: delegation.id }, fromPlace);
+      if (fromGroupId) {
+        this.runtime.groups.appendItem(fromGroupId, from, { kind: "delegation", delegationId: delegation.id });
+        this.publishGroup(fromGroupId);
+      } else {
+        await this.runtime.router.addItem(from, { kind: "delegation", delegationId: delegation.id }, fromPlace);
+      }
       signal?.throwIfAborted();
       await this.runtime.router.addForwarded(to, text, delegation.id, from, files);
       signal?.throwIfAborted();
@@ -67,10 +75,27 @@ export class DelegationManager {
     const relayDetails = files.length || externalDriven
       ? { ...(files.length ? { files } : {}), ...(externalDriven ? { externalDriven: true } : {}) }
       : undefined;
-    void this.runtime.router.relay(to, `转自「${source.name}」：${text}`, delegation.id, relayDetails, text).catch((error: unknown) => {
+    let relayPrefix = `转自「${source.name}」：`;
+    if (sourceGroup) {
+      if (sourceGroup.parentId) {
+        const hostName = this.runtime.store.group(sourceGroup.parentId)?.name ?? sourceGroup.parentId;
+        relayPrefix = `转自群「${hostName}」话题「${sourceGroup.name}」的「${source.name}」：`;
+      } else {
+        relayPrefix = `转自群「${sourceGroup.name}」综合的「${source.name}」：`;
+      }
+    }
+    void this.runtime.router.relay(to, `${relayPrefix}${text}`, delegation.id, relayDetails, text).catch((error: unknown) => {
       this.turnEnded(delegation.id, error instanceof Error ? error.message : String(error), true);
     });
     return delegation;
+  }
+
+  private publishGroup(groupId: string | undefined): void {
+    if (!groupId) return;
+    const group = this.runtime.store.group(groupId);
+    if (!group) return;
+    this.runtime.groups.publish(groupId);
+    if (group.parentId) this.runtime.groups.publish(group.parentId);
   }
 
   retry(record: Delegation): Promise<Delegation> {
@@ -81,7 +106,13 @@ export class DelegationManager {
       if (forwarded?.kind === "user") files = forwarded.files;
     }
     const stored = this.runtime.store.internalDelegation(record.id);
-    return this.start(record.from, record.to, record.text, files, undefined, record.fromTopicId, stored?.externalDriven ? { externalDriven: true } : undefined);
+    const options = stored?.externalDriven || record.fromGroupId
+      ? {
+          ...(stored?.externalDriven ? { externalDriven: true } : {}),
+          ...(record.fromGroupId ? { fromGroupId: record.fromGroupId } : {}),
+        }
+      : undefined;
+    return this.start(record.from, record.to, record.text, files, undefined, record.fromGroupId ? undefined : record.fromTopicId, options);
   }
 
   takeOver(to: string, place?: Place): void {
@@ -93,6 +124,7 @@ export class DelegationManager {
       const delegation: StoredDelegation = { ...record, status: "takenOver", endedAt: now, pendingResult: `转交给「${store.assistant(to)?.name ?? to}」的事已被用户接手。交接说明：${record.text}` };
       store.saveDelegation(delegation);
       bus.emit({ type: "delegation", delegation: publicDelegation(delegation) });
+      this.publishGroup(delegation.fromGroupId);
       this.deliverResult(delegation);
     }
   }
@@ -235,15 +267,63 @@ export class DelegationManager {
     }
     store.saveDelegation(next);
     bus.emit({ type: "delegation", delegation: publicDelegation(next) });
+    this.publishGroup(next.fromGroupId);
     if (next.pendingResult) this.deliverResult(next);
+  }
+
+  private markReported(id: string, expectedPending: string): void {
+    const current = this.runtime.store.internalDelegation(id);
+    if (!current || current.reportedAt || current.pendingResult !== expectedPending) return;
+    const { pendingResult: _pending, ...rest } = current;
+    const next = { ...rest, reportedAt: new Date().toISOString() };
+    this.runtime.store.saveDelegation(next);
+    this.runtime.bus.emit({ type: "delegation", delegation: publicDelegation(next) });
+    this.publishGroup(next.fromGroupId);
   }
 
   private deliverResult(record: StoredDelegation): void {
     if (!record.pendingResult || this.delivering.has(record.id)) return;
     this.delivering.add(record.id);
     const urgent = record.status === "stuck" || record.status === "interrupted";
-    const fromPlace = record.fromTopicId ? { topicId: record.fromTopicId } : undefined;
     const files = record.status === "takenOver" ? undefined : filterSafeFiles(record.resultFiles, this.runtime.home);
+    if (record.fromGroupId) {
+      const live = this.runtime.store.group(record.fromGroupId);
+      if (!live) {
+        console.error(`群转交结果无法投递（群 ${record.fromGroupId} 已归档或不存在，delegation=${record.id}），标记已结束`);
+        this.markReported(record.id, record.pendingResult);
+        this.delivering.delete(record.id);
+        return;
+      }
+      const recipient = live.members.includes(record.from) ? record.from : live.ownerId;
+      const deliveryId = `delegation:${record.id}`;
+      const expectedPending = record.pendingResult;
+      void (async () => {
+        if (this.runtime.router.hasDeliveredEvent(recipient, { groupId: live.id }, deliveryId)) {
+          this.markReported(record.id, expectedPending);
+          return;
+        }
+        const name = this.runtime.store.assistant(record.to)?.name ?? record.to;
+        if (live.parentId && live.closedAt) {
+          this.runtime.groups.reopenForResult(live.id, t("「{name}」交回了转交的结果，话题已重新打开", { name }));
+        }
+        await this.runtime.groups.deliverEvent(live.id, recipient, expectedPending, "", {
+          workDone: true,
+          userInitiated: false,
+          ...(record.externalDriven ? { externalDriven: true } : {}),
+          bypassBusy: urgent,
+          ...(files?.length ? { files } : {}),
+          deliveryId,
+          onDelivered: () => this.markReported(record.id, expectedPending),
+        });
+        if (this.runtime.router.hasDeliveredEvent(recipient, { groupId: live.id }, deliveryId)) {
+          this.markReported(record.id, expectedPending);
+        } else {
+          console.error(`群转交结果投递未完成（delegation=${record.id}, group=${live.id}），保留待投递状态`);
+        }
+      })().catch((error) => console.error("群转交结果投递失败：", error)).finally(() => this.delivering.delete(record.id));
+      return;
+    }
+    const fromPlace = record.fromTopicId ? { topicId: record.fromTopicId } : undefined;
     const deliverPromise = record.externalDriven
       ? this.runtime.router.delegationResult(record.from, record.id, record.pendingResult, urgent, fromPlace, files?.length ? files : undefined, true)
       : files?.length
@@ -254,12 +334,7 @@ export class DelegationManager {
         console.error(`转交结果投递未完成（delegation=${record.id}, from=${record.from}），保留待投递状态`);
         return;
       }
-      const current = this.runtime.store.internalDelegation(record.id);
-      if (!current || current.reportedAt || current.pendingResult !== record.pendingResult) return;
-      const { pendingResult: _pending, ...rest } = current;
-      const next = { ...rest, reportedAt: new Date().toISOString() };
-      this.runtime.store.saveDelegation(next);
-      this.runtime.bus.emit({ type: "delegation", delegation: publicDelegation(next) });
+      this.markReported(record.id, record.pendingResult!);
     }).catch((error) => console.error("转交结果投递失败：", error)).finally(() => this.delivering.delete(record.id));
   }
 
@@ -288,6 +363,31 @@ export class DelegationManager {
       this.runtime.store.saveDelegation(next);
       this.runtime.bus.emit({ type: "delegation", delegation: publicDelegation(next) });
       const name = this.runtime.store.assistant(record.to)?.name ?? record.to;
+      if (record.fromGroupId) {
+        const live = this.runtime.store.group(record.fromGroupId);
+        if (!live) continue;
+        const recipient = live.members.includes(record.from) ? record.from : live.ownerId;
+        this.publishGroup(live.id);
+        void (async () => {
+          if (live.parentId && live.closedAt) {
+            this.runtime.groups.reopenForResult(live.id, t("「{name}」交回了转交的结果，话题已重新打开", { name }));
+          }
+          await this.runtime.groups.deliverEvent(
+            live.id,
+            recipient,
+            `转交给「${name}」的事因服务重启中断`,
+            "",
+            {
+              workDone: true,
+              userInitiated: false,
+              bypassBusy: true,
+              ...(record.externalDriven ? { externalDriven: true } : {}),
+              deliveryId: `delegation-interrupted:${record.id}`,
+            },
+          );
+        })().catch((error) => console.error("群中断转交通知投递失败：", error));
+        continue;
+      }
       const fromPlace = record.fromTopicId ? { topicId: record.fromTopicId } : undefined;
       void (async () => {
         if (record.fromTopicId) {

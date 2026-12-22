@@ -9,6 +9,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { WebSocket } from "ws";
+import { alignChromiumPreferences, ensureScreenFilesDirs } from "../desktopd/screen-files.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SERVER_PATH = path.resolve(__dirname, "../desktopd/server.mjs");
@@ -770,6 +771,10 @@ test("Chrome Preferences 预写、CDP Browser.setDownloadBehavior 双保险、DE
   assert.ok(envEntries.some((e) => e.proc === "tint2" && e.screen === "sc-pref" && e.filesDir === expectedFilesDir));
   assert.ok(envEntries.some((e) => e.proc === "chromium" && e.screen === "sc-pref" && e.filesDir === expectedFilesDir));
 
+  // 非代理屏幕不应写入 dns_prefetching.enabled=false 或 net.network_prediction_options=2
+  assert.equal(prefs.dns_prefetching, undefined);
+  assert.equal(prefs.net, undefined);
+
   // 2. Preferences 损坏时跳过预写但不阻断启动，且仍发 CDP Browser.setDownloadBehavior 兜底
   assert.equal((await srv.req("POST", "/api/screens/sc-corrupt/browser/start")).status, 200);
   assert.equal(fs.readFileSync(path.join(dataDir, "profiles", "sc-corrupt", "Default", "Preferences"), "utf8"), "{corrupt json");
@@ -933,4 +938,43 @@ test("dir+prefix 组合筛选边界与超长扩展名冲突重命名不超 255 �
   assert.equal(listT.status, 200);
   const listNames = listT.json.entries.map((e) => e.name);
   assert.ok(listNames.includes(".hob-up.tmp") && listNames.includes(upT2.json.name), "两个文件都应在列表中可见");
+});
+
+test("alignChromiumPreferences 从代理屏切回直连时清理残留 DNS 禁用项并保留同级偏好", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "hob-prefs-proxy-reset-"));
+  try {
+    const userDir = path.join(root, "profile");
+    const defaultDir = path.join(userDir, "Default");
+    fs.mkdirSync(defaultDir, { recursive: true });
+    fs.writeFileSync(path.join(defaultDir, "Preferences"), JSON.stringify({
+      dns_prefetching: { host_referral_list: ["keep.example"] },
+      net: { http_server_properties: { version: 5 } },
+    }));
+    const screenFiles = ensureScreenFilesDirs(path.join(root, "data"), "sc-reset");
+
+    alignChromiumPreferences(userDir, screenFiles, { proxyEnabled: true });
+    let prefs = JSON.parse(fs.readFileSync(path.join(defaultDir, "Preferences"), "utf8"));
+    assert.equal(prefs.dns_prefetching.enabled, false);
+    assert.deepEqual(prefs.dns_prefetching.host_referral_list, ["keep.example"]);
+    assert.equal(prefs.net.network_prediction_options, 2);
+    assert.deepEqual(prefs.net.http_server_properties, { version: 5 });
+
+    // 切回直连：清理代理写入的两项，保留同级其他键
+    alignChromiumPreferences(userDir, screenFiles, { proxyEnabled: false });
+    prefs = JSON.parse(fs.readFileSync(path.join(defaultDir, "Preferences"), "utf8"));
+    assert.equal("enabled" in prefs.dns_prefetching, false);
+    assert.deepEqual(prefs.dns_prefetching.host_referral_list, ["keep.example"]);
+    assert.equal("network_prediction_options" in prefs.net, false);
+    assert.deepEqual(prefs.net.http_server_properties, { version: 5 });
+
+    // 原本无同级键时，切回直连后整块 dns_prefetching / net 键均清除
+    fs.writeFileSync(path.join(defaultDir, "Preferences"), JSON.stringify({}));
+    alignChromiumPreferences(userDir, screenFiles, { proxyEnabled: true });
+    alignChromiumPreferences(userDir, screenFiles, { proxyEnabled: false });
+    prefs = JSON.parse(fs.readFileSync(path.join(defaultDir, "Preferences"), "utf8"));
+    assert.equal(prefs.dns_prefetching, undefined);
+    assert.equal(prefs.net, undefined);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });

@@ -2,6 +2,62 @@
 // 保持默认沙箱安全策略：仅当进程异常退出且确认为内核沙箱不可用时，才允许上层在首次尝试后降级 --no-sandbox 重试；
 // 普通警告、未知错误或超时一律不触发降级并明确上报真实诊断行。
 import fs from "node:fs";
+import path from "node:path";
+
+const DEFAULT_DRI_DIR = "/dev/dri";
+const RENDER_NODE_RE = /^renderD\d+$/;
+export const PROXY_BYPASS_LIST = "localhost;127.0.0.1;[::1]";
+// Chrome --host-resolver-rules requires unbracketed ::1 (bracketed [::1] breaks IPv6 loopback).
+export const PROXY_HOST_RESOLVER_RULES = "MAP * ~NOTFOUND , EXCLUDE 127.0.0.1 , EXCLUDE localhost , EXCLUDE ::1";
+
+/**
+ * Detect whether a readable/writable DRM render node (/dev/dri/renderD*) is mounted.
+ */
+export function hasHardwareGpu({
+  driDir = DEFAULT_DRI_DIR,
+  readdirSync = fs.readdirSync,
+  accessSync = fs.accessSync,
+} = {}) {
+  let entries;
+  try {
+    entries = readdirSync(driDir);
+  } catch {
+    return false;
+  }
+  const rwMode = fs.constants.R_OK | fs.constants.W_OK;
+  for (const name of entries) {
+    if (!RENDER_NODE_RE.test(name)) continue;
+    try {
+      accessSync(path.join(driDir, name), rwMode);
+      return true;
+    } catch {
+      // Ignore unreadable render nodes and continue checking remaining devices.
+    }
+  }
+  return false;
+}
+
+/**
+ * Return minimal GPU/WebGL flags for Chrome/Chromium:
+ * - Hardware GPU present: pass no software-rendering overrides.
+ * - Software-only container: enable SwiftShader fallback without forcing Mesa/X.org llvmpipe
+ *   or --ignore-gpu-blocklist.
+ */
+export function gpuLaunchArgs({ hasGpu = false } = {}) {
+  return hasGpu ? [] : ["--enable-unsafe-swiftshader"];
+}
+
+/**
+ * Return proxy and DNS-leak-prevention flags when a screen uses the local loopback proxy bridge.
+ */
+export function proxyLaunchArgs(localProxyUrl) {
+  if (!localProxyUrl) return [];
+  return [
+    `--proxy-server=${localProxyUrl}`,
+    `--proxy-bypass-list=${PROXY_BYPASS_LIST}`,
+    `--host-resolver-rules=${PROXY_HOST_RESOLVER_RULES}`,
+  ];
+}
 
 const DEFAULT_MAX_STDERR_CHARS = 8192;
 const DEFAULT_SUMMARY_MAX_LEN = 300;

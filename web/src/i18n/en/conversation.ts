@@ -242,6 +242,7 @@ export const conversationEn: Record<string, TranslationEntry> = {
   "未送达，重试": "Not delivered, retry",
   "正在发送": "Sending",
   "从综合转来": "Forwarded from General",
+  "从话题「{name}」转来": "Forwarded from topic “{name}”",
   "从和「{name}」的对话转来": "Forwarded from “{name}”’s conversation",
   "{name}：": "{name}: ",
   "、": ", ",

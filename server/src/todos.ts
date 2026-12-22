@@ -189,9 +189,13 @@ function busyHere(runtime: HobRuntime, assistantId: string, place?: Place): bool
 export function todosBusy(runtime: HobRuntime, assistantId: string, place?: Place): boolean {
   if (busyHere(runtime, assistantId, place)) return true;
   const topicId = place?.topicId || undefined;
-  const delegating = !place?.groupId && runtime.store
+  const delegating = runtime.store
     .delegations()
-    .some((record) => record.from === assistantId && (record.fromTopicId || undefined) === topicId && !record.reportedAt && (record.status === "running" || record.status === "waiting"));
+    .some((record) => {
+      if (record.reportedAt || (record.status !== "running" && record.status !== "waiting")) return false;
+      if (place?.groupId) return record.fromGroupId === place.groupId;
+      return !record.fromGroupId && record.from === assistantId && (record.fromTopicId || undefined) === topicId;
+    });
   if (delegating) return true;
   if (openHandedOverTopics(runtime.store, assistantId, place).length > 0) return true;
   const asking = runtime.store.approvals().some((approval) => approval.status === "pending" && samePlace(placeOf(approval), place) && (place?.groupId !== undefined || approval.assistantId === assistantId));

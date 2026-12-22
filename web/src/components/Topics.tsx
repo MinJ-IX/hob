@@ -70,9 +70,41 @@ export interface TopicRowData {
 const EMPTY_ASSISTANTS: AssistantSummary[] = [];
 const pickAssistants = (s: State) => s.assistants;
 const pickNoopAssistants = () => EMPTY_ASSISTANTS;
-type GroupListSlice = { groups: GroupSummary[]; assistants: AssistantSummary[]; gsel: string | null };
-const pickGroupListData = (s: State): GroupListSlice => ({ groups: s.groups, assistants: s.assistants, gsel: null });
-const pickGroupListWithSel = (s: State): GroupListSlice => ({ groups: s.groups, assistants: s.assistants, gsel: s.gsel });
+type GroupListSlice = {
+  groups: GroupSummary[];
+  assistants: AssistantSummary[];
+  approvals: State["approvals"];
+  delegations: State["delegations"];
+  gsel: string | null;
+};
+const pickGroupListData = (s: State): GroupListSlice => ({
+  groups: s.groups,
+  assistants: s.assistants,
+  approvals: s.approvals,
+  delegations: s.delegations,
+  gsel: null,
+});
+const pickGroupListWithSel = (s: State): GroupListSlice => ({
+  groups: s.groups,
+  assistants: s.assistants,
+  approvals: s.approvals,
+  delegations: s.delegations,
+  gsel: s.gsel,
+});
+
+function groupPlaceWaiting(
+  groupId: string,
+  approvals: State["approvals"] | undefined,
+  delegations: State["delegations"] | undefined,
+): boolean {
+  for (const ap of Object.values(approvals ?? {})) {
+    if (ap.status === "pending" && ap.source !== "job" && ap.groupId === groupId) return true;
+  }
+  for (const dg of Object.values(delegations ?? {})) {
+    if (dg.status === "waiting" && dg.fromGroupId === groupId) return true;
+  }
+  return false;
+}
 type AssistantListSlice = { assistants: AssistantSummary[]; sel: string | null };
 const pickAssistantListData = (s: State): AssistantListSlice => ({ assistants: s.assistants, sel: null });
 const pickAssistantListWithSel = (s: State): AssistantListSlice => ({ assistants: s.assistants, sel: s.sel });
@@ -313,11 +345,11 @@ export const GroupSidebar = memo(function GroupSidebar({
         </button>
       </div>
       <div className="side-scroll gside-rows">
-        <GeneralRow g={g} assistants={s.assistants} sel={activeSel === g.id} onClick={() => void selectGroup(g.id)} />
+        <GeneralRow g={g} assistants={s.assistants} waiting={groupPlaceWaiting(g.id, s.approvals, s.delegations)} sel={activeSel === g.id} onClick={() => void selectGroup(g.id)} />
         {groups.active.length ? <div className="gt"><span>{t("进行中 {n}", { n: groups.active.length })}</span></div> : null}
-        {groups.active.map((topic) => <TopicRow key={topic.id} g={topic} assistants={s.assistants} sel={activeSel === topic.id} />)}
+        {groups.active.map((topic) => <TopicRow key={topic.id} g={topic} assistants={s.assistants} waiting={groupPlaceWaiting(topic.id, s.approvals, s.delegations)} sel={activeSel === topic.id} />)}
         {groups.closed.length ? <div className="gt"><span>{t("已关闭 {n}", { n: groups.closed.length })}</span></div> : null}
-        <ClosedRows list={groups.closed} assistants={s.assistants} selectedId={activeSel} showAll={showAllClosed} onMore={() => setShowAllClosed(true)} />
+        <ClosedRows list={groups.closed} assistants={s.assistants} selectedId={activeSel} showAll={showAllClosed} onMore={() => setShowAllClosed(true)} isWaiting={(topic) => groupPlaceWaiting(topic.id, s.approvals, s.delegations)} />
       </div>
       {creating ? <NewTopicDialog group={g} onClose={() => setCreating(false)} /> : null}
     </aside>
@@ -365,10 +397,10 @@ export const MobileTopics = memo(function MobileTopics({
         </button>
       </div>
       <div className="mlist gtopics-list">
-        <GeneralRow g={g} assistants={s.assistants} sel={false} onClick={() => void openGroupHome(g.id)} />
-        {groups.active.map((topic) => <TopicRow key={topic.id} g={topic} assistants={s.assistants} sel={activeSel === topic.id} />)}
+        <GeneralRow g={g} assistants={s.assistants} waiting={groupPlaceWaiting(g.id, s.approvals, s.delegations)} sel={false} onClick={() => void openGroupHome(g.id)} />
+        {groups.active.map((topic) => <TopicRow key={topic.id} g={topic} assistants={s.assistants} waiting={groupPlaceWaiting(topic.id, s.approvals, s.delegations)} sel={activeSel === topic.id} />)}
         {groups.closed.length ? <div className="gt"><span>{t("已关闭")}</span></div> : null}
-        <ClosedRows list={groups.closed} assistants={s.assistants} selectedId={activeSel} showAll={showAllClosed} onMore={() => setShowAllClosed(true)} />
+        <ClosedRows list={groups.closed} assistants={s.assistants} selectedId={activeSel} showAll={showAllClosed} onMore={() => setShowAllClosed(true)} isWaiting={(topic) => groupPlaceWaiting(topic.id, s.approvals, s.delegations)} />
       </div>
       {creating ? <NewTopicDialog group={g} onClose={() => setCreating(false)} /> : null}
     </>

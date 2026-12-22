@@ -203,13 +203,60 @@ describe("fill_new_password", () => {
 
       const prepared = await prepareFillNewPassword(runtime, "hob", "alt@example.com", 18, ["lowercase", "uppercase", "numbers"], undefined, { screenId: "ep-427abc", ownerJobId: "t-job427" });
       assert.equal(prepared.kind, "approval");
-      expect(mocks.inspect).toHaveBeenCalledWith(runtime, "hob", { screenId: "ep-427abc", ownerJobId: "t-job427" });
+      expect(mocks.inspect).toHaveBeenCalledWith(runtime, "hob", { screenId: "ep-427abc", ownerJobId: "t-job427" }, undefined, { purpose: "new-password" });
 
       if (prepared.kind !== "approval") return;
+      mocks.pageInfo.mockClear();
       await generateSaveAndFill(runtime, "hob", prepared.approval, undefined, { screenId: "ep-427abc", ownerJobId: "t-job427" });
+      expect(mocks.pageInfo).toHaveBeenCalledWith(expect.anything(), {}, { purpose: "new-password" });
       expect(mocks.sessionArgs).toHaveLength(1);
       expect(mocks.sessionArgs[0]?.[7]).toEqual({ screenId: "ep-427abc", ownerJobId: "t-job427" });
       expect(mocks.remembered).toEqual([{ screenId: "ep-427abc", secrets: [generated, ""] }]);
+    } finally { rmSync(home, { recursive: true, force: true }); }
+  });
+
+  it("fills password boxes even when username lives in a separate frame (no usernameIndex)", async () => {
+    const home = mkdtempSync(join(tmpdir(), "hob-new-password-"));
+    const generated = "CrossFramePass#99";
+    try {
+      mocks.fills.length = 0;
+      mocks.pageInfo.mockClear();
+      mocks.pageInfo.mockResolvedValue({
+        url: "https://shop.example.test/signup",
+        host: "shop.example.test",
+        port: "443",
+        inputs: [
+          { index: 0, type: "password", autocomplete: "new-password", name: "password", value: "", editable: true, beforePassword: false },
+          { index: 1, type: "password", autocomplete: "new-password", name: "confirm", value: "", editable: true, beforePassword: false },
+        ],
+        usernameIndex: undefined,
+        passwordIndex: 0,
+      });
+      const provider = (role: string) => ({ pluginId: "bitwarden", providerName: "Bitwarden", service: "bw", tool: role, role });
+      const runtime = {
+        home,
+        plugins: {
+          credentialProviders: (_assistant: string, role: string) => [provider(role)],
+          callCredential: async (selected: { role: string }) => selected.role === "generate" ? { password: generated } : { id: "new-item-cf" },
+        },
+      } as any;
+      const approval: FillNewPasswordApproval = {
+        host: "shop.example.test",
+        pageUrl: "https://shop.example.test/signup",
+        username: "lin@example.com",
+        mode: "register",
+        provider: "bitwarden",
+        providerName: "Bitwarden",
+        length: 16,
+        characters: ["lowercase", "uppercase", "numbers", "symbols"],
+        name: "shop.example.test",
+        origin: "https://shop.example.test",
+        folders: [],
+        state: "pending",
+      };
+      await generateSaveAndFill(runtime, "hob", approval);
+      expect(mocks.pageInfo).toHaveBeenCalledWith(expect.anything(), {}, { purpose: "new-password" });
+      expect(mocks.fills).toEqual([{ index: 0, value: generated }, { index: 1, value: generated }]);
     } finally { rmSync(home, { recursive: true, force: true }); }
   });
 });

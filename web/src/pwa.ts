@@ -79,3 +79,17 @@ export async function applyUpdate(): Promise<void> {
   // 有的浏览器接管了也不发 controllerchange：不能让「刷新」点了没反应
   setTimeout(reload, 1200);
 }
+
+/** 监听 service worker 发来的通知跳转消息，直接在当前窗口内切页，避免整页重载往历史栈里堆旧记录。 */
+export function listenServiceWorkerMessages(onNavigate: (url: string) => boolean): () => void {
+  if (typeof navigator === "undefined" || !navigator.serviceWorker?.addEventListener) return () => undefined;
+  const handler = (event: MessageEvent) => {
+    const data = event.data as { type?: unknown; url?: unknown } | null;
+    if (data?.type !== "hob:navigate" || typeof data.url !== "string") return;
+    const handled = onNavigate(data.url);
+    const port = event.ports?.[0];
+    if (port) port.postMessage({ handled });
+  };
+  navigator.serviceWorker.addEventListener("message", handler);
+  return () => navigator.serviceWorker.removeEventListener("message", handler);
+}

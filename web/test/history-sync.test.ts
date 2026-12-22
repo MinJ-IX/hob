@@ -225,4 +225,50 @@ describe("手机历史", () => {
     await Promise.resolve();
     expect(entries.slice(0, index + 1).map((e) => e.hobDepth)).toEqual([0, 1]);
   });
+
+  it("history.go 未触发 popstate 时 skipPops 超时自愈，不会永久锁死 sync()", async () => {
+    vi.useFakeTimers();
+    try {
+      const origGo = history.go;
+      history.go = (delta: number) => { index = Math.max(0, index + delta); /* 模拟 WebKit 吞掉 popstate */ };
+      try {
+        change({ page: "main", mobile: "list", sel: null, gsel: null, panelStack: [], sheet: false, textReader: null });
+        await Promise.resolve();
+        // 触发一次返回后再打开对话：在 skipPops 自愈前先推进定时器
+        change({ sel: "hob", mobile: "chat" });
+        await Promise.resolve();
+        vi.advanceTimersByTime(450);
+        await Promise.resolve();
+        change({ sel: null, mobile: "list" });
+        await Promise.resolve();
+        vi.advanceTimersByTime(450);
+        // 自愈后再次进入话题列表 -> 对话，历史仍正常推进
+        change({ gsel: "g", mobile: "topics" });
+        await Promise.resolve();
+        change({ mobile: "chat" });
+        await Promise.resolve();
+        expect(entries.slice(0, index + 1).map((e) => e.hobDepth)).toEqual([0, 1, 2]);
+      } finally {
+        history.go = origGo;
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("连续侧滑退回旧会话残留的 hobDepth=2 或 null 历史项时，停在首页并覆写状态为 hobDepth=0", async () => {
+    change({ page: "main", mobile: "list", sel: null, gsel: null, panelStack: [], sheet: false, textReader: null });
+    await Promise.resolve();
+    await Promise.resolve();
+    // 模拟在已退到首页（entries=[0]）后继续侧滑，浏览器弹出旧会话残留的 { hobDepth: 2 } 与 null
+    onPop({ state: { hobDepth: 2 } });
+    await Promise.resolve();
+    expect(app).toMatchObject({ page: "main", mobile: "list", gsel: null, sel: null });
+    expect(entries[index]!.hobDepth).toBe(0);
+
+    onPop({ state: null });
+    await Promise.resolve();
+    expect(app).toMatchObject({ page: "main", mobile: "list", gsel: null, sel: null });
+    expect(entries[index]!.hobDepth).toBe(0);
+  });
 });

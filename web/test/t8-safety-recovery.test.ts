@@ -149,7 +149,7 @@ describe("505 T8 防误操作与失败恢复", () => {
     }
   }, TIMEOUT);
 
-  it("H05 & H06: 手机缩略图直达全屏只看，使用中屏幕在缩略和全屏均展示打断提示并关联接管键", async () => {
+  it("H05: 手机缩略图直达全屏只看，桌面点缩略图展开侧栏（不再渲染灰框打断提示条）", async () => {
     const { context, page } = await openPage(
       `${base}/?mock=1&scene=readme-desktop&desktop=ready&lang=zh-CN`,
       { viewport: { width: 390, height: 844 }, locale: "zh-CN", isMobile: true, hasTouch: true },
@@ -158,13 +158,8 @@ describe("505 T8 防误操作与失败恢复", () => {
       await page.locator(".mhead button[aria-label='详情'], .mhead button[title='详情'], .chead .hob-icon-btn").last().click();
       await page.locator(".now-screen").waitFor();
 
-      // 缩略图使用中提示可见、可换行、aria-describedby 关联接管键
-      const thumbWarn = page.locator(".now-take-warn");
-      await thumbWarn.waitFor();
-      expect(await thumbWarn.isVisible()).toBe(true);
-      const warnId = await thumbWarn.getAttribute("id");
-      const thumbTakeBtn = page.locator(".now-btn.txt");
-      expect(await thumbTakeBtn.getAttribute("aria-describedby")).toBe(warnId);
+      // 缩略图不再渲染灰框打断提示条
+      expect(await page.locator(".now-take-warn").count()).toBe(0);
 
       // 手机点缩略图主体进入全屏只看（不直接接管）
       const hitLabel = await page.locator(".now-hit").getAttribute("aria-label");
@@ -172,16 +167,9 @@ describe("505 T8 防误操作与失败恢复", () => {
       await page.locator(".now-hit").click();
       await page.locator(".desktop-overlay").waitFor();
       expect(await page.locator(".desktop-bar .hob-tag").first().textContent()).toBe("只看");
+      expect(await page.locator(".desktop-primary-btn").textContent()).toBe("接管");
 
-      // 全屏 <=700px 仍显示使用中打断提示并关联接管键
-      const fullWarn = page.locator(".desktop-note-interrupt");
-      expect(await fullWarn.isVisible()).toBe(true);
-      const fullWarnId = await fullWarn.getAttribute("id");
-      const primaryBtn = page.locator(".desktop-primary-btn");
-      expect(await primaryBtn.getAttribute("aria-describedby")).toBe(fullWarnId);
-      expect(await primaryBtn.textContent()).toBe("接管");
-
-      // 桌面对照：点缩略图主体展开侧栏而非全屏
+      // 桌面对照：点缩略图主体展开侧栏而非全屏，也不渲染灰框提示条
       const desktopCtx = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: "zh-CN" });
       const desktopPage = await desktopCtx.newPage();
       await desktopPage.addInitScript(() => localStorage.setItem("hob.push-prompt-dismissed", "1"));
@@ -190,24 +178,9 @@ describe("505 T8 防误操作与失败恢复", () => {
       expect(await desktopPage.locator(".now-hit").getAttribute("aria-label")).toBe("在侧栏展开");
       await desktopPage.locator(".now-hit").click();
       await desktopPage.locator(".focus-head").waitFor();
+      expect(await desktopPage.locator(".now-take-warn").count()).toBe(0);
       expect(await desktopPage.locator(".desktop-overlay").count()).toBe(0);
       await desktopCtx.close();
-
-      // 空闲屏幕对照：缩略图和全屏均不显示打断提示，接管键无 aria-describedby
-      const idleCtx = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: "zh-CN", isMobile: true, hasTouch: true });
-      const idlePage = await idleCtx.newPage();
-      idlePage.setDefaultTimeout(60_000);
-      await idlePage.addInitScript(() => localStorage.setItem("hob.push-prompt-dismissed", "1"));
-      await idlePage.goto(`${base}/?mock=1&scene=readme-desktop&desktop=ready&mock_desktop=keep-legacy&lang=zh-CN`, { waitUntil: "load" });
-      await idlePage.locator(".mhead button[aria-label='详情'], .mhead button[title='详情'], .chead .hob-icon-btn").last().click();
-      await idlePage.locator(".now-screen").waitFor();
-      expect(await idlePage.locator(".now-take-warn").count()).toBe(0);
-      expect(await idlePage.locator(".now-btn.txt").getAttribute("aria-describedby")).toBeNull();
-      await idlePage.locator(".now-hit").click();
-      await idlePage.locator(".desktop-overlay").waitFor();
-      expect(await idlePage.locator(".desktop-note-interrupt").count()).toBe(0);
-      expect(await idlePage.locator(".desktop-primary-btn").getAttribute("aria-describedby")).toBeNull();
-      await idleCtx.close();
     } finally {
       await context.close();
     }

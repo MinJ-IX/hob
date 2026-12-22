@@ -77,9 +77,11 @@ export interface DeliverEventOptions {
   externalDriven?: boolean;
   bypassBusy?: boolean;
   files?: string[];
-  /** 卡片答案事件的稳定投递 id（用于群会话接收端去重与确认送达）。 */
+  /** 卡片答案或转交结果的稳定投递 id（用于群会话接收端去重与确认送达）。 */
   deliveryId?: string;
   onDelivered?: () => void;
+  /** 同群话题自动转交链路（用户新发消息触发时清零）。 */
+  topicHandoffChain?: string[];
 }
 
 /** 一条用户消息引出的一串助手回合，turns 是已经开了几个（按 @ 接力计，不含全员依次轮到的回合）。 */
@@ -113,6 +115,8 @@ interface Wave {
   memoryUserItems?: Array<{ id: string; text: string }>;
   memoryReplies?: Array<{ speaker: string; text: string }>;
   memoryReported?: boolean;
+  /** 同群话题自动转交链路（用户新发消息清零）。 */
+  topicHandoffChain?: string[];
 }
 
 /** 一个成员正在说的这一轮：正文（@ 检测用）、当前这条消息的条目、最后一条说成的条目、叫到它的条目。 */
@@ -241,10 +245,15 @@ export class GroupManager {
     return this.topicsOf(gid).filter((topic) => !topic.closedAt);
   }
 
-  /** 正在这个群里说话、或者在这个群里有任务在跑/排队/等确认的成员。 */
+  /** 正在这个群里说话、或者在这个群里有任务/转交在跑/排队/等确认的成员。 */
   private busyOf(gid: string): string[] {
     const busy = new Set(this.runtime.router.busyMembers(gid));
     for (const assistantId of this.runtime.jobs?.activeMembersForGroup(gid) ?? []) busy.add(assistantId);
+    for (const delegation of this.store.delegations()) {
+      if (delegation.fromGroupId === gid && (delegation.status === "running" || delegation.status === "waiting")) {
+        busy.add(delegation.from);
+      }
+    }
     return [...busy];
   }
 
@@ -282,6 +291,11 @@ export class GroupManager {
     return times.length - lo;
   }
 
+  private delegationPreview = (delegationId: string): string => {
+    const delegation = this.store.delegation(delegationId);
+    return delegation ? t("交给「{name}」", { name: this.nameOf(delegation.to) }) : t("转交了一件事");
+  };
+
   private ensureGroupHead(gid: string): GroupHeadInfo {
     const file = this.store.groupTimelineFile(gid);
     const stat = statSync(file, { throwIfNoEntry: false });
@@ -292,7 +306,7 @@ export class GroupManager {
     if (stored && stored.fileSize === stat.size && stored.mtimeMs === stat.mtimeMs) {
       return stored;
     }
-    const head = readGroupHeadFromTail(file);
+    const head = readGroupHeadFromTail(file, this.delegationPreview);
     this.store.saveGroupState(gid, { head });
     return head;
   }
@@ -303,7 +317,7 @@ export class GroupManager {
     if (!stat || stat.size === 0) return;
     const prev = this.store.groupState(gid).head;
     if (!prev || !written) {
-      const head = readGroupHeadFromTail(file);
+      const head = readGroupHeadFromTail(file, this.delegationPreview);
       this.store.saveGroupState(gid, { head });
       return;
     }
@@ -323,6 +337,9 @@ export class GroupManager {
       }
     } else if (written.kind === "user" || written.kind === "note") {
       last = written.speaker === SYSTEM ? { at: written.at, text: written.text } : { at: written.at, speaker: written.speaker, text: written.text };
+    } else if (written.kind === "delegation") {
+      const text = this.delegationPreview(written.delegationId);
+      last = written.speaker === SYSTEM ? { at: written.at, text } : { at: written.at, speaker: written.speaker, text };
     }
     this.store.saveGroupState(gid, {
       head: {
@@ -1172,6 +1189,7 @@ export class GroupManager {
       memoryStartSeq: this.lastTimelineSeq(gid) + 1,
       memoryUserItems: [],
       memoryReplies: [],
+      ...(options.topicHandoffChain?.length ? { topicHandoffChain: [...options.topicHandoffChain] } : {}),
     };
     const delivery = options.deliveryId ? { id: options.deliveryId, ...(options.onDelivered ? { onDelivered: options.onDelivered } : {}) } : undefined;
     await this.schedule(gid, assistantId, wave, triggerId, text, workDone, false, options.files, delivery);
@@ -1264,6 +1282,7 @@ export class GroupManager {
     if (hasDirectUserMessage) {
       wave.userInitiated = true;
       wave.bypassBusy = true;
+      wave.topicHandoffChain = undefined;
     }
     const key = `${gid}@${assistantId}`;
     const turn: RunningTurn = { text: "", wave, ...(event !== undefined ? { event: true as const } : {}), ...(triggerId ? { triggerId } : {}) };
@@ -1292,6 +1311,7 @@ export class GroupManager {
           ...(recallQuery ? { memoryRecallQuery: recallQuery } : {}),
           ...(delivery?.id ? { deliveryId: delivery.id } : {}),
           ...(delivery?.onDelivered ? { onDelivered: delivery.onDelivered } : {}),
+          ...(wave.topicHandoffChain?.length ? { topicHandoffChain: wave.topicHandoffChain } : {}),
         },
       );
       text = turn.text;
@@ -1431,8 +1451,10 @@ export class GroupManager {
         return `${who}：生成了一张图片${item.path ? `（${item.path}）` : ""}`;
       case "draft":
         return `${who}：提议创建一个助手`;
-      case "delegation":
-        return `${who}：转交了一件事`;
+      case "delegation": {
+        const delegation = this.store.delegation(item.delegationId);
+        return delegation ? `${who}：交给「${this.nameOf(delegation.to)}」` : `${who}：转交了一件事`;
+      }
       case "topic": {
         const topic = this.store.group(item.topicId);
         return `${who}：创建了话题「${topic?.name ?? item.topicId}」`;
@@ -1474,6 +1496,12 @@ export class GroupManager {
       : page;
     const jobIds = new Set(resolvedPage.flatMap((item) => (item.kind === "job" ? [item.jobId] : [])));
     const approvalIds = new Set(resolvedPage.flatMap((item) => (item.kind === "question" ? [item.approvalId] : [])));
+    const delegationIds = new Set(resolvedPage.flatMap((item) => (item.kind === "delegation" ? [item.delegationId] : [])));
+    const delegations = delegationIds.size ? this.store.delegations().filter((item) => delegationIds.has(item.id)) : [];
+    for (const delegation of delegations) {
+      for (const id of delegation.jobIds) jobIds.add(id);
+      for (const id of delegation.approvalIds ?? []) approvalIds.add(id);
+    }
     const cardIds = new Set(resolvedPage.flatMap((item) => (item.kind === "card" ? [item.cardId] : item.kind === "assistant" ? (item.cards ?? []).filter((id): id is string => Boolean(id)) : [])));
     const pageIds = new Set(resolvedPage.map((item) => item.id));
     const starredIds = pageIds.size
@@ -1487,6 +1515,7 @@ export class GroupManager {
         return job ? [job] : [];
       }),
       cards: cardIds.size ? allCards.filter((card) => cardIds.has(card.id)).map(publicCardRecord) : [],
+      ...(delegations.length ? { delegations } : {}),
       hasMore: res.hasMore,
       ...(options.around ? { hasMoreAfter: res.hasMoreAfter } : {}),
       ...(starredIds.length ? { starredIds } : {}),

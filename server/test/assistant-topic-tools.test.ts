@@ -53,7 +53,7 @@ function toolParams(tool: NonNullable<ReturnType<typeof findTool>>): Record<stri
 }
 
 describe("助手多话题：工具名单门控与 schema", () => {
-  it("单会话助手和主助手无话题工具；多话题主对话有 open/close/rename，话题内无 open_topic", () => {
+  it("单会话助手和主助手无话题工具；多话题主对话和话题内均有 open/close/rename", () => {
     const hob = makeHob({}, { memory: "off" });
     try {
       const workDir = tempDir("hob-bound-");
@@ -85,7 +85,7 @@ describe("助手多话题：工具名单门控与 schema", () => {
       }
       expect(multiTopicNames).toContain("close_topic");
       expect(multiTopicNames).toContain("rename_topic");
-      expect(multiTopicNames).not.toContain("open_topic");
+      expect(multiTopicNames).toContain("open_topic");
 
       // 助手未绑 cwd 时 open_topic 暴露 cwd；已绑 cwd 时隐藏 cwd
       const openFree = findTool(hob, "multi", "open_topic")!;

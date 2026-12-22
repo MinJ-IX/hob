@@ -234,7 +234,13 @@ function assertDesktopNotTaken(runtime: HobRuntime, screenId: string): void {
   }
 }
 
-export async function inspectCurrentPage(runtime: HobRuntime, assistantId: string, target: LoginDesktopTarget = {}, site?: string): Promise<PageInfo> {
+export async function inspectCurrentPage(
+  runtime: HobRuntime,
+  assistantId: string,
+  target: LoginDesktopTarget = {},
+  site?: string,
+  options?: { purpose?: "login" | "new-password" },
+): Promise<PageInfo> {
   const screenId = resolveScreenId(runtime, assistantId, target.screenId);
   assertScreenBelongsToAssistant(runtime, assistantId, screenId);
   assertDesktopNotTaken(runtime,screenId);
@@ -242,7 +248,7 @@ export async function inspectCurrentPage(runtime: HobRuntime, assistantId: strin
   try {
     return await session.withCurrentPage(async page => {
       const selection = target.targetBinding;
-      const info = await pageInfo(page,selection);
+      const info = await pageInfo(page, selection, options);
       info.windows = await windows(page);
       info.fedcm = readCachedScreenNativeUi(runtime,screenId).fedcm?.dialogType;
       const live = await captureTargetBinding(page,info);

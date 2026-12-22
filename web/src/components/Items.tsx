@@ -1155,17 +1155,36 @@ export const AssistantTopicCard = memo(function AssistantTopicCard({ topicId, fr
 
 const ForwardedLine = memo(function ForwardedLine({ forwarded }: { forwarded: NonNullable<GroupItem["forwardedFrom"]> }) {
   const info = useAppSelect((s) => {
-    if (!("assistantId" in forwarded)) return { isGroup: true as const, sameMain: false, name: "" };
-    const sender = s.assistants.find((a) => a.id === forwarded.assistantId);
-    return {
-      isGroup: false as const,
-      sameMain: !s.gsel && s.sel === forwarded.assistantId,
-      name: sender?.name ?? forwarded.assistantId,
-    };
+    if ("groupId" in forwarded && forwarded.groupId) {
+      const source = s.groups.find((g) => g.id === forwarded.groupId);
+      if (source?.parentId) {
+        return { kind: "topic" as const, name: source.name };
+      }
+      return { kind: "group" as const, name: "" };
+    }
+    if ("assistantId" in forwarded && forwarded.assistantId) {
+      const fromTopicId = "fromTopicId" in forwarded ? forwarded.fromTopicId : undefined;
+      if (fromTopicId) {
+        const topic = s.assistantTopics.find((t) => t.id === fromTopicId);
+        if (topic) return { kind: "topic" as const, name: topic.name };
+      }
+      const sender = s.assistants.find((a) => a.id === forwarded.assistantId);
+      return {
+        kind: !s.gsel && s.sel === forwarded.assistantId ? ("main" as const) : ("assistant" as const),
+        name: sender?.name ?? forwarded.assistantId,
+      };
+    }
+    return { kind: "group" as const, name: "" };
   }, shallow);
   return (
     <div className="forwarded-line">
-      {info.isGroup ? t("从综合转来") : info.sameMain ? t("从主对话转来") : t("从和「{name}」的对话转来", { name: info.name })}
+      {info.kind === "topic"
+        ? t("从话题「{name}」转来", { name: info.name })
+        : info.kind === "group"
+          ? t("从综合转来")
+          : info.kind === "main"
+            ? t("从主对话转来")
+            : t("从和「{name}」的对话转来", { name: info.name })}
     </div>
   );
 });

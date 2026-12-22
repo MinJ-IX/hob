@@ -103,9 +103,10 @@ describe("只有主助手有管理工具", () => {
       for (const name of ["show_assistant", "show_group", "create_assistant", "update_assistant", "create_group", "update_group", "manage_topic", "set_rule", "create_routine", "save_skill", "delete_skill"]) {
         expect(names, name).toContain(name);
       }
-      expect(names).not.toContain("message_assistant");
+      expect(names).toContain("message_assistant");
       const member = await hob.runtime.router.ensure("ops", { groupId: group.id });
       const memberNames = member.session!.getActiveToolNames();
+      expect(memberNames).not.toContain("message_assistant");
       expect(memberNames).toContain("set_rule");
       expect(memberNames).toContain("remove_rule");
       expect(memberNames).toContain("create_routine");
@@ -808,10 +809,12 @@ describe("系统提示词", () => {
       hob.runtime.groups.createTopic(group.id, "导出筛选", "user");
       expect(buildSystemPrompt(hob.runtime.store, "hob", { timezone, aboutYou, memory: "off" })).not.toContain("导出筛选");
       expect(buildSystemPrompt(hob.runtime.store, "ops", { timezone, aboutYou, memory: "off" })).toContain("## 群");
-      // 群会话不带单聊的助手转交区，主助手和成员都按群内角色说明办事
+      // 群会话不带单聊的助手转交区，群主带有群外助手转交提示，普通成员没有
       expect(buildSystemPrompt(hob.runtime.store, "hob", { timezone, aboutYou, memory: "off", group })).not.toContain("\n## 助手\n");
-      expect(buildSystemPrompt(hob.runtime.store, "hob", { timezone, aboutYou, memory: "off", group })).not.toContain("message_assistant");
+      expect(buildSystemPrompt(hob.runtime.store, "hob", { timezone, aboutYou, memory: "off", group })).toContain("## 群外助手");
+      expect(buildSystemPrompt(hob.runtime.store, "hob", { timezone, aboutYou, memory: "off", group })).toContain("message_assistant");
       expect(buildSystemPrompt(hob.runtime.store, "ops", { timezone, aboutYou, memory: "off", group })).not.toContain("\n## 助手\n");
+      expect(buildSystemPrompt(hob.runtime.store, "ops", { timezone, aboutYou, memory: "off", group })).not.toContain("## 群外助手");
     } finally { hob.close(); }
   });
 });

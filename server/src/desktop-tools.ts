@@ -61,6 +61,16 @@ import {
 } from "./desktop-windows.ts";
 
 const TAKEN = "用户正在操作云桌面，等用户操作完再试；着急的话，用 ask_user 问一声。";
+const activeBrowserRelays = new WeakMap<HobRuntime, Set<BrowserRelay>>();
+
+/** 断开指定屏幕上当前所有活跃的 BrowserRelay CDP 连接（如发出人工交接卡时），不伪造接管状态。 */
+export function disconnectScreenBrowserRelays(runtime: HobRuntime, screenId: string, reason = TAKEN): void {
+  const relays = activeBrowserRelays.get(runtime);
+  if (!relays) return;
+  for (const relay of [...relays]) {
+    if (relay.screenId() === screenId) relay.closeConnections(reason);
+  }
+}
 const SCREEN_SWITCHED = "当前会话已切换云桌面屏幕，请重新执行命令。";
 const EXEC_DISABLED = "当前助手未开启执行能力，不能操作云桌面。";
 export const DESKTOP_APPS_CAPABILITY = "desktop-apps";
@@ -339,6 +349,13 @@ class BrowserRelay {
         this.closeConnections(TAKEN);
       }
     });
+    let relays = activeBrowserRelays.get(runtime);
+    if (!relays) activeBrowserRelays.set(runtime, relays = new Set());
+    relays.add(this);
+  }
+
+  screenId(): string {
+    return this.getScreen();
   }
 
   private currentPath(): string {
@@ -530,6 +547,11 @@ class BrowserRelay {
   async dispose(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
+    const relays = activeBrowserRelays.get(this.runtime);
+    if (relays) {
+      relays.delete(this);
+      if (!relays.size) activeBrowserRelays.delete(this.runtime);
+    }
     this.unsubscribe();
     this.closeConnections(TAKEN);
     releaseIdleScreenBrowserMonitor(this.runtime, this.getScreen());

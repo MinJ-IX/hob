@@ -1192,9 +1192,9 @@ export interface GroupSummary extends Group {
  * 群里的条目：在 Item 上加发言人。user 条目的 speaker 是 "user"。id 是 "g-<序号>"。
  * forwardedFrom：转进话题的用户消息，记着原来那条在哪——综合里的哪一条，或者主助手对话里的哪一条。
  */
-export type GroupItem = Item & { speaker: string | "user"; forwardedFrom?: { groupId: string; itemId: string } | { assistantId: string; itemId?: string } };
+export type GroupItem = Item & { speaker: string | "user"; forwardedFrom?: { groupId: string; itemId?: string; assistantId?: string } | { assistantId: string; itemId?: string; fromTopicId?: string } };
 
-export interface GroupItemsPage extends Omit<ItemsPage, "items" | "drafts" | "delegations"> {
+export interface GroupItemsPage extends Omit<ItemsPage, "items" | "drafts"> {
   items: GroupItem[]; // 旧 → 新
 }
 
@@ -1273,6 +1273,7 @@ export interface Delegation {
   returnedText?: string; // 退回时补充的用户要求
   endedAt?: Iso;
   approvalIds?: string[];
+  fromGroupId?: string;
   fromTopicId?: string;
   toTopicId?: string;
   turnFinished?: boolean;
@@ -1925,7 +1926,7 @@ export interface Draft {
 export type NoteIcon = "memory" | "rule" | "routine" | "split" | "info" | "skill" | "webhook";
 
 export type Item = (
-  | { kind: "user"; id: string; at: Iso; text: string; quote?: { itemId: string; text: string }; files?: string[]; from?: { assistantId: string; name: string; delegationId: string }; forwardedFrom?: { groupId: string; itemId: string } | { assistantId: string; itemId?: string }; reactions?: { by: string; emoji: string }[] }
+  | { kind: "user"; id: string; at: Iso; text: string; quote?: { itemId: string; text: string }; files?: string[]; from?: { assistantId: string; name: string; delegationId: string }; forwardedFrom?: { groupId: string; itemId?: string; assistantId?: string } | { assistantId: string; itemId?: string; fromTopicId?: string }; reactions?: { by: string; emoji: string }[] }
   | { kind: "assistant"; id: string; at: Iso; text: string; streaming?: boolean; routine?: { id: string; name: string; jobId?: string }; quote?: { itemId: string; text: string }; cards?: (string | null)[]; holdCards?: number[]; turn?: TurnSummary } // holdCards：这几张卡片（从 0 数）写坏了正在后台重写，界面照「还在写」的样子显示，只在推送里带、不落盘；cards：回复正文里的卡片按顺序对应，交互卡片是它的记录 id（CardRecord），展示卡片为 null；回复写完时由服务端解析并追加（hob.item.update）；turn：这一轮用过工具时附带的轻量摘要
   | { kind: "note"; id: string; at: Iso; icon: NoteIcon; text: string; request?: string; routineId?: string; handbackId?: string; path?: string; targetGroupId?: string; targetTopicId?: string; detail?: string; files?: string[] } // request：定时任务到点时交给群主的全文，界面不显示，转进话题、派任务时带上 // path：点了预览这个文件（如技能的 SKILL.md） // detail：点开才看的原因（工具报错的原文）或较长的汇报正文 // 居中灰色一行，如 "记忆已更新 · 不看融资新闻"
   | { kind: "todos"; id: string; at: Iso; items: TodoItem[]; why: TodoArchiveWhy } // 老数据：以前收起的一份待办。现在不再写入，界面不显示（对话里只放用户需要看的东西）

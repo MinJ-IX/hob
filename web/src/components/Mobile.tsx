@@ -23,13 +23,14 @@ const pickList = (s: State) => ({
   groups: s.groups,
   groupPrefs: s.groupPrefs,
   approvals: s.approvals,
+  delegations: s.delegations,
 });
 
 export const MobileList = memo(function MobileList() {
   const s = useAppSelect(pickList, shallow);
   const pins = useMemo(
-    () => pinList(conversations(s.assistants, s.groups, s.groupPrefs, s.approvals, s.assistantTopics), ""),
-    [s.assistants, s.groups, s.groupPrefs, s.approvals, s.assistantTopics],
+    () => pinList(conversations(s.assistants, s.groups, s.groupPrefs, s.approvals, s.assistantTopics, s.delegations), ""),
+    [s.assistants, s.groups, s.groupPrefs, s.approvals, s.assistantTopics, s.delegations],
   );
   const drag = usePinDrag(pins, false);
   const layout = pinLayout(pins.length);

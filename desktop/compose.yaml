@@ -28,6 +28,21 @@ services:
       - hob-desktop-data:/data
     shm_size: 1gb
     stop_grace_period: 60s
+    # 可选：宿主机有硬件 GPU（如 Intel/AMD DRM 节点）时透传 /dev/dri，desktopd 会自动启用硬件渲染，
+    # 不再叠加 --enable-unsafe-swiftshader 软件回退。按宿主机 render 组 GID 调整 group_add。
+    # devices:
+    #   - "/dev/dri:/dev/dri"
+    # group_add:
+    #   - "render"
+    #   - "video"
+    #
+    # 可选：启用容器内 Chrome 原生内核沙箱（减少降级 --no-sandbox）：
+    # 某些宿主机默认 seccomp 或 AppArmor 会阻止 Chrome 创建 user/PID namespace。
+    # 推荐在宿主机内核开启 unprivileged user namespaces，并挂载仅放行 clone/unshare/setns
+    # 所需调用的最小自定义 seccomp 策略文件（或安装专用 AppArmor profile）；切勿使用 --privileged
+    # 或 seccomp=unconfined。
+    # security_opt:
+    #   - seccomp=/path/to/chrome-seccomp.json
 
 volumes:
   hob-desktop-data:

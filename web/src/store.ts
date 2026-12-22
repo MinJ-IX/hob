@@ -373,6 +373,7 @@ export interface State {
   /** 电脑上在右栏展开里就地接管的屏幕 */
   deskTake: string | null;
   scrollTarget: ScrollTarget | null;
+  bootSettled?: boolean;
 }
 
 const params = new URLSearchParams(location.search);
@@ -1766,7 +1767,7 @@ export async function login(password: string) {
 
 let groupRetry: ReturnType<typeof setTimeout> | undefined;
 /** 群列表不在 bootstrap 里，单独拉；手机从后台切回来时网络还没好，这一下常失败，失败了隔几秒再拉，不让群一直空着 */
-async function loadGroups() {
+async function loadGroups(): Promise<boolean> {
   clearTimeout(groupRetry);
   try {
     const groups = await api.groups();
@@ -1774,9 +1775,11 @@ async function loadGroups() {
     set({ groups, groupActivity: Object.fromEntries(groups.flatMap((group) => group.activity ? [[group.id, group.activity]] : [])) });
     // 群列表到之前认不出群的通知；到了再按服务端的未读收一遍
     void closeReadShownNotifications(isTargetUnread);
+    return true;
   } catch (e) {
     set({ notice: t("无法加载群：{error}，稍后自动重试", { error: errText(e) }) });
     groupRetry = setTimeout(() => void loadGroups(), 5000);
+    return false;
   }
 }
 
@@ -1871,7 +1874,7 @@ async function loadBootstrap(reconnect = false) {
       state.sel && boot.assistants.some((a) => a.id === state.sel)
         ? state.sel
         : (boot.assistants.find((a) => a.primary)?.id ?? boot.assistants[0]?.id ?? null);
-    await loadGroups();
+    const groupsOk = await loadGroups();
     // 实时连接断了又连上：只补拉正看着的对话，不换页、不收右栏，正在打字的输入框和引用都留着
     if (reconnect) {
       if (state.gsel) await loadGroupItems(state.gsel);
@@ -1890,7 +1893,10 @@ async function loadBootstrap(reconnect = false) {
       } else {
         await select(sel, mobileWantsChat(), keepPanel, Boolean(bootRoute.sel) || (MOCK && SCENE_UI[scene].mobile === "chat"));
       }
+    } else if (groupsOk && state.gsel && !state.groups.some((g) => g.id === state.gsel)) {
+      set({ gsel: null });
     }
+    if (!reconnect) set({ bootSettled: true });
     if (state.page === "knowledge") void loadKnowledge();
     if (state.page === "apps") { void loadApps(); if (state.openAppId) { void loadAppLog(state.openAppId); void loadAppStats(state.openAppId); void loadAppConfig(state.openAppId); } }
     // 刷新前开着的任务页：内容要自己拉
@@ -2793,7 +2799,7 @@ export function applyRoute(hash: string) {
       const panelStack = route.panel ? [route.panel] : [];
       const alreadyHere = state.gsel === route.group && state.groupItems[route.group] !== undefined;
       if (alreadyHere) {
-        set({ page: "main", viewer: null, textReader: null, sheet: false, panelStack, scrollTarget: null, sideHome: false, newTopic: null, newTopicBusy: false, newTopicError: null, ...CLEAR_APP_STATE, settingsReturn: null });
+        set({ page: "main", mobile: "chat", viewer: null, textReader: null, sheet: false, panelStack, scrollTarget: null, sideHome: false, newTopic: null, newTopicBusy: false, newTopicError: null, ...CLEAR_APP_STATE, settingsReturn: null });
         if (group.unread > 0) {
           set((s) => ({ groups: s.groups.map((x) => (x.id === route.group ? { ...x, unread: 0 } : x)) }));
           void api.markGroupRead(route.group).catch(() => {});
@@ -2815,7 +2821,7 @@ export function applyRoute(hash: string) {
       const panelStack = route.panel ? [route.panel] : [];
       const alreadyHere = state.gsel === null && state.sel === route.sel && (state.tsel ?? null) === topicId && !state.newTopic && state.items[key] !== undefined;
       if (alreadyHere) {
-        set({ page: "main", viewer: null, textReader: null, sheet: false, panelStack, scrollTarget: null, sideHome: topicId ? false : !assistant.topics, ...CLEAR_APP_STATE, settingsReturn: null });
+        set({ page: "main", mobile: "chat", viewer: null, textReader: null, sheet: false, panelStack, scrollTarget: null, sideHome: topicId ? false : !assistant.topics, ...CLEAR_APP_STATE, settingsReturn: null });
         if (topic && (topic.unread > 0 || hasUnseenSessionEnd(route.sel, topic.id, topic.readAt))) markAssistantTopicRead(route.sel, topic.id);
         else if (!topic && (assistant.unread > 0 || hasUnseenSessionEnd(route.sel, undefined, assistant.readAt))) markAssistantRead(route.sel);
       } else {
@@ -2833,6 +2839,36 @@ export function applyRoute(hash: string) {
     return;
   }
   goHome();
+}
+
+/** 处理 service worker 发来的通知点击跳转，在已打开的窗口里直接切换视图而不整页刷新。 */
+export function openNotificationUrl(rawUrl: string): boolean {
+  let target: URL;
+  try {
+    target = new URL(rawUrl, location.href);
+  } catch {
+    return false;
+  }
+  if (target.origin !== location.origin) return false;
+  if (target.hash && target.hash !== "#" && target.hash !== "#/") {
+    const route = parseRoute(target.hash);
+    if (route.group && !state.groups.some((g) => g.id === route.group)) {
+      void openNoteGroup(route.group);
+      return true;
+    }
+    applyRoute(target.hash);
+    return true;
+  }
+  const assistantId = target.searchParams.get("a");
+  if (assistantId) {
+    if (state.assistants.some((a) => a.id === assistantId)) {
+      void select(assistantId, true, false, true);
+      return true;
+    }
+    return false;
+  }
+  applyRoute("");
+  return true;
 }
 
 export async function select(id: string, nav = true, keepStack = false, forceChat = false, skipLoad = false) {
@@ -3195,6 +3231,7 @@ async function loadGroupItems(id: string, around?: string) {
       jobs: mergePage(s.jobs, page.jobs),
       approvals: mergePage(s.approvals, page.approvals),
       cards: mergeCardList(s.cards, page.cards),
+      ...(page.delegations?.length ? { delegations: mergePage(s.delegations, page.delegations) } : {}),
       ...(page.items.some((item) => item.kind === "assistant" && !item.streaming) ? { hasAssistantReply: true } : {}),
     }));
     for (const event of events) applyEvent(event);
@@ -3244,6 +3281,7 @@ export function loadOlderGroupItems(id: string, retry = false): Promise<void> {
           jobs: { ...index(page.jobs), ...s.jobs },
           approvals: { ...index(page.approvals), ...s.approvals },
           cards: mergeCardList(s.cards, page.cards),
+          ...(page.delegations?.length ? { delegations: { ...index(page.delegations), ...s.delegations } } : {}),
           ...(page.items.some((item) => item.kind === "assistant" && !item.streaming) ? { hasAssistantReply: true } : {}),
         };
       });
@@ -3287,6 +3325,7 @@ export function loadNewerGroupItems(id: string, retry = false): Promise<void> {
           jobs: mergePage(s.jobs, page.jobs),
           approvals: mergePage(s.approvals, page.approvals),
           cards: mergeCardList(s.cards, page.cards),
+          ...(page.delegations?.length ? { delegations: mergePage(s.delegations, page.delegations) } : {}),
           ...(appended.some((item) => item.kind === "assistant" && !item.streaming) ? { hasAssistantReply: true } : {}),
         };
       });
@@ -3841,8 +3880,9 @@ async function jumpToConversationTarget(options: {
   notFound: string;
   errorPrefix: (message: string) => string;
   clearPanels?: boolean;
+  ignoreNotFound?: boolean;
 }) {
-  const { conversation, itemId, domId, notFound, errorPrefix, clearPanels = true } = options;
+  const { conversation, itemId, domId, notFound, errorPrefix, clearPanels = true, ignoreNotFound = false } = options;
   const key = conversation.kind === "group"
     ? `group:${conversation.groupId}`
     : assistantSessionKey(conversation.assistantId, conversation.topicId);
@@ -3909,7 +3949,7 @@ async function jumpToConversationTarget(options: {
     if (scrollNonce !== nonce) return;
     if (!found) {
       clearScrollTarget(nonce);
-      set({ notice: notFound });
+      if (!ignoreNotFound) set({ notice: notFound });
       return;
     }
     set({ scrollTarget: { key, ...(itemId ? { itemId } : {}), ...(domId ? { domId } : {}), ready: true, nonce } });
@@ -3983,8 +4023,25 @@ export async function jumpToHandback(assistantId: string, id: string, forwarded:
 }
 
 export async function jumpToDelegation(assistantId: string, id: string, forwarded: boolean) {
-  const fromTopicId = !forwarded ? state.delegations[id]?.fromTopicId : undefined;
-  await jumpToLink(assistantId, id, forwarded ? "forward" : "delegation", fromTopicId);
+  const record = state.delegations[id];
+  if (!forwarded && record?.fromGroupId) {
+    const matches = (item: Item) => item.kind === "delegation" && item.delegationId === id;
+    await jumpToConversationTarget({
+      conversation: { kind: "group", groupId: record.fromGroupId, matches },
+      domId: `delegation-${id}`,
+      notFound: t("未找到对应的转交消息"),
+      errorPrefix: (error) => t("无法定位转交消息：{error}", { error }),
+    });
+    return;
+  }
+  const targetTopicId = forwarded ? record?.toTopicId : record?.fromTopicId;
+  await jumpToLink(
+    assistantId,
+    id,
+    forwarded ? "forward" : "delegation",
+    targetTopicId,
+    Boolean(forwarded && targetTopicId),
+  );
 }
 
 async function findConversationItem(assistantId: string, matches: (item: Item) => boolean, topicId?: string | null): Promise<boolean> {
@@ -3998,13 +4055,20 @@ async function findConversationItem(assistantId: string, matches: (item: Item) =
   return (state.items[key] ?? []).some(matches);
 }
 
-async function jumpToLink(assistantId: string, id: string, kind: "forward" | "delegation" | "handback", topicId?: string) {
+async function jumpToLink(
+  assistantId: string,
+  id: string,
+  kind: "forward" | "delegation" | "handback",
+  topicId?: string,
+  ignoreNotFound = false,
+) {
   const matches = (item: Item) => kind === "forward" ? item.kind === "user" && item.from?.delegationId === id : kind === "handback" ? item.kind === "note" && item.handbackId === id : item.kind === "delegation" && item.delegationId === id;
   await jumpToConversationTarget({
     conversation: { kind: "assistant", assistantId, topicId, matches },
     domId: `${kind}-${id}`,
     notFound: t("未找到对应的转交消息"),
     errorPrefix: (error) => t("无法定位转交消息：{error}", { error }),
+    ignoreNotFound,
   });
 }
 

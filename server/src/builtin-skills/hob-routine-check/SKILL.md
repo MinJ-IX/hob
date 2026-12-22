@@ -10,7 +10,8 @@ metadata:
   # 499 二审：检查排队与处理中暂不进入主动事实；整轮结束才记送达，失败恢复可重试；脚本接口不变。
   # 2026-12-18 核过：router-tools.ts 只给 searchTools 多传「设置 → 通用」里的代理（WebRouter 子进程用），web_search、web_fetch 的名字和参数不变，检查脚本不受影响。
   # 2026-12-21 核过：router-tools.ts 仅移除 show_page 注册，不影响 scriptToolList，检查脚本工具集合无变化。
-  checked: 2026-12-21
+  # 2026-12-22 核过：router-tools.ts 仅调整群转交（message_assistant）、同群/同助手话题互转（open_topic）与 report_back，不进入 scriptToolList，检查脚本工具集合无变化。
+  checked: 2026-12-22
   sources: server/src/router-tools.ts server/src/routines.ts server/src/script-tools.ts
 ---
 

@@ -148,7 +148,7 @@ import { CHARTS_SCENES } from "./mock-cards-charts.ts";
 import { CARD_SHOWCASE_DATA, SHOWCASE_MODEL_LABELS, type ShowcaseModelKey } from "./mock-card-showcase.ts";
 import { demoAppConfigs, demoAppLog, demoApps, demoAppStats, demoAppUpdates, MOCK_APPS_BASE, MOCK_APPS_PORT, MOCK_HOST, mockSubdomainUrl } from "./mock-apps.ts";
 
-const mockUpdate: UpdateCheck = { status: "available", latest: "1.33.0" };
+const mockUpdate: UpdateCheck = { status: "available", latest: "1.34.0" };
 
 /** 演示里「让模型写」会给每个助手选的标志物（现编，换不同领域）；主助手没有标志物，不走这里。 */
 const MOCK_LOOKS: Record<string, string> = {
@@ -237,6 +237,7 @@ export type SceneId = "cards-demo" | "cards-gallery" | "cards-gallery-dark" | "c
   | "app-market-env-cards" | "app-market-env-cards-dark"
   // 466：Mermaid 图示卡片与查看器演示（浅色、深色）
   | "mermaid" | "mermaid-dark"
+  | "group-delegation" | "group-delegation-dark"
   // 469：手机长按长消息（浮起滚动与全屏阅读页）
   | "long-message"
   // 468：每轮执行过程入口效果图（进行中正常、进行中无新动作、跑完对比，浅色/深色）
@@ -407,6 +408,8 @@ export const SCENE_UI: Record<
   "g-owns-dark": { sel: null, gsel: "g-dev", panel: "now", collapsed: false, dark: true, mobile: "chat" },
   "g-owns": { sel: null, gsel: "g-dev", panel: "now", collapsed: false, dark: false, mobile: "chat" },
   "topic-panel": { sel: null, gsel: "t-p3-a", panel: "now", collapsed: false, dark: false, mobile: "chat" },
+  "group-delegation": { sel: null, gsel: "t-gd-review", panel: "now", collapsed: false, dark: false, mobile: "chat" },
+  "group-delegation-dark": { sel: null, gsel: "t-gd-review", panel: "now", collapsed: false, dark: true, mobile: "chat" },
   "g-team": { sel: null, gsel: "g-dev", panel: "now", collapsed: false, dark: false, mobile: "chat" },
   // 待办：单聊里一份在做、话题里一份在做、一张带进度的任务卡
   "todo-chat": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "chat" },
@@ -810,7 +813,7 @@ export function desktopMockKeepDelayMs(): number {
 }
 
 const DESKTOP_HEALTH = {
-  version: "1.31.0",
+  version: "1.33.0",
   display: { width: 1280, height: 800 },
   screens: [{ id: "hob", running: true, browserRunning: true, viewers: 0, lastActiveAt: null }],
   maxScreens: 6,
@@ -6995,6 +6998,82 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     };
   }
   let extraMockModels: ModelsView["models"] = [];
+  if (scene === "group-delegation" || scene === "group-delegation-dark") {
+    const parent = db.groups.find((item) => item.id === "g-dev")!;
+    const prevTopic: GroupSummary = {
+      ...parent,
+      id: "t-gd-spec",
+      parentId: parent.id,
+      name: L("需求梳理", "Scope review"),
+      createdAt: at(1, 10, 0),
+      createdBy: "po",
+      busy: [],
+      unread: 0,
+      last: { at: at(0, 9, 25), speaker: "po", text: L("转到了话题「协议审查」", "Forwarded to topic “Agreement review”") },
+    };
+    const extTarget = db.assistants.find((item) => item.id === "house") ?? db.assistants[0]!;
+    const activeTopic: GroupSummary = {
+      ...parent,
+      id: "t-gd-review",
+      parentId: parent.id,
+      name: L("协议审查", "Agreement review"),
+      createdAt: at(1, 11, 0),
+      createdBy: "po",
+      busy: ["po"],
+      unread: 0,
+      last: { at: at(0, 9, 42), speaker: "po", text: L(`交给「${extTarget.name}」`, `Assigned to ${extTarget.name}`) },
+    };
+    db.groups.push(prevTopic, activeTopic);
+    const dgRunning: Delegation = {
+      id: "dg-gd-run",
+      from: "po",
+      to: extTarget.id,
+      fromGroupId: activeTopic.id,
+      text: L("请核对供应商数据留存与销毁条款，给出修改建议。", "Check the vendor data retention and deletion clauses and suggest edits."),
+      createdAt: at(0, 9, 40),
+      status: "running",
+      jobIds: [],
+    };
+    const dgWaiting: Delegation = {
+      id: "dg-gd-wait",
+      from: "po",
+      to: "server",
+      fromGroupId: activeTopic.id,
+      text: L("确认测试环境外网白名单是否覆盖回调域名。", "Confirm whether the staging egress allowlist covers the callback domain."),
+      createdAt: at(0, 9, 42),
+      status: "waiting",
+      jobIds: [],
+    };
+    db.delegations[dgRunning.id] = dgRunning;
+    db.delegations[dgWaiting.id] = dgWaiting;
+    db.groupItems[prevTopic.id] = [
+      { kind: "user", id: "gds-1", at: at(0, 9, 10), speaker: "user", text: L("这期新供应商接入要先梳理范围，也要把协议条款和环境白名单确认掉。", "For the new vendor onboarding, scope it out and also verify the agreement clauses and staging allowlist.") },
+      { kind: "note", id: "gds-2", at: at(0, 9, 25), speaker: "po", icon: "info", text: L("转到了话题「协议审查」", "Forwarded to topic “Agreement review”"), targetGroupId: activeTopic.id },
+    ];
+    db.groupItems[parent.id] = [
+      ...(db.groupItems[parent.id] ?? []),
+      { kind: "note", id: "gdp-1", at: at(0, 9, 25), speaker: "po", icon: "info", text: L("话题「需求梳理」转到了话题「协议审查」", "Topic “Scope review” forwarded to topic “Agreement review”"), targetGroupId: activeTopic.id },
+    ];
+    db.groupItems[activeTopic.id] = [
+      {
+        kind: "user",
+        id: "gdr-1",
+        at: at(0, 9, 25),
+        speaker: "user",
+        text: L("请把新供应商的数据留存条款和回调白名单拆给对应的群外助手核查。", "Please delegate the vendor data retention clause and callback allowlist checks to the right external assistants."),
+        forwardedFrom: { groupId: prevTopic.id, assistantId: "po" },
+      },
+      {
+        kind: "assistant",
+        id: "gdr-2",
+        at: at(0, 9, 39),
+        speaker: "po",
+        text: L("这两项归群外助手负责，我已分别转交给对应助手，结果会自动回到这个话题。", "Those two belong to external assistants. I have delegated both and their results will come back to this topic."),
+      },
+      { kind: "delegation", id: "gdr-3", at: at(0, 9, 40), speaker: "po", delegationId: dgRunning.id },
+      { kind: "delegation", id: "gdr-4", at: at(0, 9, 42), speaker: "po", delegationId: dgWaiting.id },
+    ];
+  }
   if (scene === "g-owns" || scene === "g-owns-dark") {
     const group = db.groups.find((item) => item.id === "g-dev")!;
     
@@ -7365,7 +7444,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
   const keys = new Set<string>(["anthropic", "my-proxy"]);
   let desktop = clone(DESKTOP_VIEWS[desktopMockScene()]);
   if (desktopMockScene() !== "none" && !desktopMockUpdate()) {
-    desktop = { ...desktop, version: "1.31.0", needsUpdate: false };
+    desktop = { ...desktop, version: "1.33.0", needsUpdate: false };
   }
 
   if (desktopMockMode() === "env" || desktopMockMode() === "legacy" || desktopMockMode() === "locale-only" || desktopMockMode() === "proxy-only") {

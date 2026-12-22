@@ -20,6 +20,7 @@ const pickSidebar = (s: State) => ({
   groups: s.groups,
   groupPrefs: s.groupPrefs,
   approvals: s.approvals,
+  delegations: s.delegations,
   sel: s.sel,
   gsel: s.gsel,
 });
@@ -38,8 +39,8 @@ const pickRail = (s: State) => ({
 export const Sidebar = memo(function Sidebar() {
   const s = useAppSelect(pickSidebar, shallow);
   const pins = useMemo(
-    () => pinList(conversations(s.assistants, s.groups, s.groupPrefs, s.approvals, s.assistantTopics), ""),
-    [s.assistants, s.groups, s.groupPrefs, s.approvals, s.assistantTopics],
+    () => pinList(conversations(s.assistants, s.groups, s.groupPrefs, s.approvals, s.assistantTopics, s.delegations), ""),
+    [s.assistants, s.groups, s.groupPrefs, s.approvals, s.assistantTopics, s.delegations],
   );
   const drag = usePinDrag(pins, false);
   const pinRows = useRows(drag.order, (row) => row.id);

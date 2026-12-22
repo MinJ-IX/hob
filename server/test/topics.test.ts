@@ -496,7 +496,7 @@ describe("工具和提示词按话题会话分开", () => {
     }
   });
 
-  it("综合会话有开话题那段和话题清单；话题会话有开头那段、没有开话题那段、也没有 open_topic", () => {
+  it("综合会话有开话题那段和话题清单；话题会话有开头那段、没有综合清单、群主同样有 open_topic", () => {
     const { hob, group } = setup();
     try {
       const topic = hob.runtime.groups.createTopic(group.id, "相册备份出错", "user");
@@ -511,9 +511,9 @@ describe("工具和提示词按话题会话分开", () => {
       expect(inside).toContain(`你在群「${group.name}」里`);
       expect(inside).not.toContain(TOPIC_OPEN_LINE);
       expect(inside).not.toContain("## 这个群的话题");
-      // 群主的工具：话题里有 open_topic，close_topic 照旧
+      // 群主的工具：话题里有 open_topic（支持同群话题互转/拆新话题），close_topic 照旧
       const names = buildRouterTools(hob.runtime, "hob", { groupId: topic.id }).map((tool) => tool.name);
-      expect(names).not.toContain("open_topic");
+      expect(names).toContain("open_topic");
       expect(names).toContain("close_topic");
 
       // 成员在话题里也有开头那段，没有群主那两段

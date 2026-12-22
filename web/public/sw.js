@@ -150,6 +150,29 @@ self.addEventListener("push", (event) => {
   event.waitUntil(self.registration.showNotification(title, options));
 });
 
+async function navigateClientInPlace(client, url) {
+  if (typeof client.postMessage !== "function" || typeof MessageChannel !== "function") return false;
+  return new Promise((resolve) => {
+    const channel = new MessageChannel();
+    let settled = false;
+    const done = (ok) => {
+      if (settled) return;
+      settled = true;
+      if (timer !== undefined) clearTimeout(timer);
+      channel.port1.onmessage = null;
+      channel.port1.close();
+      resolve(ok);
+    };
+    const timer = typeof setTimeout === "function" ? setTimeout(() => done(false), 300) : undefined;
+    channel.port1.onmessage = (msg) => done(Boolean(msg.data && msg.data.handled));
+    try {
+      client.postMessage({ type: "hob:navigate", url }, [channel.port2]);
+    } catch {
+      done(false);
+    }
+  });
+}
+
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
   const targetUrl = (event.notification.data && event.notification.data.url) || "./";
@@ -167,6 +190,8 @@ self.addEventListener("notificationclick", (event) => {
         const page = new URL(client.url);
         if (page.origin !== SCOPE_URL.origin || !isShellPath(relativePathname(page.pathname))) continue;
         await client.focus();
+        // 优先通过 postMessage 让已打开的窗口应用内切换，避免整页重载与历史栈堆叠；旧页面或未响应时退回 navigate
+        if (await navigateClientInPlace(client, url)) return;
         if (client.navigate) await client.navigate(url);
         return;
       }

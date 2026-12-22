@@ -98,8 +98,8 @@ export async function prepareFillNewPassword(
   name?: string,
   target: LoginDesktopTarget = {},
 ): Promise<FillNewPasswordPreparation> {
-  const info = await inspectCurrentPage(runtime, assistantId, target);
-  const passwordInputs = info.inputs.filter((input) => input.type === "password");
+  const info = await inspectCurrentPage(runtime, assistantId, target, undefined, { purpose: "new-password" });
+  const passwordInputs = info.inputs.filter((input) => input.type === "password" && input.editable !== false);
   if (!passwordInputs.length) return { kind: "message", text: `当前页面（${info.url}）上没有找到密码框。先打开注册或修改密码的表单再调 fill_new_password。` };
   const pageOrigin = originOf(info.url);
   if (!runtime.plugins.hasPasswordGenerator(assistantId)) return { kind: "message", text: "启用的密码管理器没有生成和保存新密码的工具，先启用支持 generate 和 save 的凭据提供者。" };
@@ -158,8 +158,8 @@ function hiddenError(error: unknown, secrets: string[]): string {
 }
 
 export function passwordTargets(info: PageInfo, mode: FillNewPasswordApproval["mode"]): number[] {
-  const passwords = info.inputs.filter((input) => input.type === "password");
-  const marked = passwords.filter((input) => input.autocomplete === "new-password");
+  const passwords = info.inputs.filter((input) => input.type === "password" && input.editable !== false);
+  const marked = passwords.filter((input) => input.autocomplete.split(/\s+/).includes("new-password"));
   if (marked.length) return marked.map((input) => input.index);
   if (mode === "register") return passwords.map((input) => input.index);
   // 改密码页：三个框时第一个是旧密码；只有两个框（新密码和确认）就都填新密码
@@ -226,7 +226,7 @@ export async function generateSaveAndFill(
     try {
       await session.withCurrentPage(async (page) => {
         target.assertScreenUnchanged?.();
-        const current = await pageInfo(page);
+        const current = await pageInfo(page, {}, { purpose: "new-password" });
         const currentSite = displayHostOf(current.url) ?? current.host;
         const expectedParsed = parseUrl(approval.pageUrl || approval.origin || approval.host);
         const expectedHost = expectedParsed ? expectedParsed.hostname.toLowerCase().replace(/\.$/, "") : approval.host;
@@ -238,8 +238,9 @@ export async function generateSaveAndFill(
         if (!targets.length) throw new Error(`当前页面（${current.url}）上没有找到密码框，已保存新密码但没有填写。`);
         const usernameField = current.usernameIndex === undefined ? undefined : current.inputs.find((input) => input.index === current.usernameIndex);
         if (current.usernameIndex !== undefined && !usernameField?.value.trim()) await fillInputAt(page, current, current.usernameIndex, approval.username);
-        if (approval.mode === "change" && current.inputs.filter((input) => input.type === "password").length >= 3) {
-          const old = current.inputs.filter((input) => input.type === "password")[0]!;
+        const editablePasswords = current.inputs.filter((input) => input.type === "password" && input.editable !== false);
+        if (approval.mode === "change" && editablePasswords.length >= 3) {
+          const old = editablePasswords[0]!;
           await fillInputAt(page, current, old.index, oldPassword);
         }
         for (const index of targets) await fillInputAt(page, current, index, password);

@@ -183,6 +183,7 @@ function pickAppShell(s: State) {
     groups: s.groups ?? EMPTY_LIST,
     groupPrefs: s.groupPrefs ?? EMPTY_MAP,
     approvals: s.approvals ?? EMPTY_MAP,
+    delegations: s.delegations ?? EMPTY_MAP,
   };
 }
 
@@ -340,7 +341,7 @@ function AppShell() {
         event.preventDefault();
         goHome();
       } else if (action.kind === "pin") {
-        const pins = pinList(conversations(s.assistants, s.groups, s.groupPrefs, s.approvals, s.assistantTopics), "");
+        const pins = pinList(conversations(s.assistants, s.groups, s.groupPrefs, s.approvals, s.assistantTopics, s.delegations), "");
         const picked = pins[action.index];
         if (!picked) return;
         event.preventDefault();
@@ -351,7 +352,7 @@ function AppShell() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [s.phase, s.page, s.sel, s.gsel, s.viewer, s.textReader, s.desktopLogin, s.assistants, s.assistantTopics, s.groups, s.groupPrefs, s.approvals, narrow]);
+  }, [s.phase, s.page, s.sel, s.gsel, s.viewer, s.textReader, s.desktopLogin, s.assistants, s.assistantTopics, s.groups, s.groupPrefs, s.approvals, s.delegations, narrow]);
 
   // 桌面左栏与云桌面右栏都支持拖拽调宽，双击拖拽线恢复默认
   const sidestack = useRef<HTMLDivElement>(null);

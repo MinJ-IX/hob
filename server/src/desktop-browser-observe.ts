@@ -20,6 +20,10 @@ export async function windows(page: Page) {
 }
 
 export type Selection = Pick<LoginTargetBinding, "form" | "usernameField" | "codeField" | "submitter" | "fillOnly">;
+export type PageInfoPurpose = "login" | "new-password";
+export interface PageInfoOptions {
+  purpose?: PageInfoPurpose;
+}
 export type SubmitMode = "native" | "assistant";
 export type InputInfo = { index: number; type: string; autocomplete: string; name: string; id: string; value: string; beforePassword: boolean; editable?: boolean; ref?: string };
 export interface PageInfo {
@@ -42,6 +46,9 @@ function isRecognizedCredentialField(field: InputInfo): boolean {
     || field.type === "email"
     || field.autocomplete.includes("username")
     || field.autocomplete.includes("one-time-code");
+}
+function isEditablePasswordField(field: InputInfo): boolean {
+  return Boolean(field.editable) && field.type === "password";
 }
 
 // Keep node identity across reconnects, without writing markers into HTML. A replacement
@@ -90,14 +97,16 @@ async function scan(frame: Frame) {
         return { action, method, target, safe, explicitUnsafe };
       };
       const submitters = buttons.map(b => ({ ref: ref(b), disabled: b.matches(":disabled,[aria-disabled=true]"), ...destination(b) }));
-      const unsafe = inSearch ||
-        controls.some(f => f.autocomplete.includes("new-password")) ||
-        shown.some(f => ["search", "radio", "file"].includes(f.type)) ||
-        shown.filter(f => f.type === "password").length > 1 ||
-        hasOtherControls ||
+      const newPasswordUnsafe = inSearch ||
+        shown.some(f => f.type === "search") ||
         explicitGetForm ||
         formActionUnsafe ||
         formTargetUnsafe;
+      const unsafe = newPasswordUnsafe ||
+        controls.some(f => f.autocomplete.includes("new-password")) ||
+        shown.some(f => ["radio", "file"].includes(f.type)) ||
+        shown.filter(f => f.type === "password").length > 1 ||
+        hasOtherControls;
       const containerRef = ref(form ?? document.documentElement);
       const signature = JSON.stringify([
         containerRef,
@@ -109,7 +118,7 @@ async function scan(frame: Frame) {
       return {
         ref: containerRef, hasForm, fields: shown, submitters,
         action: formAction, method: formMethod, target: formTarget,
-        nativeSubmitSafe, unsafe, signature,
+        nativeSubmitSafe, unsafe, newPasswordUnsafe, signature,
         ready: document.readyState, account: controls.find(f => f.value)?.value,
       };
     });
@@ -164,22 +173,56 @@ export function selectFields(info: PageInfo, form: Form, selection: Selection) {
   return undefined;
 }
 
-export async function pageInfo(page: Page, selection: Selection = {}): Promise<PageInfo> {
+function selectNewPasswordFields(info: PageInfo, form: Form) {
+  const editable = form.fields.filter(isCredentialCandidateField);
+  const password = editable.find(f => f.type === "password");
+  const texts = editable.filter(f => ["text", "email", "tel", "number"].includes(f.type));
+  const account = texts.find(f => f.autocomplete.includes("username") || f.type === "email");
+  info.usernameIndex = account?.index;
+  info.passwordIndex = password?.index;
+  info.otpIndex = undefined;
+  info.submitMode = "assistant";
+  return form.newPasswordUnsafe ? "unsafe_form" : undefined;
+}
+
+export async function pageInfo(page: Page, selection: Selection = {}, options: PageInfoOptions = {}): Promise<PageInfo> {
+  const purpose = options.purpose ?? "login";
   const frames = [page.mainFrame(), ...page.frames().filter(f => f !== page.mainFrame())];
   const forms = (await Promise.all(frames.map(async (frame, i) => {
     const raw = await scan(frame);
     return raw.map(form => ({ ...form, frame: i, origin: origin(frame.url()) }));
   }))).flat();
-  const editableCandidates = forms.filter(f => !f.unsafe && f.fields.some(isCredentialCandidateField));
-  const recognizedCandidates = editableCandidates.filter(f => f.fields.some(isRecognizedCredentialField));
-  const candidates = recognizedCandidates.length > 0 ? recognizedCandidates : editableCandidates;
-  const selected = selection.form ? forms.find(f => f.ref === selection.form) : candidates.length === 1 ? candidates[0] : forms[0];
+  let selected: Form | undefined;
+  let candidates: Form[] = [];
+  if (purpose === "new-password") {
+    const mainOrigin = origin(page.url());
+    const passwordCandidates = forms
+      .filter(f => !f.newPasswordUnsafe && f.fields.some(isEditablePasswordField))
+      .sort((a, b) => {
+        const tierA = a.frame === 0 ? 0 : a.origin === mainOrigin ? 1 : 2;
+        const tierB = b.frame === 0 ? 0 : b.origin === mainOrigin ? 1 : 2;
+        if (tierA !== tierB) return tierA - tierB;
+        const newPwA = a.fields.some(f => isEditablePasswordField(f) && f.autocomplete.includes("new-password")) ? 0 : 1;
+        const newPwB = b.fields.some(f => isEditablePasswordField(f) && f.autocomplete.includes("new-password")) ? 0 : 1;
+        if (newPwA !== newPwB) return newPwA - newPwB;
+        return b.fields.filter(isEditablePasswordField).length - a.fields.filter(isEditablePasswordField).length;
+      });
+    candidates = passwordCandidates;
+    selected = selection.form ? forms.find(f => f.ref === selection.form) : passwordCandidates[0] ?? forms[0];
+  } else {
+    const editableCandidates = forms.filter(f => !f.unsafe && f.fields.some(isCredentialCandidateField));
+    const recognizedCandidates = editableCandidates.filter(f => f.fields.some(isRecognizedCredentialField));
+    candidates = recognizedCandidates.length > 0 ? recognizedCandidates : editableCandidates;
+    selected = selection.form ? forms.find(f => f.ref === selection.form) : candidates.length === 1 ? candidates[0] : forms[0];
+  }
   const frame = frames[selected?.frame ?? 0]!;
   const url = frame.url(), parsed = parseUrl(url);
   const info: PageInfo = { url, pageUrl: page.url(), frameUrl: url, frameOrdinal: frames.filter(f => f.url() === url).indexOf(frame),
     host: parsed?.hostname ?? "", port: parsed ? portOfUrl(parsed) : "", inputs: selected?.fields ?? [], selected, forms };
   if (!selected) info.blocked = selection.form ? "form_changed" : "no_form";
-  else {
+  else if (purpose === "new-password") {
+    info.blocked = selectNewPasswordFields(info, selected);
+  } else {
     info.blocked = selectFields(info, selected, selection);
     if (!selection.form && candidates.length > 1) {
       info.blocked = "select_form";

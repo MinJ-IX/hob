@@ -88,7 +88,7 @@ function matchesWords(words: string[], label: string, keywords: string): boolean
 
 export function buildLocalPaletteItems(
   s: Pick<State, "assistants" | "assistantTopics" | "groups" | "jobs" | "routines" | "theme" | "page">
-    & Partial<Pick<State, "sel" | "gsel" | "tsel" | "groupPrefs" | "approvals" | "sideCollapsed" | "sideCrowded" | "sideOverride" | "collapsed">>,
+    & Partial<Pick<State, "sel" | "gsel" | "tsel" | "groupPrefs" | "approvals" | "delegations" | "sideCollapsed" | "sideCrowded" | "sideOverride" | "collapsed">>,
   rawQuery: string,
 ): PaletteItem[] {
   const q = rawQuery.trim().toLocaleLowerCase();
@@ -100,7 +100,7 @@ export function buildLocalPaletteItems(
   const jobs = Object.values(s.jobs ?? {});
   const routines = s.routines ?? [];
   const mac = isMacPlatform();
-  const pins = pinList(conversations(assistants, groups, s.groupPrefs ?? {}, s.approvals ?? {}, assistantTopics), "");
+  const pins = pinList(conversations(assistants, groups, s.groupPrefs ?? {}, s.approvals ?? {}, assistantTopics, s.delegations ?? {}), "");
   const pinShortcut = new Map<string, string>();
   pins.slice(0, 9).forEach((entry, index) => {
     pinShortcut.set(`${entry.kind}:${entry.id}`, `Alt ${index + 1}`);

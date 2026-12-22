@@ -8,7 +8,7 @@
 
 本机命令用 `bash`，网页后台用 `start_app`；桌面命令用 `desktop_exec`，图形程序用 `desktop_app`。未托管程序不会自动重启。
 
-云桌面的 Chrome 按 agent 用浏览器配置，Chrome 自带的凭据、同步、推广和其他提示已关闭；Chrome 159 Linux 的下载面板会短暂出现但不挡页面，网页自己的 JS 弹框仍由 agent 处理，定位、摄像头、麦克风、剪贴板等权限请求仍由 `desktop_browser_ui` 转成审批卡给用户。
+云桌面的 Chrome 按 agent 用浏览器配置，Chrome 自带的凭据、同步、推广和其他干扰提示已关闭，网页通知权限保持桌面默认的「询问」（`default`），不再全局强制拒绝；Chrome 159 Linux 的下载面板会短暂出现但不挡页面，网页自己的 JS 弹框仍由 agent 处理，定位、摄像头、麦克风、剪贴板等权限请求仍由 `desktop_browser_ui` 转成审批卡给用户。容器内建轻量化 PipeWire 虚拟音频输出，并自动检测 `/dev/dri` 硬件渲染节点（未透传 GPU 时仅启用最小 SwiftShader 回退）；配置出口代理的屏幕会自动附加防本地 DNS 旁路规则与禁用 DNS 预解析。
 各屏共享容器权限和 `/data`。独立登录只隔离浏览器登录态，不是容器内进程或磁盘安全隔离。
 
 ## 在哪
@@ -44,12 +44,12 @@
 ## 助手能代办什么
 
 - 开「执行命令」后用 `playwright-cli` 接续网页；`desktop_window`、`desktop_screenshot`、`desktop_action` 管窗口、裁剪截图与定向输入（非 ASCII 自动粘贴）。
-- 原生界面（FedCM、权限、HTTP 认证）与人工步骤用 `desktop_browser_ui`：`action="handoff"` 发「在浏览器打开」卡（带 `task`、可选 `url`/`screen`，自己登录与原生弹窗自处理均复用，点「完成」交回）；批准卡是知情代点入口，非安全边界（`run-code` 仍可连 CDP）；权限空闲约 15 分钟或断连失效。JS 框用 `dialog-accept`/`dialog-dismiss`，文件框用 `upload`（容器文件先 `desktop_files` 拉回；不支持 `showOpenFilePicker()`）；安全密钥框弹出后需关或刷新再预挂。
+- 原生界面（FedCM、权限、HTTP 认证）与人工步骤用 `desktop_browser_ui`：`action="handoff"` 发「在浏览器打开」卡（带 `task`、可选 `url`/`screen`，发卡时自动断开该屏残留的浏览器转发与空闲监控连接；自己登录与原生弹窗自处理均复用，点「完成」交回）；用户接管或监控无活动权限授予闲置 60 秒后，浏览器监控连接也会自动断开；批准卡是知情代点入口，非安全边界（`run-code` 仍可连 CDP）；权限空闲约 15 分钟或断连失效。JS 框用 `dialog-accept`/`dialog-dismiss`，文件框用 `upload`（容器文件先 `desktop_files` 拉回；不支持 `showOpenFilePicker()`）；安全密钥框弹出后需关或刷新再预挂。
 - `desktop_exec` 在当前屏跑命令（绑 `DISPLAY`，默认 `/data/home`，1–600 秒，单流 128 KiB）。`desktop_app` 托管非浏览器图形程序（500 行日志、启停、退避重启；长期屏可自启，临时屏一次性）。
 - `desktop_files` 支持 `list`、`push`、`pull`（需「修改文件」）、`delete`。`start_job` 的 `desktop` 可指定屏；任务可切同助手长期屏、管自有临时屏。删长期屏先发确认卡，确认后浏览器登录态、标签页和收件箱、下载目录中的文件都会永久删除。
 - 主屏、共享屏跟随默认出口代理。建独立屏时用 `proxy_preset="…"` 或无认证 `proxy` 设本屏代理，不设就跟随默认，`proxy_source="direct"` 为直连。临时屏建后固定，空闲长期屏用 `desktop_screen(action="update")` 改。缺预设或凭据拒绝启动。
 - 禁「执行命令」后仅留分屏、文件和登录交接；接管时操作暂停。助手/任务 `bash` 脚本仅可调 `desktop_files`，定时检查与 Hob 应用无桌面工具。
-- 登录用 `login`，注册改密用 `fill_new_password`。主助手用 `show_settings` 查配置、`update_settings(area="desktop", changes={proxyPresets: [...]})` 存无凭据预设；需认证时用 `request_secret(area="desktop", field="proxy:<预设id>", reason="…")` 收账密，勿进聊天或参数。
+- 登录用 `login`，注册改密用 `fill_new_password`（注册/改密页优先定位主文档可见密码框，支持用户名框与密码框分处不同 iframe）。主助手用 `show_settings` 查配置、`update_settings(area="desktop", changes={proxyPresets: [...]})` 存无凭据预设；需认证时用 `request_secret(area="desktop", field="proxy:<预设id>", reason="…")` 收账密，勿进聊天或参数。
 
 ## 常见情况
 

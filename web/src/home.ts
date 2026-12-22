@@ -48,6 +48,7 @@ export function conversations(
   prefs: Record<string, GroupPrefs>,
   approvals: Record<string, Approval> = {},
   assistantTopics: AssistantTopicSummary[] = [],
+  delegations: Record<string, Delegation> = {},
 ): ConversationEntry[] {
   const rows: ConversationEntry[] = assistants.map((a) => {
     if (!a.topics) {
@@ -103,7 +104,9 @@ export function conversations(
         ...(latest && latest.id !== g.id ? { lastTopic: latest.name } : {}),
         unread: g.unread + topics.reduce((sum, t) => sum + t.unread, 0),
         busy: [...new Set([...g.busy, ...topics.flatMap((t) => t.busy)])],
-        waiting: Object.values(approvals).some((a) => a.status === "pending" && a.source !== "job" && (a.groupId === g.id || topics.some((t) => t.id === a.groupId))),
+        waiting:
+          Object.values(approvals).some((a) => a.status === "pending" && a.source !== "job" && (a.groupId === g.id || topics.some((t) => t.id === a.groupId))) ||
+          Object.values(delegations).some((d) => d.status === "waiting" && Boolean(d.fromGroupId && (d.fromGroupId === g.id || topics.some((t) => t.id === d.fromGroupId)))),
       },
       pinned: Boolean(pref?.pinned),
       hidden: false,
@@ -207,7 +210,7 @@ export function sessionEndedMark(
     }
   }
   for (const delegation of delegations) {
-    if (delegation.from !== assistantId || (delegation.fromTopicId || undefined) !== targetTopic || !delegation.endedAt) continue;
+    if (delegation.fromGroupId || delegation.from !== assistantId || (delegation.fromTopicId || undefined) !== targetTopic || !delegation.endedAt) continue;
     if (readAt && compareIso(delegation.endedAt, readAt) <= 0) continue;
     const mark = delegation.status === "done"
       ? "done"
@@ -310,7 +313,7 @@ export function homeGroups(s: HomeSource, now = Date.now()): HomeGroups {
   const approvals = Object.values(s.approvals);
   const delegations = Object.values(s.delegations ?? {});
   const assistantTopics = s.assistantTopics ?? [];
-  const all = conversations(s.assistants ?? [], s.groups ?? [], s.groupPrefs ?? {}, s.approvals ?? {}, assistantTopics);
+  const all = conversations(s.assistants ?? [], s.groups ?? [], s.groupPrefs ?? {}, s.approvals ?? {}, assistantTopics, s.delegations ?? {});
   const pins = pinList(all, s.query);
   const statusOf = (row: ConversationEntry): "attention" | "assistant" => {
     if (row.kind === "group") {

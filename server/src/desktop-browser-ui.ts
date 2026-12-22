@@ -9,7 +9,7 @@ import type {
   BrowserPermissionName,
   FillLoginCandidate,
 } from "../../shared/types.ts";
-import { pageFunction, parseBrowserOpenUrl } from "./desktop-tools.ts";
+import { disconnectScreenBrowserRelays, pageFunction, parseBrowserOpenUrl } from "./desktop-tools.ts";
 import { credentialCandidates } from "./login.ts";
 import { passkeysAvailable } from "./passkey.ts";
 import type { HobRuntime } from "./runtime.ts";
@@ -99,10 +99,19 @@ export const DESKTOP_BROWSER_UI_PARAMS = Type.Object({
 });
 
 let permissionHoldMsOverride: number | undefined;
+let idleMonitorMsOverride: number | undefined;
+const HANDOFF_DISCONNECT_REASON = "已交给用户在云桌面处理，等用户点「完成」后再继续。";
+
 export function permissionHoldMs(): number {
   if (permissionHoldMsOverride !== undefined) return permissionHoldMsOverride;
   const value = Number(process.env.HOB_PERMISSION_HOLD_MS);
   return Number.isInteger(value) && value > 0 ? value : 15 * 60_000;
+}
+
+export function idleMonitorMs(): number {
+  if (idleMonitorMsOverride !== undefined) return idleMonitorMsOverride;
+  const value = Number(process.env.HOB_BROWSER_MONITOR_IDLE_MS);
+  return Number.isInteger(value) && value > 0 ? value : 60_000;
 }
 
 export function permissionHoldMinutes(): number {
@@ -426,10 +435,11 @@ const defaultBrowserConnector: BrowserConnector = async (runtime, screenId) => {
 
 let browserConnector: BrowserConnector = defaultBrowserConnector;
 
-/** 仅用于单测注入假 Browser 或缩短权限过期计时。 */
-export function setBrowserUiTestHooks(hooks?: { connector?: BrowserConnector; permissionHoldMs?: number }): void {
+/** 仅用于单测注入假 Browser 或缩短权限过期/空闲回收计时。 */
+export function setBrowserUiTestHooks(hooks?: { connector?: BrowserConnector; permissionHoldMs?: number; idleMonitorMs?: number }): void {
   browserConnector = hooks?.connector ?? defaultBrowserConnector;
   permissionHoldMsOverride = hooks?.permissionHoldMs;
+  idleMonitorMsOverride = hooks?.idleMonitorMs;
 }
 
 class ScreenBrowserMonitor {
@@ -443,6 +453,8 @@ class ScreenBrowserMonitor {
   private lastHttpAuth?: HttpAuthChallengeInfo & { page: Page };
   private activeGrants: Array<{ origin: string; permissions: BrowserPermissionName[]; setting: "granted" | "denied" }> = [];
   private permissionTimer?: NodeJS.Timeout;
+  private idleTimer?: NodeJS.Timeout;
+  private unsubscribeControl?: () => void;
   private closed = false;
 
   constructor(
@@ -450,7 +462,15 @@ class ScreenBrowserMonitor {
     private readonly screenId: string,
     private readonly onRemoved: () => void,
     private readonly onPermissionLost: (notice: string) => void,
-  ) {}
+  ) {
+    if (typeof runtime.bus?.subscribe === "function") {
+      this.unsubscribeControl = runtime.bus.subscribe((event) => {
+        if (event.type === "desktop-control" && event.screen === this.screenId && event.taken) {
+          this.close("disconnected");
+        }
+      });
+    }
+  }
 
   get cachedFedCm(): FedCmDialogInfo | undefined { return this.activeFedCm?.dialog; }
   get cachedHttpAuth(): HttpAuthChallengeInfo | undefined {
@@ -459,12 +479,32 @@ class ScreenBrowserMonitor {
     return rest;
   }
   get hasActivePermissionGrants(): boolean { return this.activeGrants.length > 0; }
+  private get hasPendingNativeUi(): boolean { return Boolean(this.activeFedCm || this.lastHttpAuth); }
+
+  private clearIdleTimer(): void {
+    if (this.idleTimer) clearTimeout(this.idleTimer);
+    this.idleTimer = undefined;
+  }
+
+  touch(): void {
+    this.clearIdleTimer();
+    if (this.closed || this.hasActivePermissionGrants) return;
+    const ms = this.hasPendingNativeUi ? Math.max(idleMonitorMs(), permissionHoldMs()) : idleMonitorMs();
+    this.idleTimer = setTimeout(() => {
+      if (!this.closed && !this.hasActivePermissionGrants) this.close();
+    }, ms);
+    this.idleTimer.unref?.();
+  }
 
   async ensureConnected(): Promise<void> {
     if (this.closed) throw new Error("浏览器监控连接已关闭。");
-    if (this.browser && this.browserCdp) return;
+    if (this.browser && this.browserCdp) {
+      this.touch();
+      return;
+    }
     this.opening ??= this.openInternal().finally(() => { this.opening = undefined; });
     await this.opening;
+    this.touch();
   }
 
   private async openInternal(): Promise<void> {
@@ -527,11 +567,17 @@ class ScreenBrowserMonitor {
 
     cdp.on("FedCm.dialogShown", (raw: unknown) => {
       const parsed = parseFedCmDialogShown(raw);
-      if (parsed) this.activeFedCm = { dialog: parsed, cdp, page };
+      if (parsed) {
+        this.activeFedCm = { dialog: parsed, cdp, page };
+        this.touch();
+      }
     });
     cdp.on("FedCm.dialogClosed", (raw: unknown) => {
       const id = (raw as { dialogId?: string })?.dialogId;
-      if (!id || this.activeFedCm?.dialog.dialogId === id) this.activeFedCm = undefined;
+      if (!id || this.activeFedCm?.dialog.dialogId === id) {
+        this.activeFedCm = undefined;
+        this.touch();
+      }
     });
     cdp.on("Network.responseReceived", (ev: any) => {
       const status = Number(ev?.response?.status);
@@ -544,15 +590,19 @@ class ScreenBrowserMonitor {
         const key = Object.keys(headers).find((k) => k.toLowerCase() === "www-authenticate");
         const { scheme, realm } = parseWwwAuthenticateHeader(key ? headers[key] : undefined);
         this.lastHttpAuth = { url, origin, scheme, ...(realm ? { realm } : {}), status, page };
+        this.touch();
       } else if (status >= 200 && status < 400 && this.lastHttpAuth?.page === page) {
         this.lastHttpAuth = undefined;
+        this.touch();
       }
     });
     page.once("close", () => {
       this.pageSessions.delete(page);
       this.fedcmDeferred.delete(page);
+      const cleared = this.activeFedCm?.page === page || this.lastHttpAuth?.page === page;
       if (this.activeFedCm?.page === page) this.activeFedCm = undefined;
       if (this.lastHttpAuth?.page === page) this.lastHttpAuth = undefined;
+      if (cleared) this.touch();
       void this.retryDeferredFedCm();
     });
 
@@ -581,7 +631,10 @@ class ScreenBrowserMonitor {
 
     if (decision.action === "dismiss") {
       await cdp.send("FedCm.dismissDialog", { dialogId: dialog.dialogId });
-      if (this.activeFedCm?.dialog.dialogId === dialog.dialogId) this.activeFedCm = undefined;
+      if (this.activeFedCm?.dialog.dialogId === dialog.dialogId) {
+        this.activeFedCm = undefined;
+        this.touch();
+      }
       return { ok: true, summary: `已关闭 FedCM 弹窗（${dialog.title || dialog.dialogType}）。` };
     }
     if (decision.action === "confirm_idp_login") {
@@ -604,6 +657,7 @@ class ScreenBrowserMonitor {
     }
     const holdMs = permissionHoldMs();
     this.activeGrants = [...this.activeGrants.filter((g) => g.origin !== origin), { origin, permissions, setting }];
+    this.clearIdleTimer();
     if (this.permissionTimer) clearTimeout(this.permissionTimer);
     this.permissionTimer = setTimeout(() => this.close("expired"), holdMs);
     this.permissionTimer.unref?.();
@@ -613,6 +667,11 @@ class ScreenBrowserMonitor {
   close(lostReason?: "expired" | "disconnected"): void {
     if (this.closed) return;
     this.closed = true;
+    this.clearIdleTimer();
+    if (this.unsubscribeControl) {
+      this.unsubscribeControl();
+      this.unsubscribeControl = undefined;
+    }
     if (this.permissionTimer) clearTimeout(this.permissionTimer);
     this.permissionTimer = undefined;
     if (lostReason && this.activeGrants.length) {
@@ -728,6 +787,7 @@ export async function inspectBrowserNativeUi(runtime: HobRuntime, assistantId: s
     ? "若网站主动弹出了「插入安全密钥」系统框，Chromium 无法在弹框打开后中途注入虚拟认证器；请先取消/刷新页面，再调 login(action=passkey) 或 add_passkey 由 Hob 批准后预挂认证器，再点击网站按钮。"
     : "云桌面容器无物理安全密钥或蓝牙；若网站要求通行密钥，需在密码管理插件开启「使用通行密钥」并通过 login / add_passkey 预挂虚拟认证器。";
 
+  monitor.touch();
   return {
     pageUrl,
     ...(origin ? { origin } : {}),
@@ -862,6 +922,8 @@ export async function prepareDesktopBrowserUi(
       }
       targetScreenId = meta.id;
     }
+    releaseIdleScreenBrowserMonitor(runtime, targetScreenId);
+    disconnectScreenBrowserRelays(runtime, targetScreenId, HANDOFF_DISCONNECT_REASON);
     return { kind: "approval", spec: buildBrowserHandoffSpec(task, { url: targetUrl, screenId: targetScreenId }) };
   }
 

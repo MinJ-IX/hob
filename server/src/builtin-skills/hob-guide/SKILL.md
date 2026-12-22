@@ -3,7 +3,7 @@ name: hob-guide
 description: 用户问 Hob 自己的功能怎么用、在哪设置，或者要你帮他调整、操作 Hob 本身（换模型、接服务商、开关功能、备份恢复、更新）之前读：每项功能是什么、在界面哪里、你能直接代办哪些。
 metadata:
   title: Hob 使用手册
-  # 2026-12-22 核过：回退气泡三点入口与焦点外框样式，与手册描述的悬停/长按行为一致
+  # 2026-12-22 核过：desktopd 与 REQUIRED_DESKTOP_VERSION 同步升至 1.33.0；同步云桌面通知默认权限、GPU/代理 DNS 切回清理/虚拟音频卫生、监控接管与待审弹窗空闲保活、交接断连及 fill_new_password 跨 iframe 定位
   checked: 2026-12-22
   sources: server/src/router.ts server/src/approval-answer.ts server/src/proactive.ts server/src/proactive-tools.ts server/src/feed.ts server/src/feed-watch.ts server/src/jobs.ts shared/proactive.ts web/src/settings-nav.ts web/src/route.ts web/src/components/ web/src/run-steps.ts server/src/settings-areas.ts server/src/settings-tools.ts server/src/imports.ts server/src/oauth-policy.ts server/src/providers.ts server/src/pi.ts server/src/secrets.ts server/src/backup-archive.ts server/src/backup-restore.ts server/src/desktop-tools.ts server/src/desktop-agent-glow.ts server/src/desktop-browser-activity.ts server/src/desktop-browser-ui.ts server/src/desktop-screen-tools.ts server/src/desktop-files.ts server/src/desktop-windows.ts server/src/desktop-screens.ts server/src/desktop-browser-observe.ts server/src/login.ts server/src/login-flow.ts server/src/app-env.ts server/src/app-cards.ts server/src/search-market-apps.ts server/src/compaction/ server/src/memory/pre-compact.ts server/src/memory/providers/ server/src/desktop-proxy.ts desktop/
 ---

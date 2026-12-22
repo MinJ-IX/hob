@@ -3,6 +3,7 @@ import { chromium, type Browser, type Page } from "playwright-core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { describePage, pageInfo, windows } from "../src/desktop-browser-observe.ts";
 import { captureTargetBinding, verifyTargetConsistency } from "../src/login-flow.ts";
+import { passwordTargets } from "../src/new-password.ts";
 
 const executablePath = process.env.HOB_TEST_CHROME ?? ["/usr/bin/google-chrome", "/usr/bin/chromium", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"].find(existsSync);
 describe.skipIf(!executablePath)("login form structure in Chrome", () => {
@@ -223,5 +224,112 @@ describe.skipIf(!executablePath)("login form structure in Chrome", () => {
     expect(state).toContain("https://paper.example");
     expect(state).not.toMatch(/unseen|secretpath|sample|private@example|#private/);
     await child.close();
+  });
+
+  it("selects main-document signup password form over username-only subdomain iframe in new-password mode while login keeps it unsafe", async () => {
+    const context = page.context();
+    const handler = (route: any) => {
+      const reqUrl = route.request().url();
+      if (reqUrl.startsWith("https://sub.paper.example/")) {
+        return route.fulfill({
+          contentType: "text/html",
+          body: '<form method="post"><input type="email" autocomplete="username" value="user@paper.example"><button type="submit">Check</button></form>',
+        });
+      }
+      if (reqUrl.startsWith("https://paper.example/signup")) {
+        return route.fulfill({
+          contentType: "text/html",
+          body: `
+            <iframe src="https://sub.paper.example/verify-user"></iframe>
+            <form method="post">
+              <input type="password" autocomplete="new-password" name="pw">
+              <input type="password" autocomplete="new-password" name="confirm">
+              <button type="submit">Create account</button>
+            </form>
+          `,
+        });
+      }
+      return route.fulfill({ contentType: "text/html", body: "<main></main>" });
+    };
+    await context.route("**/*", handler);
+    try {
+      await page.goto("https://paper.example/signup", { waitUntil: "networkidle" });
+      await page.frameLocator("iframe").locator('input[type="email"]').waitFor();
+
+      const npInfo = await pageInfo(page, {}, { purpose: "new-password" });
+      expect(npInfo.blocked).toBeUndefined();
+      expect(npInfo.url).toBe("https://paper.example/signup");
+      expect(npInfo.frameUrl).toBe("https://paper.example/signup");
+      expect(npInfo.selected?.frame).toBe(0);
+      expect(npInfo.usernameIndex).toBeUndefined();
+      expect(npInfo.inputs.filter((f) => f.type === "password")).toHaveLength(2);
+      expect(passwordTargets(npInfo, "register")).toEqual([0, 1]);
+
+      // 对照：login 模式绝不会选中主文档的注册表单，仍判定注册表单 unsafe
+      const loginInfo = await pageInfo(page, {}, { purpose: "login" });
+      const mainSignupForm = loginInfo.forms?.find((f) => f.frame === 0);
+      expect(mainSignupForm?.unsafe).toBe(true);
+      expect(loginInfo.selected?.frame).not.toBe(0);
+    } finally {
+      await context.unroute("**/*", handler);
+      await page.goto("https://paper.example/private/secretpath?code=sample#private");
+    }
+  });
+
+  it("selects signup form alongside newsletter/search forms and handles 3-field change-password forms", async () => {
+    // 主文档注册表单 + 订阅/搜索表单
+    await page.setContent(`
+      <form role="search" action="/search"><input type="search" name="q"><button type="submit">Search</button></form>
+      <form method="post" action="/newsletter"><input type="email" name="sub"><button type="submit">Subscribe</button></form>
+      <form method="post" action="/register">
+        <input type="email" autocomplete="username" name="email">
+        <input type="password" autocomplete="new-password" name="pw1">
+        <input type="password" autocomplete="new-password" name="pw2">
+        <button type="submit">Register</button>
+      </form>
+    `);
+    const signupNp = await pageInfo(page, {}, { purpose: "new-password" });
+    expect(signupNp.blocked).toBeUndefined();
+    expect(signupNp.usernameIndex).toBe(2);
+    expect(signupNp.passwordIndex).toBe(3);
+    expect(passwordTargets(signupNp, "register")).toEqual([3, 4]);
+
+    // 改密页 3 个密码框（旧密码 + 新密码 + 确认密码）
+    await page.setContent(`
+      <form method="post" action="/account/password">
+        <input type="password" autocomplete="current-password" name="old">
+        <input type="password" autocomplete="new-password" name="new1">
+        <input type="password" autocomplete="new-password" name="new2">
+        <button type="submit">Save</button>
+      </form>
+    `);
+    const changeNp = await pageInfo(page, {}, { purpose: "new-password" });
+    expect(changeNp.blocked).toBeUndefined();
+    expect(changeNp.inputs.filter((f) => f.type === "password")).toHaveLength(3);
+    expect(passwordTargets(changeNp, "change")).toEqual([1, 2]);
+
+    // 对照：同一改密页/注册页调用 login 模式（默认）仍判 unsafe
+    const changeLogin = await pageInfo(page);
+    expect(changeLogin.blocked).toBe("unsafe_form");
+    expect(changeLogin.selected?.unsafe).toBe(true);
+  });
+
+  it("blocks signup forms directly in login mode even without sibling iframes", async () => {
+    await page.setContent(`
+      <form method="post" action="/register">
+        <input type="email" autocomplete="username">
+        <input type="password" autocomplete="new-password">
+        <input type="password" autocomplete="new-password">
+        <button type="submit">Sign up</button>
+      </form>
+    `);
+    const loginInfo = await pageInfo(page);
+    expect(loginInfo.blocked).toBe("unsafe_form");
+    expect(loginInfo.selected?.unsafe).toBe(true);
+
+    const npInfo = await pageInfo(page, {}, { purpose: "new-password" });
+    expect(npInfo.blocked).toBeUndefined();
+    expect(npInfo.usernameIndex).toBe(0);
+    expect(passwordTargets(npInfo, "register")).toEqual([1, 2]);
   });
 });

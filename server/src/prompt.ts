@@ -525,15 +525,48 @@ export function buildSystemPrompt(store: Store, assistantId: string, settings: P
       lines.push(GROUP_HANDOVER_LINE);
     }
   }
-  // 群主的综合只列话题。
+  // 群主在群（综合与话题）中：群外助手列表。
   if (group && group.ownerId === assistantId) {
-    const topics = group.parentId ? [] : store.groups().filter((topic) => topic.parentId === group.id);
-    if (topics.length) lines.push("", topicSection(topics));
+    const external = store.assistants().filter((item) => !item.primary && !group.members.includes(item.id));
+    if (external.length) {
+      lines.push("", "## 群外助手");
+      for (const item of external) lines.push(`- ${item.name}（${item.id}）：${item.duty}`);
+      lines.push("明显归群外助手管的事，用 message_assistant 分派给它，结果会自动回到这里；本群成员的事直接在群里 @ 它或用 start_job 指派。");
+    }
   }
-  // 多话题助手的主对话只列自己的话题。
-  if (!group && !settings.topicId && !assistant.primary && assistant.topics) {
-    const topics = store.assistantTopics(assistantId);
-    if (topics.length) lines.push("", assistantTopicSection(topics));
+  // 群主的综合列全部话题；话题内列同群其他进行中话题。
+  if (group && group.ownerId === assistantId) {
+    if (!group.parentId) {
+      const topics = store.groups().filter((topic) => topic.parentId === group.id);
+      if (topics.length) lines.push("", topicSection(topics));
+    } else {
+      const siblings = store
+        .groups()
+        .filter((topic) => topic.parentId === group.parentId && !topic.closedAt && topic.id !== group.id)
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id));
+      if (siblings.length) {
+        lines.push("", "## 同群其他进行中话题");
+        for (const topic of siblings) lines.push(`- 「${topic.name}」（${topic.id}）`);
+        lines.push("要转去别的话题或拆出新话题，直接用 open_topic（会在综合留记录，不打扰综合）；需要综合统筹时再用 report_back。");
+      }
+    }
+  }
+  // 多话题助手的主对话列全部话题；话题内列其他进行中话题。
+  if (!group && !assistant.primary && assistant.topics) {
+    if (!settings.topicId) {
+      const topics = store.assistantTopics(assistantId);
+      if (topics.length) lines.push("", assistantTopicSection(topics));
+    } else {
+      const siblings = store
+        .assistantTopics(assistantId)
+        .filter((topic) => !topic.closedAt && topic.id !== settings.topicId)
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id));
+      if (siblings.length) {
+        lines.push("", "## 其他进行中话题");
+        for (const topic of siblings) lines.push(`- 「${topic.name}」（${topic.id}）`);
+        lines.push("要转去别的话题或拆出新话题，直接用 open_topic（会在主对话留记录，不打扰主对话）；需要主对话统筹时再用 report_back。");
+      }
+    }
   }
   return lines.join("\n");
 }

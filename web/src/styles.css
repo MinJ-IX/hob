@@ -484,8 +484,7 @@ button.hob-row:not(:disabled):active, a.hob-row:active { transform: none; backgr
   .desktop-bar .sp { display: none; }
   .desktop-bar-acts { flex: 1 0 100%; width: 100%; gap: var(--sp-2); }
   .desktop-bar .desktop-open { flex: 1 1 0; min-width: 0; max-width: none; }
-  .desktop-note:not([role="alert"]):not(.desktop-note-interrupt) { display: none; }
-  .desktop-note.desktop-note-interrupt { flex: 1 0 100%; white-space: normal; overflow-wrap: anywhere; line-height: 1.45; }
+  .desktop-note:not([role="alert"]) { display: none; }
   .desktop-stage { padding: 0; }
   .desktop-frame { width: 100%; height: 100%; aspect-ratio: auto; border-radius: 0; box-shadow: none; }
   .desktop-files-drawer { width: 100%; border-left: 0; box-shadow: none; }
@@ -495,7 +494,6 @@ button.hob-row:not(:disabled):active, a.hob-row:active { transform: none; backgr
 
 /* 右栏「正在做」：云桌面能用时顶部是桌面小屏（只看），下面一条命令行；点小屏在侧栏展开成宽栏 */
 .now-desk { flex: none; display: flex; flex-direction: column; gap: var(--sp-3); }
-.now-take-warn { font-size: var(--fs-xs); color: var(--text2); line-height: 1.45; white-space: normal; overflow-wrap: anywhere; padding: var(--sp-3) var(--sp-4); border-radius: var(--r-md); background: color-mix(in srgb, var(--text) var(--tint-1), transparent); }
 .now-screen-tabs { display: flex; align-items: center; gap: var(--sp-2); overflow-x: auto; scrollbar-width: none; scroll-snap-type: x proximity; padding-bottom: 1px; }
 .now-screen-tabs::-webkit-scrollbar { display: none; }
 .now-screen-tab { flex: none; display: inline-flex; align-items: center; gap: var(--sp-2); height: 26px; max-width: 180px; padding: 0 var(--sp-4); border-radius: var(--r-pill); background: var(--bg); color: var(--text2); font-size: var(--fs-xs); line-height: 1; white-space: nowrap; scroll-snap-align: start; transition: background var(--t-fast) var(--ease-out), color var(--t-fast) var(--ease-out); }
@@ -2929,6 +2927,18 @@ svg.i {
   max-width: 548px;
   min-width: 0;
 }
+/* 任务卡与委派卡带 container-type: inline-size，固有宽度为 0；任何容器、任何视口都由外层 .hov 给明确宽度，避免窄屏或新容器中塌缩成细竖条 */
+.hov:has(> .b.jobcard:not(.delegation-card)) {
+  width: var(--card-w, 100%);
+  max-width: 100%;
+}
+.hov:has(> .delegation-card) {
+  width: 100%;
+  max-width: 100%;
+}
+.delegation-card {
+  width: 100%;
+}
 .hov.right {
   align-self: flex-end;
 }
@@ -3062,9 +3072,7 @@ svg.i {
   .hov:has(> .b.wide),
   .hov:has(> .delegation-card) {
     width: min(80%, 46em);
-  }
-  .delegation-card {
-    width: 100%;
+    max-width: 100%;
   }
 }
 @media (hover: hover) {
@@ -5343,16 +5351,27 @@ button:not(:disabled):active {
 .upd:not(:disabled):active { transform: translateX(-50%) scale(0.97); }
 
 /* 手机：列表 → 对话推入、返回滑出，列表轻微左移变暗；全屏页从下方上滑 */
-/* 两页提前各占一层，切换开始时不再临时建层（iOS 上会闪）；整页加 filter 也会闪，不用 */
+/* 三层显式分层（低于 --z-float: 20 的浮层），退到背景或退场中的层禁用命中，防止 iOS 侧滑合成错位点穿到下层首页 */
+.mpane[inert],
+.mpane.list.back,
+.mpane.topics.back,
+.mpane.topics.out,
+.mpane.chat.out {
+  pointer-events: none;
+}
 .mpane.list,
 .mpane.chat {
   will-change: transform;
 }
 .mpane.list {
-  transition: transform var(--t-slow) var(--ease-in);
+  z-index: 0;
+  visibility: visible;
+  transition: transform var(--t-slow) var(--ease-in), visibility 0s linear 0s;
 }
 .mpane.list.back {
   transform: translateX(-30%);
+  visibility: hidden;
+  transition: transform var(--t-slow) var(--ease-in), visibility 0s linear var(--t-slow);
 }
 /* 退到背景滑动期间关掉底栏实时毛玻璃，避免手机合成器逐帧重算 blur(22px) 掉帧 */
 .mpane.list.back .mtabs {
@@ -5361,6 +5380,7 @@ button:not(:disabled):active {
   background: var(--bg);
 }
 .mpane.chat {
+  z-index: 2;
   animation: page-in var(--t-slow) var(--ease-in);
 }
 .mpane.chat.out {
@@ -8873,7 +8893,7 @@ button.screen,
   padding-left: 27px;
 }
 .mmsgs .gblock-main .hov.msg,
-.mmsgs .gblock-main .hov:has(> .b.jobcard:not(.delegation-card)) {
+.mmsgs .gblock-main .hov:has(> .b.jobcard) {
   max-width: 88%;
 }
 /* 消息里的 @名字：强调色，整段不许折行 */
@@ -9916,15 +9936,18 @@ button.screen,
   width: 420px;
 }
 
-/* 手机的话题列表：列表页和对话页中间的一层；不透明平移避免每帧全屏半透明混合，contain 隔离重排 */
+/* 手机的话题列表：列表页和对话页中间的一层；不透明平移避免每帧全屏半透明混合，不用 contain: layout paint 避免 iOS WebKit 侧滑命中层错位 */
 .mpane.topics {
+  z-index: 1;
+  visibility: visible;
   will-change: transform;
-  contain: layout paint;
   animation: side-in var(--t-slow) var(--ease-in);
-  transition: transform var(--t-mid) var(--ease-out);
+  transition: transform var(--t-mid) var(--ease-out), visibility 0s linear 0s;
 }
 .mpane.topics.back {
   transform: translateX(-30%);
+  visibility: hidden;
+  transition: transform var(--t-mid) var(--ease-out), visibility 0s linear var(--t-mid);
 }
 .gtopics-head {
   gap: var(--sp-4);

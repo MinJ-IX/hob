@@ -87,7 +87,11 @@ export function nowBlock(runtime: HobRuntime, assistantId: string, current?: Pla
     const waiting = item.status === "waiting" ? "，等用户确认" : "";
     return `${nameOf(item.to)}「${short(item.text)}」，${clock(item.createdAt)} 起${waiting}`;
   };
-  const delegations = runtime.store.delegations().filter((item) => item.from === assistantId && (item.status === "running" || item.status === "waiting") && samePlace(item.fromTopicId ? { topicId: item.fromTopicId } : undefined, current))
+  const delegations = runtime.store.delegations().filter((item) => {
+    if (item.status !== "running" && item.status !== "waiting") return false;
+    if (isGroup) return item.fromGroupId === current!.groupId;
+    return !item.fromGroupId && item.from === assistantId && samePlace(item.fromTopicId ? { topicId: item.fromTopicId } : undefined, current);
+  })
     .map(delegationLine);
   if (delegations.length) lines.push(`转交中：${delegations.join("；")}`);
 
@@ -140,6 +144,13 @@ export function nowBlock(runtime: HobRuntime, assistantId: string, current?: Pla
       const topicBook = readTodoBook(sessionTodosPath(runtime.home, assistantId, { groupId: topic.id }));
       const { done, total } = todoProgress(topicBook.items);
       if (total > 0 && done < total) parts.push(`待办 ${done}/${total}`);
+      const topicDelegations = runtime.store.delegations().filter(
+        (item) => item.fromGroupId === topic.id && (item.status === "running" || item.status === "waiting"),
+      );
+      for (const item of topicDelegations) {
+        const waiting = item.status === "waiting" ? "，等用户确认" : "";
+        parts.push(`转交${nameOf(item.to)}「${short(item.text)}」（${clock(item.createdAt)} 起${waiting}）`);
+      }
       if (parts.length) topicStates.push(`话题「${short(topic.name)}」（${topic.id}）：${parts.join("，")}`);
     }
   } else if (isAssistantMain) {
@@ -153,7 +164,7 @@ export function nowBlock(runtime: HobRuntime, assistantId: string, current?: Pla
       const { done, total } = todoProgress(topicBook.items);
       if (total > 0 && done < total) parts.push(`待办 ${done}/${total}`);
       const topicDelegations = runtime.store.delegations().filter(
-        (item) => item.from === assistantId && item.fromTopicId === topic.id && (item.status === "running" || item.status === "waiting"),
+        (item) => !item.fromGroupId && item.from === assistantId && item.fromTopicId === topic.id && (item.status === "running" || item.status === "waiting"),
       );
       for (const item of topicDelegations) {
         const waiting = item.status === "waiting" ? "，等用户确认" : "";

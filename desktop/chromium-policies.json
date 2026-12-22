@@ -15,7 +15,6 @@
   "TranslateEnabled": false,
   "DefaultBrowserSettingEnabled": false,
   "CommandLineFlagSecurityWarningsEnabled": false,
-  "DefaultNotificationsSetting": 2,
   "EnableMediaRouter": false,
   "HighEfficiencyModeEnabled": false,
   "ShoppingListEnabled": false,

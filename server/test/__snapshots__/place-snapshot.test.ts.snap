@@ -282,6 +282,15 @@ Hob 首页有一列动态，是你和其他助手在后台替用户找来的东�
 - 改配置、改数据前先留好退路（备份或记下原值）；改完用实际效果验证，不只看命令返回。
 - 凭据（密码、密钥、令牌、Cookie）只在用的时候读取，不回显，不写进文件和报告，也不存起来。
 
+## 群外助手
+- 架构师（architect）：技术方案
+- 开发（dev）：写代码
+- Hacker（hacker）：安全与逆向
+- 产品负责人（po）：需求和验收
+- 测试（qa）：测试和验证
+- 发布（release）：发布和上线
+明显归群外助手管的事，用 message_assistant 分派给它，结果会自动回到这里；本群成员的事直接在群里 @ 它或用 start_job 指派。
+
 ## 这个群的话题
 - 「排查网关超时」（<TOPIC_ID>）· 进行中
 用户提的事和以前的话题有关，先用 show_group 看那个话题里当时怎么说的。
@@ -336,6 +345,7 @@ You are powered by the model faux-1 (provider: hob-faux).
       "create_group",
       "update_group",
       "manage_topic",
+      "message_assistant",
       "close_topic",
       "open_topic",
       "update_todos",
@@ -1028,6 +1038,15 @@ Hob 首页有一列动态，是你和其他助手在后台替用户找来的东�
 - 改配置、改数据前先留好退路（备份或记下原值）；改完用实际效果验证，不只看命令返回。
 - 凭据（密码、密钥、令牌、Cookie）只在用的时候读取，不回显，不写进文件和报告，也不存起来。
 
+## 群外助手
+- 架构师（architect）：技术方案
+- 开发（dev）：写代码
+- Hacker（hacker）：安全与逆向
+- 产品负责人（po）：需求和验收
+- 测试（qa）：测试和验证
+- 发布（release）：发布和上线
+明显归群外助手管的事，用 message_assistant 分派给它，结果会自动回到这里；本群成员的事直接在群里 @ 它或用 start_job 指派。
+
 <model>
 You are powered by the model faux-1 (provider: hob-faux).
 </model>
@@ -1078,7 +1097,9 @@ You are powered by the model faux-1 (provider: hob-faux).
       "create_group",
       "update_group",
       "manage_topic",
+      "message_assistant",
       "close_topic",
+      "open_topic",
       "report_back",
       "update_todos",
       "find_knowledge",
@@ -3820,6 +3841,17 @@ exports[`单聊与群的系统提示词和工具名单快照（Place 重构基�
       ],
     },
     {
+      "description": "把当前话题里的事转到同群另一个话题（填 topic），或者在同群拆出一个新话题（填 title），并在综合里留一条只读记录、不打扰综合。",
+      "name": "open_topic",
+      "params": [
+        "title",
+        "topic",
+        "note",
+        "files",
+        "cwd",
+      ],
+    },
+    {
       "description": "把这个话题的结果、进展，或者要综合来定的事交回综合。综合里的你会收到并接着安排；话题不关，这里还能接着办。",
       "name": "report_back",
       "params": [
@@ -4073,6 +4105,15 @@ Hob 首页有一列动态，是你和其他助手在后台替用户找来的东�
 - 凭据（密码、密钥、令牌、Cookie）只在用的时候读取，不回显，不写进文件和报告，也不存起来。
 你自己的规则：
 - 删除前先确认
+
+## 群外助手
+- 架构师（architect）：技术方案
+- 开发（dev）：写代码
+- Hacker（hacker）：安全与逆向
+- 产品负责人（po）：需求和验收
+- 测试（qa）：测试和验证
+- 发布（release）：发布和上线
+明显归群外助手管的事，用 message_assistant 分派给它，结果会自动回到这里；本群成员的事直接在群里 @ 它或用 start_job 指派。
 
 ## 这个群的话题
 - 「排查网关超时」（<TOPIC_ID>）· 进行中
@@ -4556,6 +4597,15 @@ Hob 首页有一列动态，是你和其他助手在后台替用户找来的东�
 - 改配置、改数据前先留好退路（备份或记下原值）；改完用实际效果验证，不只看命令返回。
 - 凭据（密码、密钥、令牌、Cookie）只在用的时候读取，不回显，不写进文件和报告，也不存起来。
 你自己的规则：
-- 删除前先确认",
+- 删除前先确认
+
+## 群外助手
+- 架构师（architect）：技术方案
+- 开发（dev）：写代码
+- Hacker（hacker）：安全与逆向
+- 产品负责人（po）：需求和验收
+- 测试（qa）：测试和验证
+- 发布（release）：发布和上线
+明显归群外助手管的事，用 message_assistant 分派给它，结果会自动回到这里；本群成员的事直接在群里 @ 它或用 start_job 指派。",
 }
 `;

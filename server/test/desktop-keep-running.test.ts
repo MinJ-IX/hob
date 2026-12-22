@@ -103,7 +103,7 @@ async function startFakeKeepDesktopd(options: FakeKeepDesktopdOptions = {}) {
 
     if (req.method === "GET" && url.pathname === "/api/health") {
       return sendJson(res, 200, {
-        version: "1.31.0",
+        version: "1.33.0",
         display: { width: 1280, height: 800 },
         maxScreens,
         ...(capabilities !== null ? { capabilities } : {}),

@@ -101,11 +101,27 @@ const CLOSE: Record<Layer, () => void> = {
   settings: closeSettings,
 };
 
+function hasDeepLinkUrl(): boolean {
+  if (new URLSearchParams(location.search).has("a")) return true;
+  const hash = location.hash;
+  return Boolean(hash && hash !== "#" && hash !== "#/");
+}
+
+function isColdBootDeepLink(s: State): boolean {
+  return s.phase === "loading" && (Boolean(s.gsel || s.sel) || hasDeepLinkUrl());
+}
+
+function parseDepth(state: unknown): number {
+  const raw = Number((state as { hobDepth?: number } | null)?.hobDepth ?? 0);
+  return Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : 0;
+}
+
 export function startHistory(narrow: () => boolean = isNarrow) {
   // 每条历史记着它那时叠了几层。一次打开好几层（首页直接点进群里的任务）只压一条：
   // iPhone 侧滑时显示的是压历史那一刻的截图，中间几层从没露过面，截图全是首页；退一次就回到原来那页
   const entries = [0];
   let skipPops = 0;
+  let skipTimer: ReturnType<typeof setTimeout> | undefined;
   let popping = false;
   let lastDesktopUrl = location.pathname + location.search + location.hash;
   let desktopPrimed = false;
@@ -117,18 +133,47 @@ export function startHistory(narrow: () => boolean = isNarrow) {
     return rest ? `?${rest}` : "";
   };
   const url = () => location.pathname + search() + routeHash(getState(), narrow());
-  // 手机上一打开就在对话里（从通知点进来）：第一条历史记成首页，等首帧画完再压对话这一条。
+  // 手机上一打开就在对话/子页里，或冷启动带着深链正在加载（从通知点进来）：
+  // 第一条历史记成首页（地址也是首页），等目标层就绪并画完首帧再压目标那一条。
   // iPhone 侧滑会跳过脚本在没有点按时压的历史，只有第一条一定回得去，所以它得是首页；
   // 侧滑时 WebKit 也可能按这条的地址重新加载，地址是首页才回到首页
   let active = true;
-  let booting = narrow() && layers(getState(), true).length > 0;
+  const initialLayers = narrow() ? layers(getState(), true) : [];
+  let booting = narrow() && (initialLayers.length > 0 || isColdBootDeepLink(getState()));
+  let bootFramesQueued = false;
+  const clearSkipTimer = () => {
+    if (skipTimer !== undefined) {
+      clearTimeout(skipTimer);
+      skipTimer = undefined;
+    }
+  };
+  const queueBootFinish = () => {
+    if (bootFramesQueued || !booting) return;
+    bootFramesQueued = true;
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      if (!active || !booting) return;
+      booting = false;
+      sync();
+    }));
+  };
   history.replaceState({ hobDepth: 0 }, "", booting ? location.pathname + search() : url());
   lastDesktopUrl = url();
-  if (booting) requestAnimationFrame(() => requestAnimationFrame(() => { if (!active) return; booting = false; sync(); }));
+  if (initialLayers.length > 0) queueBootFinish();
 
   const sync = () => {
     // 退历史（history.go）是异步的，等它落地再改地址，免得改到正要离开的那条
-    if (popping || skipPops > 0 || booting) return;
+    if (popping || skipPops > 0) return;
+    if (booting) {
+      const s = getState();
+      if (!narrow() || s.phase === "login" || s.phase === "error" || (s.bootSettled && layers(s, true).length === 0)) {
+        booting = false;
+      } else if (layers(s, true).length > 0) {
+        queueBootFinish();
+        return;
+      } else {
+        return;
+      }
+    }
     if (!narrow()) {
       const next = url();
       const ready = getState().phase === "ready";
@@ -150,6 +195,14 @@ export function startHistory(narrow: () => boolean = isNarrow) {
     if (back) {
       skipPops++;
       entries.length -= back;
+      // 某些移动端 WebKit 在历史栈失步时会吞掉 history.go(-back) 的 popstate；超时自愈防止 skipPops 永久锁死 sync()
+      clearSkipTimer();
+      skipTimer = setTimeout(() => {
+        skipTimer = undefined;
+        if (!active || skipPops === 0) return;
+        skipPops = 0;
+        sync();
+      }, 400);
       history.go(-back);
       return;
     }
@@ -161,15 +214,21 @@ export function startHistory(narrow: () => boolean = isNarrow) {
       entries.push(n);
       history.pushState({ hobDepth: n }, "", url());
     }
-    if (url() !== location.pathname + location.search + location.hash) history.replaceState(history.state, "", url());
+    const targetUrl = url();
+    const currentUrl = location.pathname + location.search + location.hash;
+    if (targetUrl !== currentUrl || parseDepth(history.state) !== n) {
+      history.replaceState({ hobDepth: n }, "", targetUrl);
+    }
   };
 
   const onPop = (event: PopStateEvent) => {
     if (skipPops > 0) {
       skipPops--;
+      if (skipPops === 0) clearSkipTimer();
       sync();
       return;
     }
+    if (booting) booting = false;
     if (!narrow()) {
       popping = true;
       applyRoute?.(location.hash);
@@ -180,7 +239,7 @@ export function startHistory(narrow: () => boolean = isNarrow) {
       popping = false;
       return;
     }
-    const depth = Number((event.state as { hobDepth?: number } | null)?.hobDepth ?? 0);
+    const depth = parseDepth(event.state);
     while (entries.length > 1 && entries.at(-1)! > depth) entries.pop();
     popping = true;
     // 一次后退可能跨好几层（长按返回选更早的一条、一次打开的几层），逐层关到和历史一样深
@@ -204,6 +263,7 @@ export function startHistory(narrow: () => boolean = isNarrow) {
   sync();
   return () => {
     active = false;
+    clearSkipTimer();
     window.removeEventListener("popstate", onPop);
     unsub();
   };

@@ -27,6 +27,7 @@ RUN apt-get update \
     openbox \
     xdotool xclip scrot x11-utils \
     tint2 hsetroot \
+    pipewire pipewire-pulse \
     lxterminal pcmanfm mousepad ristretto galculator \
     adwaita-icon-theme \
     fonts-liberation fonts-dejavu-core fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji \
@@ -81,6 +82,23 @@ RUN printf '%s\n' \
 COPY chromium-policies.json /etc/chromium/policies/managed/hob.json
 COPY chromium-policies.json /etc/opt/chrome/policies/managed/hob.json
 COPY openbox/rc.xml /etc/xdg/openbox/rc.xml
+RUN mkdir -p /etc/pipewire/pipewire.conf.d \
+  && printf '%s\n' \
+    'context.objects = [' \
+    '  {' \
+    '    factory = adapter' \
+    '    args = {' \
+    '      factory.name     = support.null-audio-sink' \
+    '      node.name        = "hob-virtual-speakers"' \
+    '      node.description = "Speakers"' \
+    '      media.class      = "Audio/Sink"' \
+    '      audio.position   = "FL,FR"' \
+    '      monitor.channel-volumes = true' \
+    '    }' \
+    '  }' \
+    ']' \
+    > /etc/pipewire/pipewire.conf.d/99-hob-virtual-audio.conf \
+  && chmod 0644 /etc/pipewire/pipewire.conf.d/99-hob-virtual-audio.conf
 COPY wallpaper.png /app/desktop/wallpaper.png
 COPY dock /app/desktop/dock
 COPY --from=node /usr/local/bin/node /usr/local/bin/node

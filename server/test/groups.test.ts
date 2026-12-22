@@ -625,12 +625,13 @@ describe("群", () => {
       expect(ownerPrompt).toContain(expected);
       expect(ownerPrompt).toContain(GROUP_OWNER_LINE);
       expect(ownerPrompt).not.toContain("用户在一对一的对话里和你合作");
-      expect(ownerPrompt).not.toContain("message_assistant");
+      expect(ownerPrompt).not.toContain("\n## 助手\n");
 
       const memberPrompt = buildSystemPrompt(hob.runtime.store, "ops", { ...options, group });
       expect(memberPrompt).toContain(expected);
       expect(memberPrompt).not.toContain(GROUP_OWNER_LINE);
       expect(memberPrompt).not.toContain("用户在一对一的对话里和你合作");
+      expect(memberPrompt).not.toContain("## 群外助手");
 
       const single = buildSystemPrompt(hob.runtime.store, "hob", options);
       expect(single).toContain("用户在一对一的对话里和你合作，每条消息都是对你说的。");

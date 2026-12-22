@@ -216,6 +216,8 @@ export interface EventDetails {
   proactiveSilent?: true;
   /** 卡片答案事件的稳定投递 id（用于接收端按 id 去重与确认入会话后清掉待投递标记） */
   deliveryId?: string;
+  /** 同群或同助手话题自动转交链路（用户新发消息触发时清零） */
+  topicHandoffChain?: string[];
 }
 
 /** 一轮结束时的推送判定结果：单聊由 Router 直接发，群会话交给 GroupManager 按波次收口判定。 */
@@ -282,8 +284,8 @@ const GROUP_PRIMARY_TOOL_NAMES = new Set([
   "show_assistant", "show_group", "create_assistant", "update_assistant", "create_group", "update_group", "manage_topic",
 ]);
 
-/** 群里另外给群主的只读工具：非主助手当群主时也需要查本群历史话题。 */
-const GROUP_OWNER_TOOL_NAMES = new Set(["show_group"]);
+/** 群里另外给群主的工具：非主助手当群主时也需要查本群历史话题、把归群外管的事转交给群外助手。 */
+const GROUP_OWNER_TOOL_NAMES = new Set(["show_group", "message_assistant"]);
 
 function groupTool(name: string, primary: boolean, groupOwner = false, memory: MemoryRegistry = memoryRegistry): boolean {
   return GROUP_TOOL_NAMES.has(name) || (primary && GROUP_PRIMARY_TOOL_NAMES.has(name)) || (groupOwner && GROUP_OWNER_TOOL_NAMES.has(name)) ||
@@ -373,6 +375,8 @@ interface RouterState {
   /** 本轮是否可跳过“仍有其他在跑任务/转交”抑制（用户主动、失败/受阻任务回流、定时汇报） */
   turnBypassBusy: boolean;
   turnDelegation: boolean;
+  /** 当前轮次经历过的自动话题转交源话题 ID 链路（用户新发消息清零）。 */
+  turnHandoffChain?: string[];
   /** 这一轮收尾时把结果交回去的回调（主动看一眼计数用） */
   turnOnOutcome?: (outcome: TurnOutcome) => void;
   releaseAfterTurn?: boolean;
@@ -1898,6 +1902,7 @@ export class RouterManager {
       state.turnProactive = Boolean(details?.proactive);
       state.turnExternalDriven = Boolean(details?.externalDriven || details?.webhookId);
       state.turnBypassBusy = Boolean(details?.userInitiated || details?.urgent || details?.routine || details?.routineTrigger);
+      state.turnHandoffChain = details?.topicHandoffChain?.length ? [...details.topicHandoffChain] : undefined;
       state.turnRoutine = details?.routineTrigger;
       if (delegationId && delegationId !== state.currentDelegationId) {
         state.currentDelegationId = delegationId;
@@ -2394,7 +2399,7 @@ export class RouterManager {
     const normalized = placeOf(place);
     if (this.runtime.jobs?.hasActiveForPlace(assistantId, normalized)) return true;
     const topicId = normalized.topicId || undefined;
-    if (!normalized.groupId && this.store.delegations().some((record) => record.from === assistantId && (record.fromTopicId || undefined) === topicId && !record.reportedAt && (record.status === "running" || record.status === "waiting"))) return true;
+    if (!normalized.groupId && this.store.delegations().some((record) => !record.fromGroupId && record.from === assistantId && (record.fromTopicId || undefined) === topicId && !record.reportedAt && (record.status === "running" || record.status === "waiting"))) return true;
     return this.store.approvals().some((approval) => approval.status === "pending" && samePlace(placeOf(approval), normalized) && (normalized.groupId !== undefined || approval.assistantId === assistantId));
   }
 
@@ -2911,11 +2916,23 @@ export class RouterManager {
     return item;
   }
 
-  /** 将主对话的交接说明作为用户条目放入目标助手话题（标记 forwardedFrom）。 */
-  async addTopicHandoff(assistantId: string, topicId: string, text: string, files: string[] = []): Promise<Item> {
+  /** 将主对话或另一话题的交接说明作为用户条目放入目标助手话题（标记 forwardedFrom；搬运委派时同时写入 from 以便双向跳转）。 */
+  async addTopicHandoff(
+    assistantId: string,
+    topicId: string,
+    text: string,
+    files: string[] = [],
+    fromTopicId?: string,
+    from?: { assistantId: string; name: string; delegationId: string },
+  ): Promise<Item> {
     const place: Place = { topicId };
     const state = await this.ensure(assistantId, place);
-    const data = { text, forwardedFrom: { assistantId }, ...(files.length ? { files } : {}) };
+    const data = {
+      text,
+      ...(from ? { from } : {}),
+      forwardedFrom: { assistantId, ...(fromTopicId ? { fromTopicId } : {}) },
+      ...(files.length ? { files } : {}),
+    };
     const id = state.manager!.appendCustomEntry(USER_TYPE, data);
     const item: Item = { kind: "user", id, at: this.entryAt(state, id), ...data };
     this.syncSessionHead(assistantId, place);
@@ -3158,6 +3175,7 @@ export class RouterManager {
         state.turnProactive = Boolean(details?.proactive);
         state.turnExternalDriven = Boolean(details?.externalDriven || details?.webhookId);
         state.turnBypassBusy = Boolean(details?.userInitiated || details?.urgent || details?.routine || details?.routineTrigger);
+        state.turnHandoffChain = details?.topicHandoffChain?.length ? [...details.topicHandoffChain] : undefined;
         state.turnDelegation = Boolean(details?.delegationId);
         state.turnDispatched = false;
         state.turnSilent = undefined;
@@ -3186,6 +3204,7 @@ export class RouterManager {
       if (state.running <= (state.pendingEvents?.length ?? 0) && !state.session?.isStreaming) {
         state.turnUserInitiated = false;
         state.turnExternalDriven = false;
+        state.turnHandoffChain = undefined;
       }
       this.touch(state);
     }
@@ -3283,13 +3302,13 @@ export class RouterManager {
     const topicId = normalized.topicId || undefined;
     const openDelegations = this.store
       .delegations()
-      .some((record) => record.from === assistantId && (record.fromTopicId || undefined) === topicId && !record.reportedAt && (record.status === "running" || record.status === "waiting"));
+      .some((record) => !record.fromGroupId && record.from === assistantId && (record.fromTopicId || undefined) === topicId && !record.reportedAt && (record.status === "running" || record.status === "waiting"));
     if (openDelegations) return true;
     return openHandedOverTopics(this.store, assistantId, normalized).length > 0;
   }
 
   /** 读取当前正在进行的轮次来源（open_topic 转入话题及 Webhook 安全边界检查沿用）。 */
-  turnOrigin(assistantId: string, place?: Place): { userInitiated: boolean; bypassBusy: boolean; externalDriven: boolean; proactive?: true } {
+  turnOrigin(assistantId: string, place?: Place): { userInitiated: boolean; bypassBusy: boolean; externalDriven: boolean; proactive?: true; topicHandoffChain?: string[] } {
     const state = this.routers.get(sessionKey(assistantId, place));
     // 恢复中断回合时也保留事件来源；真正的用户消息以 hob.user 留下边界，内部续跑提示不冒充用户授权。
     const boundary = state?.running && !state.turnUserInitiated && !state.turnProactive ? state.manager?.getEntries().findLast((entry) =>
@@ -3300,6 +3319,7 @@ export class RouterManager {
       bypassBusy: Boolean(state?.turnBypassBusy),
       ...(proactive ? { proactive: true as const } : {}),
       externalDriven: Boolean(state?.turnExternalDriven),
+      ...(state?.turnHandoffChain?.length ? { topicHandoffChain: [...state.turnHandoffChain] } : {}),
     };
   }
 
@@ -3363,6 +3383,7 @@ export class RouterManager {
     state.turnExternalDriven = false;
     state.turnBypassBusy = false;
     state.turnDelegation = false;
+    state.turnHandoffChain = undefined;
     state.turnOnOutcome = undefined;
     state.turnFailure = undefined;
     state.turnSilent = undefined;
@@ -3582,7 +3603,7 @@ export class RouterManager {
     received?: () => void,
     files: string[] = [],
     workDone = true,
-    origin: { userInitiated?: boolean; externalDriven?: boolean; bypassBusy?: boolean; expirePendingApprovals?: boolean; memoryRecallQuery?: string; deliveryId?: string; onDelivered?: () => void } = {},
+    origin: { userInitiated?: boolean; externalDriven?: boolean; bypassBusy?: boolean; expirePendingApprovals?: boolean; memoryRecallQuery?: string; deliveryId?: string; onDelivered?: () => void; topicHandoffChain?: string[] } = {},
   ): Promise<TurnOutcome | undefined> {
     const state = await this.ensure(assistantId, { groupId });
     return this.deliver(state, text, {
@@ -3596,6 +3617,7 @@ export class RouterManager {
       ...(origin.memoryRecallQuery !== undefined ? { memoryRecallQuery: origin.memoryRecallQuery } : {}),
       ...(origin.deliveryId ? { deliveryId: origin.deliveryId } : {}),
       ...(origin.onDelivered ? { onDelivered: origin.onDelivered } : {}),
+      ...(origin.topicHandoffChain?.length ? { topicHandoffChain: origin.topicHandoffChain } : {}),
     });
   }
 
@@ -3656,6 +3678,7 @@ export class RouterManager {
     state.turnDispatched = false;
     state.turnUserInitiated = true;
     state.turnBypassBusy = true;
+    state.turnHandoffChain = undefined;
     return true;
   }
 
@@ -3666,7 +3689,7 @@ export class RouterManager {
   private async deliver(
     state: RouterState,
     text: string,
-    options: { files?: string[]; knowledgeQuery?: string; memoryRecallQuery?: string; memoryUserText?: string; received?: () => void; workDone?: boolean; userInitiated?: boolean; externalDriven?: boolean; bypassBusy?: boolean; expirePendingApprovals?: boolean; deliveryId?: string; onDelivered?: () => void } = {},
+    options: { files?: string[]; knowledgeQuery?: string; memoryRecallQuery?: string; memoryUserText?: string; received?: () => void; workDone?: boolean; userInitiated?: boolean; externalDriven?: boolean; bypassBusy?: boolean; expirePendingApprovals?: boolean; deliveryId?: string; onDelivered?: () => void; topicHandoffChain?: string[] } = {},
   ): Promise<TurnOutcome | undefined> {
     if (options.deliveryId && this.hasDeliveredEvent(state.assistantId, state.place, options.deliveryId)) {
       options.onDelivered?.();
@@ -3760,6 +3783,7 @@ export class RouterManager {
         if (options.userInitiated) {
           state.turnUserInitiated = true;
           state.turnBypassBusy = true;
+          state.turnHandoffChain = undefined;
         }
         if (options.externalDriven) {
           state.turnExternalDriven = true;
@@ -3773,6 +3797,7 @@ export class RouterManager {
         state.turnUserInitiated = Boolean(options.userInitiated);
         state.turnExternalDriven = Boolean(options.externalDriven);
         state.turnBypassBusy = Boolean(options.bypassBusy || options.userInitiated);
+        state.turnHandoffChain = options.topicHandoffChain?.length ? [...options.topicHandoffChain] : undefined;
         state.turnDelegation = false;
         state.turnDispatched = false;
         state.turnSilent = undefined;
@@ -3815,6 +3840,7 @@ export class RouterManager {
       if (state.running <= (state.pendingEvents?.length ?? 0) && !state.session?.isStreaming) {
         state.turnUserInitiated = false;
         state.turnExternalDriven = false;
+        state.turnHandoffChain = undefined;
       }
       this.touch(state);
     }
@@ -3852,6 +3878,7 @@ export class RouterManager {
       state.turnUserInitiated = false;
       state.turnExternalDriven = false;
       state.turnBypassBusy = false;
+      state.turnHandoffChain = undefined;
       state.turnCardTitle = undefined;
       const pending = state.pendingEvents?.splice(0) ?? [];
       this.forgetSession(state.assistantId, state.place);
@@ -4191,7 +4218,7 @@ export class RouterManager {
       if (job.endedAt && job.endedAt <= nowIso && job.endedAt > targetAt) targetAt = job.endedAt;
     }
     for (const delegation of this.store.delegations()) {
-      if (delegation.from !== assistantId || (delegation.fromTopicId || undefined) !== topicId) continue;
+      if (delegation.fromGroupId || delegation.from !== assistantId || (delegation.fromTopicId || undefined) !== topicId) continue;
       if (delegation.endedAt && delegation.endedAt <= nowIso && delegation.endedAt > targetAt) targetAt = delegation.endedAt;
     }
     this.advanceReadAt(assistantId, targetAt, place);

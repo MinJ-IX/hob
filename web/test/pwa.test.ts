@@ -124,4 +124,66 @@ describe("sw.js 通知行为", () => {
     expect(other.close).not.toHaveBeenCalled();
     expect(opened).toEqual(["https://hob.example/#/group/g1"]);
   });
+
+  it("已有受控窗口支持 postMessage 时优先应用内跳转，未确认时回退到 client.navigate", async () => {
+    const code = readFileSync(resolve(import.meta.dirname, "../public/sw.js"), "utf8");
+    const runWithClient = async (ack: boolean) => {
+      const listeners = new Map<string, (event: any) => void>();
+      const focus = vi.fn(async () => undefined);
+      const navigate = vi.fn(async () => undefined);
+      const postMessage = vi.fn((_msg: unknown, ports: MessagePort[]) => {
+        if (ack && ports[0]) ports[0].postMessage({ handled: true });
+      });
+      const selfObj = {
+        location: { origin: "https://hob.example" },
+        addEventListener: (type: string, fn: (event: any) => void) => { listeners.set(type, fn); },
+        registration: { active: null, getNotifications: vi.fn(async () => []) },
+        clients: {
+          matchAll: vi.fn(async () => [{ url: "https://hob.example/", focus, navigate, postMessage }]),
+          openWindow: vi.fn(),
+        },
+      };
+      vm.runInNewContext(code, { self: selfObj, URL, Response, MessageChannel, setTimeout, clearTimeout, caches: { open: vi.fn(), keys: vi.fn(async () => []), delete: vi.fn() }, fetch: vi.fn() });
+      const waitPromises: Promise<unknown>[] = [];
+      listeners.get("notificationclick")!({
+        notification: { close: vi.fn(), data: { url: "/#/group/g1" } },
+        waitUntil: (p: Promise<unknown>) => waitPromises.push(p),
+      });
+      await Promise.all(waitPromises);
+      return { focus, navigate, postMessage };
+    };
+
+    const inPlace = await runWithClient(true);
+    expect(inPlace.focus).toHaveBeenCalledOnce();
+    expect(inPlace.postMessage).toHaveBeenCalledOnce();
+    expect(inPlace.postMessage.mock.calls[0]?.[0]).toEqual({ type: "hob:navigate", url: "https://hob.example/#/group/g1" });
+    expect(inPlace.navigate).not.toHaveBeenCalled();
+
+    const fallback = await runWithClient(false);
+    expect(fallback.focus).toHaveBeenCalledOnce();
+    expect(fallback.postMessage).toHaveBeenCalledOnce();
+    expect(fallback.navigate).toHaveBeenCalledWith("https://hob.example/#/group/g1");
+  });
+});
+
+describe("listenServiceWorkerMessages", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("收到 hob:navigate 消息时调用回调并通过 MessagePort 确认", async () => {
+    let listener: ((event: MessageEvent) => void) | undefined;
+    vi.stubGlobal("navigator", {
+      serviceWorker: {
+        addEventListener: (_: string, fn: (event: MessageEvent) => void) => { listener = fn; },
+        removeEventListener: vi.fn(),
+      },
+    });
+    const { listenServiceWorkerMessages } = await import("../src/pwa.ts");
+    const onNavigate = vi.fn(() => true);
+    const stop = listenServiceWorkerMessages(onNavigate);
+    const reply = vi.fn();
+    listener!({ data: { type: "hob:navigate", url: "https://hob.example/#/group/g1" }, ports: [{ postMessage: reply }] } as unknown as MessageEvent);
+    expect(onNavigate).toHaveBeenCalledWith("https://hob.example/#/group/g1");
+    expect(reply).toHaveBeenCalledWith({ handled: true });
+    stop();
+  });
 });

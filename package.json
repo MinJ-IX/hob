@@ -1,6 +1,6 @@
 {
   "name": "hob-bot",
-  "version": "1.32.2",
+  "version": "1.33.0",
   "description": "A self-hosted personal assistant that runs real work as background jobs.",
   "license": "MIT",
   "homepage": "https://hob-bot.com",
@@ -59,7 +59,7 @@
     "marked": "^18.1.3",
     "marked-cjk-friendly": "^0.1.3",
     "nodemailer": "^10.6.1",
-    "playwright-core": "^1.64.1",
+    "playwright-core": "npm:rebrowser-playwright-core@1.64.102",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "simple-intelligent-ui": "^0.5.0",

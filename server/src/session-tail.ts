@@ -1,5 +1,6 @@
 import { closeSync, openSync, readSync, statSync } from "node:fs";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
+import { t } from "../../shared/i18n.ts";
 import type { GroupItem, Iso, Item } from "../../shared/types.ts";
 import { saysNoReply, stripNoReply } from "../../shared/no-reply.ts";
 import { replyPlainText } from "simple-intelligent-ui";
@@ -1246,7 +1247,10 @@ function isVisibleGroupItem(item: GroupItem): boolean {
 /**
  * 从群 timeline.jsonl 末尾往回读，得出侧栏摘要、maxSeq 和是否有未收尾的 streaming 条目。
  */
-export function readGroupHeadFromTail(file: string): GroupHeadInfo {
+export function readGroupHeadFromTail(
+  file: string,
+  delegationPreview?: (delegationId: string) => string | undefined,
+): GroupHeadInfo {
   const stat = statSync(file, { throwIfNoEntry: false });
   if (!stat || stat.size === 0) {
     return { fileSize: stat?.size ?? 0, mtimeMs: stat?.mtimeMs ?? 0, recentAssistantTimes: [], maxSeq: 0, hasStreaming: false };
@@ -1274,7 +1278,7 @@ export function readGroupHeadFromTail(file: string): GroupHeadInfo {
       if (item.kind === "assistant" && item.text.trim().length > 0) {
         visibleAssistants += 1;
         hasLast = true;
-      } else if (item.kind === "user" || item.kind === "note") {
+      } else if (item.kind === "user" || item.kind === "note" || item.kind === "delegation") {
         hasLast = true;
       }
     }
@@ -1293,6 +1297,9 @@ export function readGroupHeadFromTail(file: string): GroupHeadInfo {
     if (item.kind === "assistant") times.push(item.at);
     if (item.kind === "assistant" || item.kind === "user" || item.kind === "note") {
       const { text } = previewLast(item);
+      last = item.speaker === "system" ? { at: item.at, text } : { at: item.at, speaker: item.speaker, text };
+    } else if (item.kind === "delegation") {
+      const text = delegationPreview?.(item.delegationId) ?? t("转交了一件事");
       last = item.speaker === "system" ? { at: item.at, text } : { at: item.at, speaker: item.speaker, text };
     }
   }
