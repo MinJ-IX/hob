@@ -155,6 +155,7 @@ import {
 import { PageHead, Group, PalettePicker, SaveRow, Seg, LinkRow, SetNavHead, SubBack, UpdateDot, availableVersion } from "./SettingsParts.tsx";
 import { MEMORY_PROVIDER_PANELS, getMemoryProviderPanel } from "./memory/registry.ts";
 import { AppsSettingsSection } from "./AppsSettings.tsx";
+import { JevSettings } from "./JevSettings.tsx";
 import { WebhooksSection } from "./WebhooksSettings.tsx";
 import { StorageBackupSettingsSection } from "./StorageBackupSettings.tsx";
 import { AvatarPicker } from "./AvatarPicker.tsx";
@@ -3596,6 +3597,8 @@ function ModelsHome({ view, providerNames = {} }: { view: ModelsView; providerNa
         </div>
         <div className="note">{t("助手分派任务时，按用途说明在可用模型中选择。")}</div>
       </Group>
+
+      <JevSettings />
     </>
   );
 }

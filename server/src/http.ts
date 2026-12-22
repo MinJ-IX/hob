@@ -94,6 +94,7 @@ import { pluginToolName } from "./plugin-host.ts";
 import { completePluginOAuth, disconnectPluginOAuth, pendingPluginOAuthId, startPluginOAuth } from "./plugin-oauth.ts";
 import type { PluginPatch } from "../../shared/types.ts";
 import { imageConfigured, imageKey } from "./image.ts";
+import { JevConfigError, jevView, saveJevSettings } from "./jev/config.ts";
 import { parseSprite } from "../../shared/sprites.ts";
 import { embeddingKey } from "./embedding.ts";
 import { groupDefaultModelPick, groupModelPick } from "./models.ts";
@@ -2031,6 +2032,19 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
   app.post("/api/image/test", async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as { image?: unknown; apiKey?: unknown };
     return c.json(await testImageSettings(settingsCtx, body));
+  });
+
+  // 设置 → 模型 → 浏览器模型（Jev）：独立配置文件，Key 只写不读，永不回显
+  app.get("/api/jev", (c) => c.json(jevView(options.home)));
+  app.put("/api/jev", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { revision?: unknown; settings?: unknown; apiKey?: unknown; textApiKey?: unknown };
+    if (typeof body.revision !== "number") return c.json({ error: "缺 revision" }, 400);
+    try {
+      return c.json(saveJevSettings(options.home, body.revision, body.settings, body.apiKey, body.textApiKey));
+    } catch (error) {
+      if (error instanceof JevConfigError) return c.json({ error: error.message }, error.status as 400 | 409);
+      return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+    }
   });
 
   // 头像生成（设置 → 外观 → 头像系列详情页）：本机生成的图和生成过程；给一个头像开始 / 重试。

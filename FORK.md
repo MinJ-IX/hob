@@ -23,11 +23,18 @@
 
 可接入任意第三方 HTTP 搜索接口：服务地址（支持 `{query}`、`{count}`）、GET/POST、请求体 JSON 模板、API Key 请求头、结果路径与字段映射；API Key 存在本机 secrets。
 
+### 4. 浏览器模型（Jev）
+
+入口：设置 → 模型 → 浏览器模型（Jev）
+
+默认关闭，关闭时行为与原版一致。开启后桌面会话多出 `jev_browser` 工具：浏览器操作先由决策模型（SystemOne 格式）逐步决策（第一层），主模型垫底（第二层）。服务地址与模型可配，默认 `gemini-decision-1`，兼容 `/v1/systemone`、`/v1/decisions`、`/v1beta/decisions`。Jev 完成后交回主模型确认；被拦截、出错、无进展或到步数上限时，把已走步骤和当前页面交回主模型继续。填表（TYPE_TEXT）不硬编码、不猜测：可另配 OpenAI 兼容文本模型，不配则用「后台功能 → 辅助」模型（跟随对话模型）。API Key 存本机 secrets，不回显。
+
 ## 对应 PR
 
 - [#1 feat/proactive-model](https://github.com/MinJ-IX/hob/pull/1) —— 主动联系模型
 - [#2 feat/vision-model](https://github.com/MinJ-IX/hob/pull/2) —— 视图模型
 - [#3 feat/custom-search](https://github.com/MinJ-IX/hob/pull/3) —— 自定义联网搜索
+- [#5 feat/browser-model](https://github.com/MinJ-IX/hob/pull/5) —— 浏览器模型（Jev）
 
 ## 约定
 
