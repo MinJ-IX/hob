@@ -6,6 +6,7 @@ import { useLeave } from "../motion.ts";
 import { procRows } from "../run-steps.ts";
 import {
   closePanelPages,
+  compactAssistant,
   loadTurnTranscript,
   shallow,
   togglePreviewFull,
@@ -20,6 +21,7 @@ import { EmptyState } from "./EmptyState.tsx";
 import { ErrorState } from "./ErrorState.tsx";
 import { DelayedSkeleton } from "./Skeleton.tsx";
 import { Details, NowHead, ProcessSection, StageBars, StageHead, StateHead, Summary, nowOf, useModelName, useNow, useProcess } from "./RunPage.tsx";
+import { CompactContextButton } from "./ContextMeter.tsx";
 import { fmtClock } from "../run-steps.ts";
 
 /** 超过该时长无新步骤推进时，概要的状态下面写一行提醒。 */
@@ -158,6 +160,13 @@ const TurnDetail = memo(function TurnDetail({
               model={model}
               contextPercent={turn.contextPercent}
               compacting={compacting}
+              action={groupId ? undefined : (
+                <CompactContextButton
+                  compacting={compacting}
+                  busy={Boolean(turn.running)}
+                  onCompact={() => compactAssistant(assistantId, topicId ? { topicId } : undefined)}
+                />
+              )}
             >
               {tools ? <StageBars rows={rows} elapsedMs={elapsedMs} onPick={process.reveal} /> : null}
             </Summary>

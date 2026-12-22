@@ -14734,6 +14734,13 @@ html .hc .hc-error-summary { color: var(--danger-text); }
 .ctx-meter.high .ctx-meter-fill { background: var(--text); }
 .ctx-meter.high .ctx-meter-v { color: var(--text); }
 .ctx-meter.compacting .ctx-meter-fill { background: linear-gradient(90deg, var(--text3) 30%, var(--text) 50%, var(--text3) 70%); background-size: 200% 100%; animation: run-flow 1.6s linear infinite; }
+.run-sum-ctx { display: inline-flex; align-items: center; gap: 10px; min-width: 0; }
+.ctx-compact-btn { flex: none; padding: 2px 8px; border: 1px solid var(--line); border-radius: var(--r-sm); background: transparent; color: var(--text2); font: inherit; font-size: var(--fs-sm); cursor: pointer; }
+@media (hover: hover) {
+  .ctx-compact-btn:not(:disabled):hover { color: var(--text); border-color: var(--text3); background: color-mix(in srgb, var(--text) var(--tint-1), transparent); }
+}
+.ctx-compact-btn:not(:disabled):active { transform: none; }
+.ctx-compact-btn:disabled { opacity: .55; cursor: default; }
 @keyframes run-flow { from { background-position: 100% 0; } to { background-position: -100% 0; } }
 
 

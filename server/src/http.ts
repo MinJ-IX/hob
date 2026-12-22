@@ -2426,6 +2426,22 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     return c.json({ ok: true });
   });
 
+  app.post("/api/assistants/:id/compact", async (c) => {
+    const id = c.req.param("id");
+    if (!store.assistant(id)) return c.json({ error: "助手不存在" }, 404);
+    try {
+      const result = await router.compactManual(id);
+      if (!result.ok) return c.json({ error: result.error }, result.status);
+      return c.json({
+        ok: true,
+        compacted: result.compacted,
+        ...(result.contextPercent !== undefined ? { contextPercent: result.contextPercent } : {}),
+      });
+    } catch (error) {
+      return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+    }
+  });
+
   app.post("/api/assistants/:id/read", (c) => {
     router.read(c.req.param("id"));
     return c.json({ ok: true });
@@ -2608,6 +2624,23 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
       runtime.assistantTopics.requireTopic(id, tid);
       await router.stop(id, { topicId: tid });
       return c.json({ ok: true });
+    } catch (error) {
+      return topicErr(c, error);
+    }
+  });
+
+  app.post("/api/assistants/:id/topics/:tid/compact", async (c) => {
+    const id = c.req.param("id");
+    const tid = c.req.param("tid");
+    try {
+      runtime.assistantTopics.requireTopic(id, tid);
+      const result = await router.compactManual(id, { topicId: tid });
+      if (!result.ok) return c.json({ error: result.error }, result.status);
+      return c.json({
+        ok: true,
+        compacted: result.compacted,
+        ...(result.contextPercent !== undefined ? { contextPercent: result.contextPercent } : {}),
+      });
     } catch (error) {
       return topicErr(c, error);
     }

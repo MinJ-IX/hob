@@ -34,6 +34,7 @@ import type {
   ClaudeCodeSettings,
   ClaudeCodeView,
   CleanupRunResult,
+  CompactContextResponse,
   DiscoveredModels,
   Draft,
   DesktopProxyPresetView,
@@ -485,6 +486,8 @@ export interface HobApi {
   exportAssistant(assistantId: string, topicId?: string): Promise<ExportedMarkdown>;
   profile(assistantId: string): Promise<Profile>;
   sendMessage(assistantId: string, body: SendMessageBody): Promise<{ item: Item }>;
+  compactAssistant(assistantId: string): Promise<CompactContextResponse>;
+  compactAssistantTopic(assistantId: string, topicId: string): Promise<CompactContextResponse>;
   stopAssistant(assistantId: string): Promise<void>;
   markRead(assistantId: string): Promise<void>;
   assistantTopics(assistantId: string): Promise<AssistantTopicSummary[]>;
@@ -886,6 +889,10 @@ export const realApi: HobApi = {
   profile: (assistantId) => req<Profile>(`api/assistants/${encodeURIComponent(assistantId)}/profile`),
   sendMessage: (assistantId, body) =>
     req<{ item: Item }>(`api/assistants/${encodeURIComponent(assistantId)}/messages`, json(body)),
+  compactAssistant: (assistantId) =>
+    req<CompactContextResponse>(`api/assistants/${encodeURIComponent(assistantId)}/compact`, { method: "POST" }),
+  compactAssistantTopic: (assistantId, topicId) =>
+    req<CompactContextResponse>(`api/assistants/${encodeURIComponent(assistantId)}/topics/${encodeURIComponent(topicId)}/compact`, { method: "POST" }),
   stopAssistant: (assistantId) =>
     req<void>(`api/assistants/${encodeURIComponent(assistantId)}/stop`, { method: "POST" }),
   markRead: (assistantId) =>

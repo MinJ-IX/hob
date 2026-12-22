@@ -3024,6 +3024,15 @@ export interface SendMessageBody {
   files?: string[]; // /api/uploads 返回的路径
 }
 
+/** POST /api/assistants/:id/compact 和 /api/assistants/:id/topics/:tid/compact 的结果 */
+export interface CompactContextResponse {
+  ok: true;
+  /** 实际写入了新的压缩记录（内容过少等没有可压缩内容时为 false） */
+  compacted: boolean;
+  /** 压缩后会话当前的上下文占用比例（拿不到用量时不带） */
+  contextPercent?: number;
+}
+
 /** POST /api/approvals/:id 的请求体：选一个选项（key），或者用户自己写的一段（text）。 */
 export interface AnswerApprovalBody {
   key?: ApprovalOption["key"];

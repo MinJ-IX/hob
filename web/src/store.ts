@@ -3620,6 +3620,30 @@ export async function stopAssistant(id: string) {
   }
 }
 
+/** 主动压缩上下文：成功后刷新当前对话和打开的执行过程；失败原因直接提示给用户。 */
+export async function compactAssistant(id: string, place?: { topicId?: string }) {
+  try {
+    const res = place?.topicId ? await api.compactAssistantTopic(id, place.topicId) : await api.compactAssistant(id);
+    if (res.contextPercent !== undefined) {
+      set((s) => {
+        let changed = false;
+        const turns = { ...s.turns };
+        for (const [key, turn] of Object.entries(s.turns)) {
+          if (turn.assistantId !== id || turn.groupId) continue;
+          if ((turn.topicId ?? undefined) !== (place?.topicId ?? undefined)) continue;
+          turns[key] = { ...turn, contextPercent: res.contextPercent };
+          changed = true;
+        }
+        return changed ? { turns } : {};
+      });
+    }
+    await loadItems(id, place?.topicId);
+    if (!res.compacted) set({ notice: t("当前没有可压缩的较早对话。") });
+  } catch (e) {
+    set({ notice: t("压缩上下文失败：{error}", { error: errText(e) }) });
+  }
+}
+
 /* ---------------- 审批 / 草稿 ---------------- */
 
 export async function answer(approvalId: string, answer: AnswerApprovalBody) {
