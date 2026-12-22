@@ -23,11 +23,18 @@
 
 可接入任意第三方 HTTP 搜索接口：服务地址（支持 `{query}`、`{count}`）、GET/POST、请求体 JSON 模板、API Key 请求头、结果路径与字段映射；API Key 存在本机 secrets。
 
+### 4. 主动压缩上下文
+
+入口：执行过程抽屉 / 全屏页底部上下文条右侧「压缩上下文」按钮（助手单聊与助手话题）。
+
+手动触发一次上下文压缩，不用等自动压缩：运行中、流式输出、排队中或已在压缩时返回 409；内容过少或压缩失败返回 422 并提示原因；成功后刷新上下文占用。自动压缩策略不变。
+
 ## 对应 PR
 
 - [#1 feat/proactive-model](https://github.com/MinJ-IX/hob/pull/1) —— 主动联系模型
 - [#2 feat/vision-model](https://github.com/MinJ-IX/hob/pull/2) —— 视图模型
 - [#3 feat/custom-search](https://github.com/MinJ-IX/hob/pull/3) —— 自定义联网搜索
+- [#9 feat/manual-compact](https://github.com/MinJ-IX/hob/pull/9) —— 主动压缩上下文
 
 ## 约定
 
