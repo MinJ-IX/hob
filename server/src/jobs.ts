@@ -832,6 +832,10 @@ export class JobManager {
               const current = this.store.assistant(job.assistantId);
               return current ? current.abilities?.exec !== false : abilities.exec !== false;
             },
+            modelAssistant: () => {
+              const current = this.store.assistant(job.assistantId) ?? assistant;
+              return current ? assistantForPlace(this.store, current, placeOf(job), this.runtime.models, this.runtime.settings.settings.models) : undefined;
+            },
           },
         )
       : undefined;

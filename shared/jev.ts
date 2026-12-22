@@ -37,26 +37,31 @@ export function defaultJevSettings(): JevSettings {
   };
 }
 
-function cleanEndpoint(value: unknown, fallback: string): string {
-  if (typeof value !== "string" || !value.trim()) return fallback;
+function cleanEndpoint(value: unknown, fallback: string, label: string): string {
+  if (value === undefined) return fallback;
+  if (typeof value !== "string") throw new Error(`${label} 格式无效。`);
   const text = value.trim();
+  if (!text) return fallback;
+  let url: URL;
   try {
-    const url = new URL(text);
-    if (url.protocol !== "http:" && url.protocol !== "https:") return fallback;
-    url.hash = "";
-    url.search = "";
-    return url.toString().replace(/\/$/, "");
+    url = new URL(text);
   } catch {
-    return fallback;
+    throw new Error(`${label} 无效：请填写 http:// 或 https:// 开头的地址。`);
   }
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    throw new Error(`${label} 无效：只支持 http:// 或 https:// 地址。`);
+  }
+  url.hash = "";
+  url.search = "";
+  return url.toString().replace(/\/$/, "");
 }
 
 export function normalizeJevSettings(raw: unknown, base: JevSettings = defaultJevSettings()): JevSettings {
   const input = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Partial<JevSettings> : {};
-  const endpointUrl = cleanEndpoint(input.endpointUrl, base.endpointUrl || JEV_DEFAULT_ENDPOINT_URL);
+  const endpointUrl = cleanEndpoint(input.endpointUrl, base.endpointUrl || JEV_DEFAULT_ENDPOINT_URL, "端点 URL");
   const model = typeof input.model === "string" && input.model.trim() ? input.model.trim().slice(0, 120) : base.model || JEV_DEFAULT_MODEL;
   const rawTextEndpoint = input.textEndpointUrl === undefined ? base.textEndpointUrl : input.textEndpointUrl;
-  const textEndpointUrl = cleanEndpoint(rawTextEndpoint, "");
+  const textEndpointUrl = cleanEndpoint(rawTextEndpoint, "", "文本模型端点 URL");
   const rawTextModel = input.textModel === undefined ? base.textModel : input.textModel;
   const textModel = typeof rawTextModel === "string" ? rawTextModel.trim().slice(0, 120) : "";
   // 文本模型端点与模型名要成对配置；只填一个或都留空都视为复用现有模型槽。

@@ -1,7 +1,7 @@
 import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   JEV_DEFAULT_ENDPOINT_URL,
   JEV_DEFAULT_MODEL,
@@ -31,11 +31,14 @@ import {
 import { formatJevResult, runJevLoop } from "../src/jev/loop.ts";
 import {
   JevActionError,
+  JevPageDriver,
   StalePageError,
   type JevAction,
   type JevDriver,
   type JevSnapshot,
 } from "../src/jev/snapshot.ts";
+import { DesktopToolSession } from "../src/desktop-tools.ts";
+import { makeHob } from "./helpers.ts";
 
 function snapshot(overrides: Partial<JevSnapshot> = {}): JevSnapshot {
   return {
@@ -142,7 +145,9 @@ describe("浏览器模型（Jev）设置与端点", () => {
       textModel: "deepseek-chat",
     });
     expect(normalizeJevSettings({ textEndpointUrl: "https://text.example.com/v1", textModel: "" }).textEndpointUrl).toBe("");
-    expect(normalizeJevSettings({ endpointUrl: "javascript:alert(1)" }).endpointUrl).toBe(JEV_DEFAULT_ENDPOINT_URL);
+    expect(() => normalizeJevSettings({ endpointUrl: "javascript:alert(1)" })).toThrow("端点 URL 无效");
+    expect(() => normalizeJevSettings({ endpointUrl: "not a url" })).toThrow("端点 URL 无效");
+    expect(() => normalizeJevSettings({ textEndpointUrl: "ftp://example.com/v1", textModel: "m" })).toThrow("文本模型端点 URL 无效");
   });
 
   it("配置和密钥分开存：密钥只进 secrets.json（0600），不进 jev.json，版本冲突返回 409", () => {
@@ -258,6 +263,52 @@ describe("Jev 决策协议与 TYPE_TEXT 文本模型", () => {
     )).rejects.toThrow("Invalid TypeSafe response");
   });
 
+  it("TYPE_TEXT 未配独立端点时，按生效助手自己的对话模型选文本模型", async () => {
+    const hob = makeHob({}, {
+      models: [{ id: "global" }, { id: "asst" }],
+      settings: {
+        models: {
+          roster: [{ ref: "hob-faux/global", note: "" }, { ref: "hob-faux/asst", note: "" }],
+          conversation: { ref: "hob-faux/global", thinking: "off" },
+          work: { ref: "hob-faux/global", thinking: "off" },
+        },
+      },
+    });
+    try {
+      await hob.runtime.models.get();
+      const assistant = {
+        ...hob.runtime.store.assistant("hob")!,
+        models: { conversation: { ref: "hob-faux/asst", thinking: "off" as const } },
+      };
+      const piRuntime = await hob.runtime.pi.runtime();
+      let calledModel = "";
+      vi.spyOn(piRuntime, "completeSimple").mockImplementation((async (model: any) => {
+        calledModel = `${model.provider}/${model.id}`;
+        return {
+          role: "assistant",
+          content: [{ type: "text", text: "{\"text\":\"红烧肉\"}" }],
+          api: model.api,
+          provider: model.provider,
+          model: model.id,
+          usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+          stopReason: "stop",
+          timestamp: Date.now(),
+        };
+      }) as any);
+      const result = await generateJevFieldText(
+        hob.runtime,
+        "hob",
+        { goal: "搜索红烧肉", field: { label: "搜索框" }, page: { title: "首页", text: "搜索" }, recent_actions: [] },
+        undefined,
+        assistant,
+      );
+      expect(calledModel).toBe("hob-faux/asst");
+      expect(result.text).toBe("红烧肉");
+    } finally {
+      hob.close();
+    }
+  });
+
   it("TYPE_TEXT 配了独立文本端点就调 OpenAI 兼容 /chat/completions，只接受 {\"text\":\"...\"}", async () => {
     const calls: Array<{ url: string; body: any; auth?: string }> = [];
     const fetchImpl = (async (url: any, init: any) => {
@@ -295,6 +346,86 @@ describe("Jev 决策协议与 TYPE_TEXT 文本模型", () => {
       { goal: "g", field: {}, page: { title: "", text: "" }, recent_actions: [] },
       { endpointUrl: "https://api.deepseek.com", model: "m", apiKey: "", fetchImpl },
     )).rejects.toThrow("API Key is missing");
+  });
+});
+
+describe("Jev 工具注册", () => {
+  it("通过 DesktopToolSession.make 注册：关闭不出现，开启才出现，并带上生效助手模型视图", async () => {
+    const hob = makeHob({}, {
+      models: [{ id: "global" }, { id: "asst" }],
+      settings: {
+        models: {
+          roster: [{ ref: "hob-faux/global", note: "" }, { ref: "hob-faux/asst", note: "" }],
+          conversation: { ref: "hob-faux/global", thinking: "off" },
+          work: { ref: "hob-faux/global", thinking: "off" },
+        },
+      },
+    });
+    try {
+      await hob.runtime.models.get();
+      const assistant = {
+        ...hob.runtime.store.assistant("hob")!,
+        models: { conversation: { ref: "hob-faux/asst", thinking: "off" as const } },
+      };
+      const session = new DesktopToolSession(hob.runtime, "hob", false, undefined, true, undefined, undefined, {
+        modelAssistant: () => assistant,
+      });
+      try {
+        expect(session.tools().some((tool) => tool.name === "jev_browser")).toBe(false);
+        saveJevSettings(hob.home, 1, { ...defaultJevSettings(), enabled: true });
+        const tool = session.tools().find((item) => item.name === "jev_browser");
+        expect(tool).toBeTruthy();
+        expect(tool!.description).toContain("Jev 第一层");
+        expect(session.currentModelAssistant()?.models?.conversation?.ref).toBe("hob-faux/asst");
+      } finally {
+        await session.dispose();
+      }
+    } finally {
+      hob.close();
+    }
+  });
+});
+
+describe("Jev 页面驱动", () => {
+  it("导航期 CDP 错误包装成 StalePageError 并重试，非导航错误直接抛出", async () => {
+    const info = {
+      url: "https://example.com/",
+      title: "Example",
+      w: 1120,
+      h: 780,
+      text: "Page text",
+      scroll: { y: 0, height: 780 },
+      actions: [],
+      marker: ["m"],
+      page_key: ["k"],
+      guards: {},
+      omitted_actions: 0,
+    };
+    let calls = 0;
+    const cdp = {
+      send: async (method: string) => {
+        calls += 1;
+        if (method === "Runtime.evaluate") {
+          if (calls <= 2) throw new Error("Execution context was destroyed, most likely because of a navigation");
+          return { result: { value: info } };
+        }
+        return {};
+      },
+      detach: async () => {},
+    };
+    const driver = new JevPageDriver({} as any, cdp as any);
+    const got = await driver.observe();
+    expect(got.url).toBe("https://example.com/");
+    expect(got.fingerprint).toHaveLength(64);
+    expect(calls).toBe(3);
+
+    let boomCalls = 0;
+    const boom = {
+      send: async () => { boomCalls += 1; throw new Error("boom"); },
+      detach: async () => {},
+    };
+    await expect(new JevPageDriver({} as any, boom as any).observe()).rejects.toThrow("boom");
+    expect(boomCalls).toBe(1);
   });
 });
 

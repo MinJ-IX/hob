@@ -1336,6 +1336,10 @@ export class RouterManager {
             const current = this.store.assistant(assistant.id);
             return current ? current.abilities?.exec !== false : abilities.exec !== false;
           },
+          modelAssistant: () => {
+            const current = this.store.assistant(assistant.id) ?? assistant;
+            return assistantForPlace(this.store, current, place, this.runtime.models, this.runtime.settings.settings.models);
+          },
         },
       );
       await state.desktop.preparePlaywrightCli();

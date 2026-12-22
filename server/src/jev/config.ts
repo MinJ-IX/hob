@@ -94,7 +94,12 @@ export function saveJevSettings(
 ): JevSettingsSaved {
   const current = readFile(home);
   if (revision !== current.revision) throw new JevConfigError("Jev 设置已在别处修改，请刷新后再保存。", 409);
-  const settings = normalizeJevSettings(input, current.settings);
+  let settings: JevSettings;
+  try {
+    settings = normalizeJevSettings(input, current.settings);
+  } catch (error) {
+    throw new JevConfigError(error instanceof Error ? error.message : String(error), 400);
+  }
   if (apiKey !== undefined && typeof apiKey !== "string") throw new JevConfigError("API Key 格式无效。");
   if (textApiKey !== undefined && typeof textApiKey !== "string") throw new JevConfigError("文本模型 API Key 格式无效。");
   if (typeof apiKey === "string" && apiKey.trim()) writeSecret(home, JEV_KEY_SECRET, apiKey.trim());

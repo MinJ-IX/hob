@@ -1,6 +1,7 @@
 // Jev 第一层浏览器小循环：观察 → SystemOne 选择 → 执行 → 再观察，直到 DONE / BLOCKED / 步数上限 / 出错。
 // 完成时交主模型核对；受阻、出错或步数耗尽时把已执行步骤与当前页面交给主模型继续（第二层兜底）。
 import type { Page } from "playwright-core";
+import type { Assistant } from "../../../shared/types.ts";
 import type { HobRuntime } from "../runtime.ts";
 import {
   chooseJevAction,
@@ -9,7 +10,6 @@ import {
   type JevDecision,
   type JevDecisionConfig,
   type JevHistoryItem,
-  type JevTextFieldResult,
   type JevTextConfig,
 } from "./model.ts";
 import {
@@ -52,6 +52,10 @@ export type JevLoopResult =
 export interface JevLoopOptions {
   runtime: Pick<HobRuntime, "pi" | "settings" | "models" | "home">;
   assistantId: string;
+  /** 已叠加群/话题/助手覆盖的生效助手模型视图；用于 TYPE_TEXT 回退到正确的助手对话模型。 */
+  assistant?: Assistant;
+  /** 桌面工具封装的当前屏幕/接管校验；每轮决策前确认屏幕没被切走或接管。 */
+  verifyCurrent?: () => void;
   page?: Page;
   driver?: JevDriver;
   decision: JevDecisionConfig;
@@ -109,7 +113,6 @@ export async function runJevLoop(options: JevLoopOptions): Promise<JevLoopResult
   const driver: JevDriver = options.driver ?? await JevPageDriver.connect(options.page as Page);
   const steps: JevLoopStep[] = [];
   let snapshot: JevSnapshot | undefined;
-  let pendingText: { key: string; text: string; helper: JevTextFieldResult } | undefined;
   let decisions = 0;
   let staleRetries = 0;
   const result = (status: JevLoopResult["status"], reason?: string): JevLoopResult => {
@@ -125,6 +128,7 @@ export async function runJevLoop(options: JevLoopOptions): Promise<JevLoopResult
     snapshot = await driver.observe();
     while (true) {
       options.signal?.throwIfAborted();
+      options.verifyCurrent?.();
       if (steps.length >= maxSteps) {
         return result("max_steps", `已执行 ${steps.length} 步，达到上限 ${maxSteps} 步。`);
       }
@@ -175,24 +179,17 @@ export async function runJevLoop(options: JevLoopOptions): Promise<JevLoopResult
           continue;
         }
         const context = fieldContext(options.goal, action, snapshot, steps);
-        const key = JSON.stringify(context);
-        if (pendingText?.key === key) {
-          text = pendingText.text;
-        } else {
-          try {
-            const generated = await generateText(options.runtime, options.assistantId, context, options.textConfig);
-            text = generated.text;
-            pendingText = { key, text, helper: generated };
-          } catch (error) {
-            return result("error", `Jev 生成输入文本失败：${errorMessage(error)}`);
-          }
+        try {
+          const generated = await generateText(options.runtime, options.assistantId, context, options.textConfig, options.assistant);
+          text = generated.text;
+        } catch (error) {
+          return result("error", `Jev 生成输入文本失败：${errorMessage(error)}`);
         }
       }
       try {
         await driver.act(action, snapshot, text);
       } catch (error) {
         if (error instanceof StalePageError) {
-          pendingText = undefined;
           staleRetries += 1;
           snapshot = await driver.observe();
           continue;
@@ -205,7 +202,6 @@ export async function runJevLoop(options: JevLoopOptions): Promise<JevLoopResult
         }
         return result("error", `Jev 执行操作失败：${errorMessage(error)}`);
       }
-      pendingText = undefined;
       const previous = snapshot;
       let next: JevSnapshot;
       try {

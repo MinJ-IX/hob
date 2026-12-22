@@ -80,6 +80,7 @@ export const JEV_SNAPSHOT_SCRIPT = String.raw`(() => {
       if (['button','submit','reset','image'].includes(e.type)) return 'button';
       if (e.type==='search') return 'searchbox';
       if (e.type==='number') return 'spinbutton';
+      if (['date','time','datetime-local','month','week'].includes(e.type)) return 'combobox';
       if (['text','email','url','tel'].includes(e.type)) return 'textbox';
     }
     return null;
@@ -163,6 +164,16 @@ export interface JevDriver {
 
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+const OBSERVE_RETRY_ATTEMPTS = 60;
+const OBSERVE_RETRY_DELAY_MS = 50;
+
+/** CDP 在导航/切文档期间抛的常见错误：都表示“页面变了”，不是执行失败，应重新观察而不是收工。 */
+function isNavigationError(error: unknown): boolean {
+  const code = error && typeof error === "object" && "code" in error ? String((error as { code?: unknown }).code ?? "") : "";
+  const message = error instanceof Error ? error.message : String(error);
+  return /Execution context was destroyed|Cannot find context|Cannot find default execution context|Inspected target navigated|Target closed|Session closed|Page closed|Frame was detached|No target with given id/i.test(`${message} ${code}`);
+}
+
 export class JevPageDriver implements JevDriver {
   private afterInput?: JevAction;
   private readonly cdp: CDPSession;
@@ -183,8 +194,17 @@ export class JevPageDriver implements JevDriver {
     await this.cdp.detach().catch(() => {});
   }
 
+  private async send(method: string, params: Record<string, unknown>): Promise<unknown> {
+    try {
+      return await this.cdp.send(method as never, params as never);
+    } catch (error) {
+      if (isNavigationError(error)) throw new StalePageError("Document changed during evaluation");
+      throw error;
+    }
+  }
+
   private async evaluate(expression: string, awaitPromise = false): Promise<unknown> {
-    const response = await this.cdp.send("Runtime.evaluate", {
+    const response = await this.send("Runtime.evaluate", {
       expression,
       returnByValue: true,
       ...(awaitPromise ? { awaitPromise: true } : {}),
@@ -228,14 +248,14 @@ export class JevPageDriver implements JevDriver {
       this.afterInput = undefined;
       await this.settleAfterInput(action);
     }
-    for (let attempt = 0; attempt < 10; attempt += 1) {
+    for (let attempt = 0; attempt < OBSERVE_RETRY_ATTEMPTS; attempt += 1) {
       try {
         const info = await this.evaluate(JEV_SNAPSHOT_SCRIPT) as Omit<JevSnapshot, "fingerprint"> | null;
         if (!info) throw new StalePageError("Document is navigating");
         return { ...info, fingerprint: fingerprintSnapshot(info) };
       } catch (error) {
-        if (!(error instanceof StalePageError) || attempt === 9) throw error;
-        await delay(20);
+        if (!(error instanceof StalePageError) || attempt === OBSERVE_RETRY_ATTEMPTS - 1) throw error;
+        await delay(OBSERVE_RETRY_DELAY_MS);
       }
     }
     throw new StalePageError("Page did not settle");
@@ -262,7 +282,7 @@ export class JevPageDriver implements JevDriver {
     if (action.kind === "wait") {
       await delay(100);
     } else if (action.kind === "scroll") {
-      await this.cdp.send("Input.dispatchMouseEvent", {
+      await this.send("Input.dispatchMouseEvent", {
         type: "mouseWheel",
         x: 550,
         y: 650,
@@ -307,7 +327,7 @@ export class JevPageDriver implements JevDriver {
       }
       if (action.kind !== "select") {
         for (const type of ["mousePressed", "mouseReleased"] as const) {
-          await this.cdp.send("Input.dispatchMouseEvent", {
+          await this.send("Input.dispatchMouseEvent", {
             type,
             x: target.x,
             y: target.y,
@@ -320,20 +340,20 @@ export class JevPageDriver implements JevDriver {
             throw new JevActionError("Text helper returned no valid field value; nothing typed.", "text_missing");
           }
           const modifiers = process.platform === "darwin" ? 4 : 2;
-          await this.cdp.send("Input.dispatchKeyEvent", {
+          await this.send("Input.dispatchKeyEvent", {
             type: "keyDown",
             key: "a",
             code: "KeyA",
             modifiers,
             commands: ["selectAll"],
           });
-          await this.cdp.send("Input.dispatchKeyEvent", {
+          await this.send("Input.dispatchKeyEvent", {
             type: "keyUp",
             key: "a",
             code: "KeyA",
             modifiers,
           });
-          await this.cdp.send("Input.insertText", { text });
+          await this.send("Input.insertText", { text });
         }
       }
     }

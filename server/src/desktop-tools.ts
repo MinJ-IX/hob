@@ -8,6 +8,7 @@ import type { Duplex } from "node:stream";
 import { WebSocket, WebSocketServer } from "ws";
 import { chromium, type Browser, type Page } from "playwright-core";
 import type {
+  Assistant,
   DesktopAppLogLine,
   DesktopAppStatus,
   DesktopAppSummary,
@@ -34,7 +35,7 @@ type PageTargetIdentity = { targetId: string; openerId?: string; openerFrameId?:
 import { hostsMatch, parseUrl, portOfUrl } from "./uri-match.ts";
 import { describeImages, formatVisionDescription } from "./vision.ts";
 import { jevEnabled } from "./jev/config.ts";
-import { jevBrowserTool } from "./jev/tool.ts";
+import { JEV_BROWSER_DESCRIPTION, JEV_BROWSER_PARAMETERS, JEV_BROWSER_TOOL_NAME, runJevBrowser } from "./jev/tool.ts";
 import {
   deleteScreenFile,
   formatBytes,
@@ -184,6 +185,8 @@ export interface DesktopToolSessionOptions {
   ownerJobId?: string;
   /** 是否允许执行桌面控制工具（对应 abilities.exec；false 时不暴露并拦截桌面窗口/截图/输入操作） */
   allowExec?: boolean | (() => boolean);
+  /** 当前生效的助手模型视图（已叠加群/话题/助手单独模型覆盖），供后台小模型解析使用 */
+  modelAssistant?: () => Assistant | undefined;
 }
 
 export interface DesktopFilesToolOptions {
@@ -600,6 +603,7 @@ export class DesktopToolSession {
   private generation = 1;
   private readonly _ownerJobId?: string;
   private readonly allowExec: boolean | (() => boolean);
+  private readonly modelAssistant?: () => Assistant | undefined;
   private readonly trackedCacheDirs = new Set<string>();
 
   constructor(
@@ -615,6 +619,7 @@ export class DesktopToolSession {
     this.currentScreenId = options?.screenId ?? desktopProfile(assistantId);
     this._ownerJobId = options?.ownerJobId ?? user?.jobId;
     this.allowExec = options?.allowExec ?? true;
+    this.modelAssistant = options?.modelAssistant;
     this.trackedCacheDirs.add(this.cacheDir);
     let sessions = activeSessions.get(runtime);
     if (!sessions) activeSessions.set(runtime, sessions = new Set());
@@ -628,6 +633,8 @@ export class DesktopToolSession {
   get screenId(): string { return this.currentScreenId; }
   get ownerJobId(): string | undefined { return this._ownerJobId; }
   get isDisposed(): boolean { return this.disposed; }
+  /** 当前生效的助手模型视图；供 Jev TYPE_TEXT 回退到助手自己的对话模型。 */
+  currentModelAssistant(): Assistant | undefined { return this.modelAssistant?.(); }
 
   private get sessionName(): string { return `${this.sessionBase}-g${this.generation}`; }
   private get cacheDir(): string { return join(this.runtime.home, "cache", "playwright", this.sessionName); }
@@ -1305,7 +1312,23 @@ export class DesktopToolSession {
           });
         },
       ),
-      ...(jevEnabled(this.runtime.home) ? [jevBrowserTool(this.runtime, this.assistantId, this)] : []),
+      ...(jevEnabled(this.runtime.home) ? [
+        make(
+          JEV_BROWSER_TOOL_NAME,
+          "Jev 浏览器",
+          JEV_BROWSER_DESCRIPTION,
+          JEV_BROWSER_PARAMETERS,
+          async (params, { verifyCurrent, signal }) => runJevBrowser(
+            this.runtime,
+            this.assistantId,
+            this,
+            params,
+            signal,
+            this.currentModelAssistant(),
+            verifyCurrent,
+          ),
+        ),
+      ] : []),
       make(
         "desktop_window",
         "桌面窗口",

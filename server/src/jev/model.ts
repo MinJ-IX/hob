@@ -1,4 +1,5 @@
 // SystemOne 决策调用 + TYPE_TEXT 文本生成。请求/响应格式照 jev-ultrafast/model.py 移植为 TypeScript。
+import type { Assistant } from "../../../shared/types.ts";
 import { backgroundModelPick } from "../models.ts";
 import type { HobRuntime } from "../runtime.ts";
 import { textOfContent } from "../transcript.ts";
@@ -376,16 +377,16 @@ async function customFieldText(config: JevTextConfig, context: JevFieldContext):
  */
 export async function generateJevFieldText(
   runtime: Pick<HobRuntime, "pi" | "settings" | "models" | "home">,
-  assistantId: string,
+  _assistantId: string,
   context: JevFieldContext,
   textConfig?: JevTextConfig,
+  assistant?: Assistant,
 ): Promise<JevTextFieldResult> {
   if (textConfig) {
     if (!textConfig.apiKey) throw new Error("Text helper API Key is missing; nothing typed.");
     return customFieldText(textConfig, context);
   }
-  void assistantId;
-  const pick = backgroundModelPick("assist", runtime.settings.settings.models, runtime.models, { maxThinking: "low" });
+  const pick = backgroundModelPick("assist", runtime.settings.settings.models, runtime.models, { assistant, maxThinking: "low" });
   if (!pick) throw new Error("TYPE_TEXT 需要可用的文本模型：请在「设置 → 模型 → 浏览器模型（Jev）」配置文本模型端点与模型名，或在「后台功能 → 辅助」配置辅助模型。");
   const model = await runtime.pi.model(pick.ref);
   const piRuntime = await runtime.pi.runtime();
