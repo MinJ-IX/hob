@@ -440,7 +440,6 @@ export async function runJevLoop(options: JevLoopOptions): Promise<JevLoopResult
           action.disabled ? "all_disabled" : "all_covered",
         );
       }
-      reselectUsed = false;
       scanned = false;
       let text: string | undefined;
       if (action.kind === "fill") {
@@ -471,6 +470,8 @@ export async function runJevLoop(options: JevLoopOptions): Promise<JevLoopResult
           if (remainingMs() <= 0) return budgetTime();
           return result("error", `Jev 生成输入文本失败：${errorMessage(error)}`, "error");
         }
+        // 文本生成可能耗掉剩余预算：执行动作前再查一次，避免超时后仍操作页面。
+        if (remainingMs() <= 0) return budgetTime();
       }
       const actStarted = now();
       try {
@@ -512,7 +513,6 @@ export async function runJevLoop(options: JevLoopOptions): Promise<JevLoopResult
         return result("error", `Jev 执行操作失败：${errorMessage(error)}`, "error");
       }
       const actionMs = Math.max(0, now() - actStarted);
-      if (remainingMs() <= 0) return budgetTime();
       if (action.kind === "scroll") scrolls += 1;
       const previous = snapshot;
       let next: JevSnapshot;
@@ -578,7 +578,10 @@ export async function runJevLoop(options: JevLoopOptions): Promise<JevLoopResult
       });
       feedback.length = 0;
       staleRetries = 0;
+      reselectUsed = false;
       snapshot = next;
+      // 动作已执行且已记录步骤/刷新页面后再判断超时，交接信息保持最新。
+      if (remainingMs() <= 0) return budgetTime();
       if (isInternalUrl(snapshot.url)) return internalPageResult();
       if (noProgress >= maxNoProgress) {
         return result(

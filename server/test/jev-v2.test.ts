@@ -546,6 +546,8 @@ describe("Jev v2 复核修复", () => {
     expect(parseJevCheck({ type: "unknown", value: "x" })).toBeUndefined();
     expect(JEV_NEXT_ACTION).toContain("answers.check");
     expect(JEV_NEXT_ACTION).toContain("value_equals");
+    expect(JEV_NEXT_ACTION).toContain("element id (e.g. e1)");
+    expect(JEV_NEXT_ACTION).not.toContain("e-index");
   });
 
   it("走真实 chooseJevAction 协议：DONE check 不满足继续循环，满足才 done", async () => {
@@ -554,6 +556,8 @@ describe("Jev v2 复核修复", () => {
       request += 1;
       const body = JSON.parse(String(init.body));
       expect(body.questions.operation.criteria.DONE).toContain("answers.check");
+      expect(body.questions.operation.criteria.DONE).toContain("element id (e.g. e1)");
+      expect(body.questions.operation.criteria.DONE).not.toContain("e-index");
       const check = request === 1
         ? { type: "text_contains", value: "不存在的内容" }
         : { type: "text_contains", value: "Page text" };
@@ -647,6 +651,29 @@ describe("Jev v2 复核修复", () => {
     expect(driver.observes).toBeGreaterThanOrEqual(3);
   });
 
+  it("执行期 covered/disabled 失败每次只重选一次，动作成功后才重置重选标记", async () => {
+    const driver = new V2Driver([snap()]);
+    let actAttempts = 0;
+    driver.act = async () => {
+      actAttempts += 1;
+      throw new JevActionError('Target covered by div "ad"', "covered");
+    };
+    let calls = 0;
+    const result = await runJevLoop({
+      runtime,
+      assistantId: "assistant",
+      driver,
+      decision: baseDecision,
+      goal: "点",
+      maxDecisions: 10,
+      choose: async () => { calls += 1; return decision("e1"); },
+    });
+    expect(result.status).toBe("blocked");
+    expect(result.code).toBe("all_covered");
+    expect(actAttempts).toBe(2);
+    expect(calls).toBe(2);
+  });
+
   it("总超时联动：决策与文本请求收到剩余时间，超时后以 budget_time 结束", async () => {
     let clock = 0;
     let decisionTimeout: number | undefined;
@@ -691,6 +718,50 @@ describe("Jev v2 复核修复", () => {
     expect(textTimeout).toBeGreaterThan(0);
     expect(textTimeout!).toBeLessThanOrEqual(200);
     expect(fillResult.status).toBe("done");
+
+    // 文本生成后预算耗尽：不再执行动作
+    let clock3 = 0;
+    let fillCalls2 = 0;
+    const fillDriver2 = new V2Driver([snap({ actions: [fillAction] })], (i) => snap({ fingerprint: `fp${i}`, url: `https://example.com/${i}` }));
+    const lateText = await runJevLoop({
+      runtime,
+      assistantId: "assistant",
+      driver: fillDriver2,
+      decision: baseDecision,
+      goal: "填表",
+      timeoutSec: 0.05,
+      now: () => clock3,
+      choose: async () => (++fillCalls2 === 1 ? decision("e1", { operation: "TYPE_TEXT", target: "1" }) : decision("DONE")),
+      generateText: async () => {
+        clock3 += 100;
+        return { text: "红烧肉", model: "m", latency_ms: 1 };
+      },
+    });
+    expect(lateText.code).toBe("budget_time");
+    expect(fillDriver2.acts).toHaveLength(0);
+
+    // 动作执行后预算耗尽：仍记录该步骤并刷新最终页面状态
+    let clock4 = 0;
+    const lateDriver = new V2Driver([snap()], (i) => snap({ url: `https://example.com/${i}`, fingerprint: `fp${i}` }));
+    const origLateAct = lateDriver.act.bind(lateDriver);
+    lateDriver.act = async (action, s, text) => {
+      await origLateAct(action, s, text);
+      clock4 += 200;
+    };
+    let lateCalls = 0;
+    const lateAct = await runJevLoop({
+      runtime,
+      assistantId: "assistant",
+      driver: lateDriver,
+      decision: baseDecision,
+      goal: "点",
+      timeoutSec: 0.1,
+      now: () => clock4,
+      choose: async () => (++lateCalls === 1 ? decision("e1") : decision("DONE")),
+    });
+    expect(lateAct.code).toBe("budget_time");
+    expect(lateAct.steps).toHaveLength(1);
+    expect(lateAct.finalUrl).toBe("https://example.com/1");
   });
 
   it("页面不可滚动时 BLOCKED 直接结束，不空耗扫描与重问；滚动后位置没变也跳过重问", async () => {
@@ -824,6 +895,12 @@ describeDom("Jev v2 真实 DOM（Chromium）", () => {
       const info3: any = await page.evaluate(JEV_SNAPSHOT_SCRIPT);
       expect(info3.actions.length).toBeLessThanOrEqual(300);
       expect(info3.stats.total).toBeGreaterThan(420);
+      // guards 只为截断后实际返回的动作生成
+      const guardKeys = Object.keys(info3.guards);
+      const returnedNodes = new Set(info3.actions.map((a: any) => String(a.node)));
+      expect(guardKeys.length).toBeLessThanOrEqual(300);
+      expect(guardKeys.length).toBeLessThan(info3.stats.total);
+      expect(guardKeys.every((k) => returnedNodes.has(k))).toBe(true);
     } finally {
       await browser.close();
     }

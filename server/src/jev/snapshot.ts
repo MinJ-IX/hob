@@ -290,8 +290,7 @@ export const JEV_SNAPSHOT_SCRIPT = String.raw`(() => {
     }
   }
   const text=words.join('\n').slice(0,12000), height=document.documentElement.scrollHeight;
-  const page_key=cache.pageKey(), guards={};
-  for (const a of actions) if (!(a.node in guards)) guards[a.node]=cache.guard(cache.nodes.get(a.node));
+  const page_key=cache.pageKey();
   // 比较语义和身份：几何、视口、遮挡、滚动位置都不参与 page_key/marker/fingerprint。
   const semantics=actions.map(({rect,id,in_viewport,covered,...action})=>action);
   const fullHash=digest(JSON.stringify([location.href,text,semantics]));
@@ -317,6 +316,9 @@ export const JEV_SNAPSHOT_SCRIPT = String.raw`(() => {
     returnedActions=actions.map((a,i)=>({a,i,s:rankScore(a)}))
       .sort((x,y)=>y.s-x.s || x.i-y.i).slice(0,300).sort((x,y)=>x.i-y.i).map(x=>x.a);
   }
+  // 只为实际返回（截断后）的动作生成 guard，避免大页面为全量动作做昂贵计算。
+  const guards={};
+  for (const a of returnedActions) if (!(a.node in guards)) guards[a.node]=cache.guard(cache.nodes.get(a.node));
   return {url:location.href,title:document.title,w:innerWidth,h:innerHeight,text,
     scroll:{x:scrollX,y:scrollY,height},actions:returnedActions,marker,page_key,guards,
     omitted_actions:Math.max(0,actions.length-returnedActions.length),stats,content_hash:fullHash};

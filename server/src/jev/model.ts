@@ -23,7 +23,7 @@ Element marks: » = outside the viewport (CLICK/TYPE_TEXT will scroll it into vi
 Scrolling the page is NOT a page change; use scroll_down/scroll_up to reveal more of the page.
 If you choose ⊘ or ⊗ the server rejects it without acting; pick an actionable target instead.
 When you choose DONE you may attach a deterministic verification check in answers.check:
-{"type":"url_contains"|"text_contains"|"element_exists"|"value_equals","value":"non-empty target string","target":"optional element id for value_equals"}.
+{"type":"url_contains"|"text_contains"|"element_exists"|"value_equals","value":"non-empty target string","target":"element id (e.g. e1) for value_equals"}.
 The server rejects DONE if that check does not hold and keeps working.`;
 
 export const JEV_TARGET = `Choose the best observed target if the next operation is the one specified in this question.
@@ -215,7 +215,11 @@ export interface JevDecisionConfig {
   apiKey: string;
   model: string;
   fetchImpl?: typeof fetch;
-  /** 本次请求可用的剩余毫秒（总时长预算联动）；缺省 75s（3 × 25s）。 */
+  /**
+   * 本次请求可用的剩余毫秒（总时长预算联动），缺省 75000ms。
+   * 单次 HTTP 尝试最多 25s；仅在 429/529/503 时最多重试 3 次（带退避），
+   * 网络异常或其它 HTTP 错误立即抛出，不重试。
+   */
   timeoutMs?: number;
 }
 
@@ -275,7 +279,7 @@ export async function chooseJevAction(
   const operations: Record<string, string> = {};
   for (const key of Object.keys(targets)) operations[key] = labels[key] ?? key;
   for (const [key, action] of Object.entries(controls)) operations[key] = action.label;
-  operations.DONE = "Every requirement is visibly satisfied. Optionally include a deterministic check in answers.check: {\"type\":\"url_contains\"|\"text_contains\"|\"element_exists\"|\"value_equals\",\"value\":\"non-empty target\",\"target\":\"optional e-index for value_equals\"}; DONE is rejected while the check fails.";
+  operations.DONE = "Every requirement is visibly satisfied. Optionally include a deterministic check in answers.check: {\"type\":\"url_contains\"|\"text_contains\"|\"element_exists\"|\"value_equals\",\"value\":\"non-empty target\",\"target\":\"element id (e.g. e1) for value_equals\"}; DONE is rejected while the check fails.";
   operations.BLOCKED = "No supported operation can progress.";
   const questions: Record<string, unknown> = {
     operation: {
