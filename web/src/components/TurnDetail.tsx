@@ -6,7 +6,9 @@ import { useLeave } from "../motion.ts";
 import { procRows } from "../run-steps.ts";
 import {
   closePanelPages,
+  compactAssistant,
   loadTurnTranscript,
+  sessionBusy,
   shallow,
   togglePreviewFull,
   turnKey,
@@ -20,6 +22,7 @@ import { EmptyState } from "./EmptyState.tsx";
 import { ErrorState } from "./ErrorState.tsx";
 import { DelayedSkeleton } from "./Skeleton.tsx";
 import { Details, NowHead, ProcessSection, StageBars, StageHead, StateHead, Summary, nowOf, useModelName, useNow, useProcess } from "./RunPage.tsx";
+import { CompactContextButton } from "./ContextMeter.tsx";
 import { fmtClock } from "../run-steps.ts";
 
 /** 超过该时长无新步骤推进时，概要的状态下面写一行提醒。 */
@@ -99,11 +102,12 @@ const TurnDetail = memo(function TurnDetail({
         owner: ownerId ? s.assistants.find((a) => a.id === ownerId) : undefined,
         full: fullProp !== undefined ? fullProp : Boolean(top?.kind === "turn" && top.full),
         compacting: activity?.state === "compacting",
+        busy: Boolean(turn?.running) || sessionBusy(s, ownerId, { topicId, groupId }),
       };
     },
     [key, assistantId, groupId, topicId, fullProp],
   );
-  const { turn, loading, error, owner, full, compacting } = useAppSelect(pick, shallow);
+  const { turn, loading, error, owner, full, compacting, busy } = useAppSelect(pick, shallow);
   const now = useNow(Boolean(turn?.running));
   const process = useProcess(false);
   // 回复结束后过程就是这一页的正文：展开着；正在回复时收起，只露出最近几条
@@ -158,6 +162,13 @@ const TurnDetail = memo(function TurnDetail({
               model={model}
               contextPercent={turn.contextPercent}
               compacting={compacting}
+              action={groupId ? undefined : (
+                <CompactContextButton
+                  compacting={compacting}
+                  busy={busy}
+                  onCompact={() => compactAssistant(assistantId, topicId ? { topicId } : undefined)}
+                />
+              )}
             >
               {tools ? <StageBars rows={rows} elapsedMs={elapsedMs} onPick={process.reveal} /> : null}
             </Summary>

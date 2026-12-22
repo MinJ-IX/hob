@@ -24,6 +24,8 @@ export type CompactionNoticeInput =
   | {
       outcome: "failure";
       reason?: CompactionReason;
+      /** 是否为后台闲置自动整理（false 且 reason=manual 表示用户主动压缩）。 */
+      isIdle?: boolean;
       /** 扩展侧记录的结构化失败信息（如有）。 */
       failure?: CompactionFailureInfo;
       /** 未被扩展消费的原始错误文本（如外部报错）。 */
@@ -79,6 +81,9 @@ export function decideCompactionNotice(input: CompactionNoticeInput): string | u
     }
     return undefined;
   }
+
+  // 用户主动压缩的失败原因由 HTTP 422 返回并在界面提示一次，不再重复写时间线提示。
+  if (input.reason === "manual" && !input.isIdle) return undefined;
 
   if (kind === "timeout") {
     return t("自动整理超时未能完成，原对话内容已保留。");

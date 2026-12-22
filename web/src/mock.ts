@@ -9481,6 +9481,14 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       return { item };
     },
     stopAssistant: async (assistantId) => setAssistant(assistantId, { busy: false }),
+    compactAssistant: async (assistantId) => {
+      if (!assistant(assistantId)) throw new ApiError(404, "助手不存在");
+      return { ok: true, compacted: true, contextPercent: 12 };
+    },
+    compactAssistantTopic: async (assistantId, topicId) => {
+      if (!db.assistantTopics.some((topic) => topic.assistantId === assistantId && topic.id === topicId)) throw new ApiError(404, "话题不存在");
+      return { ok: true, compacted: true, contextPercent: 12 };
+    },
     markRead: async (assistantId) => setAssistant(assistantId, { unread: 0, readAt: new Date().toISOString() }),
     assistantTopics: async (assistantId) => clone(db.assistantTopics.filter((t) => t.assistantId === assistantId)),
     createAssistantTopic: async (assistantId, body) => {

@@ -98,6 +98,7 @@ import { assertAssistantTopic, TopicError } from "./assistant-topics.ts";
 import { generateFollowUpSuggestions, groupHistory, MAX_FOLLOW_UP_HISTORY_CHARS, routerHistory } from "./follow-up.ts";
 import { backgroundSettings, compactionModeOf } from "../../shared/background.ts";
 import {
+  briefCompactionError,
   compactionStartActivityLabel,
   computeCompactionThreshold,
   decideCompactionNotice,
@@ -328,6 +329,8 @@ interface RouterState {
   compactionPromise?: Promise<void>;
   /** 本次 manual 整理是否由后台闲置整理触发（用于区分用户提示策略） */
   idleCompacting?: boolean;
+  /** 用户在界面里主动触发的压缩正在进行：与后台闲置整理区分提示，且并发时拒绝 */
+  manualCompacting?: boolean;
   /** 同一会话在模型摘要恢复成功前是否已展示过常规兜底提示，避免连续失败刷屏 */
   fallbackNoticeShown?: boolean;
   /** 已向用户发过断路器告警的冷却截止时间，避免同一冷却期内重复刷屏 */
@@ -1780,7 +1783,7 @@ export class RouterManager {
       const isIdle = Boolean(state.idleCompacting);
       const isRoutineTurn = Boolean(state.turnRoutine);
       const guardFailure = event.aborted
-        ? isIdle && event.reason === "manual"
+        ? (isIdle || state.manualCompacting) && event.reason === "manual"
           ? state.compactionGuard?.peekFailure("manual")
           : state.compactionGuard?.consumeFailure(event.reason)
         : undefined;
@@ -1802,6 +1805,7 @@ export class RouterManager {
           const notice = decideCompactionNotice({
             outcome: "failure",
             reason: event.reason,
+            isIdle,
             ...(guardFailure ? { failure: { ...guardFailure, message: safeCompactionErr } } : {}),
             rawError: safeCompactionErr,
             breakerAlreadyNotified,
@@ -2535,6 +2539,107 @@ export class RouterManager {
       if (state.compactionPromise === run) state.compactionPromise = undefined;
       this.maybeRelease(state);
       if (ran) this.touch(state);
+    }
+  }
+
+  /** 并发保护：正在跑、流式输出、排队或已经在压缩时不接受手动压缩。 */
+  private manualCompactionBusyReason(state: RouterState): string | undefined {
+    if (state.session?.isCompacting || state.compactionPromise || state.idleCompacting || state.manualCompacting || state.activity?.state === "compacting") {
+      return t("上下文正在压缩中，请稍候。");
+    }
+    if (state.running > 0 || state.session?.isStreaming || state.pendingEvents?.length) {
+      return t("会话正在运行或排队，请等这一轮结束后再压缩上下文。");
+    }
+    return undefined;
+  }
+
+  /** 主动压缩失败时给用户看的理由：优先结构化失败分类，否则保留受控的上游错误摘要。 */
+  private manualCompactionErrorText(raw: string, failure?: CompactionFailureInfo): string {
+    if (failure?.kind === "structural_no_op") return t("当前没有可压缩的较早对话。");
+    if (failure?.kind === "timeout") return t("压缩上下文超时未能完成，原对话内容已保留。");
+    if (failure?.kind === "anti_growth") return t("压缩上下文后未能缩减内容，原对话内容已保留。");
+    if (failure?.kind === "fallback_failed") return t("压缩上下文未能完成，原对话内容已保留。");
+    if (failure?.kind === "session_closed") return t("会话已关闭，压缩已取消，原对话内容已保留。");
+    if (failure?.kind === "user_aborted") return t("压缩已取消，原对话内容已保留。");
+    if (/nothing to compact|nothing compressible|session too small|already compacted/i.test(raw)) {
+      return t("当前没有可压缩的较早对话。");
+    }
+    if (/compaction cancelled|compaction aborted|user aborted|session closed|\bcancelled\b/i.test(raw)) {
+      return t("压缩已取消，原对话内容已保留。");
+    }
+    return t("压缩上下文未能完成（{error}），原对话内容已保留。", { error: briefCompactionError(raw) });
+  }
+
+  /**
+   * 用户主动触发一次上下文压缩（复用 session.compact() 的 manual 路径）。
+   * 正在运行 / 流式输出 / 已有压缩进行时拒绝；成功后走与自动整理相同的记录与记忆刷新。
+   */
+  async compactManual(
+    assistantId: string,
+    place?: Place,
+  ): Promise<
+    | { ok: true; status: 200; compacted: boolean; contextPercent?: number; message?: string }
+    | { ok: false; status: 409 | 422; error: string }
+  > {
+    const target = placeOf(place);
+    this.assistant(assistantId);
+    if (target.topicId) {
+      const topic = assertAssistantTopic(this.store, assistantId, target.topicId);
+      if (topic.closedAt) throw new TopicError(t("话题已关闭，无法压缩上下文。"), 400);
+    }
+    const state = await this.ensure(assistantId, target);
+    const session = state.session;
+    if (!session) return { ok: false, status: 422, error: t("会话未打开，无法压缩上下文。") };
+    const busy = this.manualCompactionBusyReason(state);
+    if (busy) return { ok: false, status: 409, error: busy };
+
+    state.manualCompacting = true;
+    const run = Promise.resolve().then(async (): Promise<
+      | { ok: true; status: 200; compacted: boolean; contextPercent?: number; message?: string }
+      | { ok: false; status: 422; error: string }
+    > => {
+      const compactionsBefore = countCompactions(state.manager?.getEntries() ?? []);
+      const epochBefore = state.compactEpoch;
+      try {
+        await session.compact();
+        const compactionsAfter = countCompactions(state.manager?.getEntries() ?? []);
+        const compacted = compactionsAfter > compactionsBefore;
+        if (compacted) {
+          state.compactionFailed = undefined;
+          // 只有实际写入新的 compaction 条目才推进代数并刷新记忆 Boot，避免空操作虚增代数。
+          if (state.compactEpoch === epochBefore) {
+            await this.scheduleMemoryCompactionRefresh(state);
+          } else if (state.memoryBootRefresh) {
+            await state.memoryBootRefresh;
+          }
+        }
+        const contextPercent = contextPercentOf((state.session ?? session).getContextUsage());
+        return {
+          ok: true,
+          status: 200,
+          compacted,
+          ...(contextPercent !== undefined ? { contextPercent } : {}),
+          ...(compacted ? {} : { message: t("当前没有可压缩的较早对话。") }),
+        };
+      } catch (error) {
+        const guardFailure = state.compactionGuard?.consumeFailure("manual");
+        const raw = guardFailure?.message ?? (error instanceof Error ? error.message : String(error));
+        const providerId = session.model?.provider;
+        const knownSecrets = providerId ? this.runtime.providers.collectKnownSecrets(providerId) : undefined;
+        const safe = sanitizeModelErrorMessage(raw, { providerId, knownSecrets });
+        return { ok: false, status: 422, error: this.manualCompactionErrorText(safe, guardFailure) };
+      } finally {
+        state.manualCompacting = false;
+      }
+    });
+    const wait = run.then(() => undefined);
+    state.compactionPromise = wait;
+    try {
+      return await run;
+    } finally {
+      if (state.compactionPromise === wait) state.compactionPromise = undefined;
+      state.manualCompacting = false;
+      this.touch(state);
     }
   }
 

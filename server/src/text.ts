@@ -477,6 +477,12 @@ export function briefCompactionError(raw: string | undefined): string {
   if (/nothing compressible/i.test(text)) {
     return t("当前内容无法再压缩");
   }
+  if (/nothing to compact|session too small|already compacted/i.test(text)) {
+    return t("当前没有可压缩的较早对话");
+  }
+  if (/compaction cancelled|compaction aborted|user aborted|session closed|\bcancelled\b/i.test(text)) {
+    return t("压缩已取消");
+  }
   if (/auto-compaction paused|circuit_breaker/i.test(text)) {
     return t("自动整理已暂停");
   }
