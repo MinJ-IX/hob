@@ -126,6 +126,7 @@ import type { KnowledgeCollection, KnowledgeEntry, KnowledgeGroup, KnowledgeOrig
 
 import type { AssistantSkill, SkillImportResult, SkillImportSource, SkillImportView, SkillsView } from "../../shared/skills.ts";
 import type { SearchSettings, SearchView } from "../../shared/search.ts";
+import type { JevSettings, JevSettingsSaved, JevSettingsView } from "../../shared/jev.ts";
 import type { PluginCatalogView, PluginLoginsView, PluginPatch, PluginToolLoginPollResult, PluginToolLoginStartResult, PluginToolLoginStatus, PluginView, PluginsView, AppUploadPreview } from "../../shared/types.ts";
 
 export type KnowledgeQuery = { origin?: KnowledgeOrigin; collection?: string; kind?: KnowledgeGroup; assistantId?: string; groupId?: string; topicId?: string; exact?: boolean; q?: string; before?: string; limit?: number };
@@ -454,6 +455,8 @@ export interface HobApi {
   imageKey(): Promise<ImageKeyView>;
   putImage(revision: number, image: ImageSettings, apiKey?: string): Promise<ImageSettingsSaved>;
   imageTest(body: { image?: ImageSettings; apiKey?: string }): Promise<ImageTestResult>;
+  jev(): Promise<JevSettingsView>;
+  putJev(revision: number, settings: JevSettings, apiKey?: string, textApiKey?: string): Promise<JevSettingsSaved>;
   changePassword(old: string, next: string): Promise<void>;
   about(): Promise<AboutInfo>;
   usage(range?: UsageRange): Promise<UsageView>;
@@ -857,6 +860,9 @@ export const realApi: HobApi = {
   putImage: (revision, image, apiKey) =>
     req<ImageSettingsSaved>("api/image", json({ revision, image, ...(apiKey ? { apiKey } : {}) }, "PUT")),
   imageTest: (body) => req<ImageTestResult>("api/image/test", json(body)),
+  jev: () => req<JevSettingsView>("api/jev"),
+  putJev: (revision, settings, apiKey, textApiKey) =>
+    req<JevSettingsSaved>("api/jev", json({ revision, settings, ...(apiKey ? { apiKey } : {}), ...(textApiKey ? { textApiKey } : {}) }, "PUT")),
   changePassword: (old, next) => req<void>("api/password", json({ old, new: next })),
   about: () => req<AboutInfo>("api/about"),
   usage: (range) => req<UsageView>(`api/usage${range ? `?range=${encodeURIComponent(range)}` : ""}`),

@@ -33,6 +33,8 @@ import {
 type PageTargetIdentity = { targetId: string; openerId?: string; openerFrameId?: string; browserContextId?: string };
 import { hostsMatch, parseUrl, portOfUrl } from "./uri-match.ts";
 import { describeImages, formatVisionDescription } from "./vision.ts";
+import { jevEnabled } from "./jev/config.ts";
+import { jevBrowserTool } from "./jev/tool.ts";
 import {
   deleteScreenFile,
   formatBytes,
@@ -1303,6 +1305,7 @@ export class DesktopToolSession {
           });
         },
       ),
+      ...(jevEnabled(this.runtime.home) ? [jevBrowserTool(this.runtime, this.assistantId, this)] : []),
       make(
         "desktop_window",
         "桌面窗口",

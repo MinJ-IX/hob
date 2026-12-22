@@ -923,6 +923,7 @@ export class JobManager {
           credentialsEnabled,
           totpSetupEnabled: totpSetup,
           passkeysEnabled: !!desktop && passkeysAvailable(this.runtime, job.assistantId),
+          jevEnabled: customTools.some((tool) => tool.name === "jev_browser"),
           knowledgeNames: knowledge.map((collection) => collection.name),
           // 任务也看得到名下已有的应用：「## 应用」一节和助手那边同一份
           apps: this.runtime.apps.manageable(job.assistantId),
