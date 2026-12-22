@@ -374,6 +374,8 @@ export interface JevDriver {
   fresh(snapshot: JevSnapshot, action?: JevAction): Promise<boolean>;
   act(action: JevAction, snapshot: JevSnapshot, text?: string): Promise<void>;
   close(): Promise<void>;
+  /** 自上次调用以来是否切换到过新打开的标签页。 */
+  consumeNewTab?(): boolean;
 }
 
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -390,11 +392,24 @@ function isNavigationError(error: unknown): boolean {
 
 export class JevPageDriver implements JevDriver {
   private afterInput?: JevAction;
-  private readonly cdp: CDPSession;
+  private cdp: CDPSession;
+  private page: Page;
   private closed = false;
+  private readonly context: ReturnType<Page["context"]> | undefined;
+  private readonly onPage: (page: Page) => void;
+  private pendingPages: Page[] = [];
+  private newTabSwitched = false;
 
-  constructor(private readonly page: Page, cdp: CDPSession) {
+  constructor(page: Page, cdp: CDPSession) {
+    this.page = page;
     this.cdp = cdp;
+    const context = (page as { context?: () => ReturnType<Page["context"]> }).context?.();
+    this.context = context;
+    this.onPage = (next: Page) => {
+      if (this.closed || next === this.page) return;
+      this.pendingPages.push(next);
+    };
+    context?.on("page", this.onPage);
   }
 
   static async connect(page: Page): Promise<JevPageDriver> {
@@ -402,9 +417,37 @@ export class JevPageDriver implements JevDriver {
     return new JevPageDriver(page, cdp);
   }
 
+  consumeNewTab(): boolean {
+    const switched = this.newTabSwitched;
+    this.newTabSwitched = false;
+    return switched;
+  }
+
+  /** 接管 target=_blank 等新开的标签页：detach 旧 CDP，绑定最新新页，旧页保留不关。 */
+  private async adoptPendingPage(): Promise<boolean> {
+    if (!this.pendingPages.length) return false;
+    const next = this.pendingPages[this.pendingPages.length - 1];
+    this.pendingPages = [];
+    if (next === this.page) return false;
+    const maybeClosed = (next as { isClosed?: () => boolean }).isClosed;
+    if (typeof maybeClosed === "function" && next.isClosed()) return false;
+    const previous = this.cdp;
+    await previous.detach().catch(() => {});
+    this.page = next;
+    this.cdp = await next.context().newCDPSession(next);
+    this.newTabSwitched = true;
+    return true;
+  }
+
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
+    try {
+      this.context?.off("page", this.onPage);
+    } catch {
+      /* ignore */
+    }
+    this.pendingPages = [];
     await this.cdp.detach().catch(() => {});
   }
 
@@ -481,6 +524,7 @@ export class JevPageDriver implements JevDriver {
       this.afterInput = undefined;
       await this.settleAfterInput(action);
     }
+    await this.adoptPendingPage();
     for (let attempt = 0; attempt < OBSERVE_RETRY_ATTEMPTS; attempt += 1) {
       try {
         const info = await this.evaluate(JEV_SNAPSHOT_SCRIPT) as Omit<JevSnapshot, "fingerprint" | "actions"> & { actions: JevAction[] } | null;

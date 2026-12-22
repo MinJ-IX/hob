@@ -569,18 +569,21 @@ describe("Jev 第一层循环与交回主模型", () => {
   });
 
   it("连续无变化达到上限就停手交回主模型；select 未确认直接报错交回", async () => {
-    const driver = new FakeDriver([snapshot()]);
+    const driver = new FakeDriver([snapshot({
+      actions: [1, 2, 3, 4, 5].map((n) => ({ id: `e${n}`, kind: "click" as const, label: `按钮${n}`, node: n })),
+    })]);
+    let picks = 0;
     const result = await runJevLoop({
       runtime: fakeRuntime,
       assistantId: "assistant",
       driver,
       decision: { endpointUrl: "https://gw/v1/systemone", apiKey: "k", model: "m" },
       goal: "一直点",
-      choose: async () => decision("e1"),
+      choose: async () => decision(`e${++picks}`, "CLICK", String(picks)),
     });
     expect(result.status).toBe("blocked");
     expect(result.code).toBe("no_progress");
-    expect(result.steps).toHaveLength(12);
+    expect(result.steps).toHaveLength(5);
     expect(result.steps.every((step) => step.page_changed === false)).toBe(true);
 
     const selectDriver = new FakeDriver([snapshot({ actions: [{ id: "e1", kind: "select", label: "城市", node: 3, role: "combobox", value: "北京" }] })]);

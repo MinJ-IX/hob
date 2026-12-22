@@ -11,6 +11,7 @@ import {
 import {
   formatJevResult,
   isInternalUrl,
+  JEV_DEFAULT_MAX_NO_PROGRESS,
   runJevLoop,
   type JevLoopOptions,
 } from "../src/jev/loop.ts";
@@ -267,9 +268,12 @@ describe("Jev v2 驱动执行", () => {
     await expect(driver.act(snapshot.actions[0], snapshot)).rejects.toBeInstanceOf(JevActionError);
   });
 
-  it("scroll 动作不计入连续无变化", async () => {
+  it("scroll 位置真的变化才算进展，不计入连续无变化", async () => {
     const scrollAction: JevAction = { id: "scroll_down", kind: "scroll", label: "Scroll down", delta: 600 };
-    const driver = new V2Driver([snap({ actions: [scrollAction] })]);
+    const driver = new V2Driver(
+      [snap({ scroll: { x: 0, y: 0, height: 4000 }, actions: [scrollAction] })],
+      (i) => snap({ scroll: { x: 0, y: i * 600, height: 4000 }, actions: [scrollAction] }),
+    );
     let calls = 0;
     const result = await runJevLoop({
       runtime,
@@ -285,6 +289,128 @@ describe("Jev v2 驱动执行", () => {
     expect(result.steps.every((s) => s.outcome === "scroll")).toBe(true);
     expect(result.scrolls).toBe(4);
     expect(result.code).toBe("done");
+  });
+
+  it("scroll 后 scroll.y 不变算无进展，达到上限以 no_progress 停手", async () => {
+    const scrollAction: JevAction = { id: "scroll_down", kind: "scroll", label: "Scroll down", delta: 600 };
+    const driver = new V2Driver([snap({ scroll: { x: 0, y: 0, height: 4000 }, actions: [scrollAction] })]);
+    const result = await runJevLoop({
+      runtime,
+      assistantId: "assistant",
+      driver,
+      decision: baseDecision,
+      goal: "被滚动陷阱卡住",
+      maxNoProgress: 2,
+      choose: async () => decision("scroll_down"),
+    });
+    expect(result.status).toBe("blocked");
+    expect(result.code).toBe("no_progress");
+    expect(result.steps).toHaveLength(2);
+    expect(result.steps.every((s) => s.outcome === "scroll")).toBe(true);
+  });
+
+  it("重复动作防呆：no change 后再选被拒绝且不执行，再选同一 key 以 repeated_action 停手", async () => {
+    const driver = new V2Driver([snap()]);
+    const notes: Array<string | undefined> = [];
+    let calls = 0;
+    const result = await runJevLoop({
+      runtime,
+      assistantId: "assistant",
+      driver,
+      decision: baseDecision,
+      goal: "点",
+      maxDecisions: 5,
+      choose: async (_c, _s, _g, history) => {
+        calls += 1;
+        notes.push(history.find((h) => h.action === "REPEATED_ACTION")?.note);
+        return decision("e1");
+      },
+    });
+    expect(result.status).toBe("blocked");
+    expect(result.code).toBe("repeated_action");
+    expect(result.reason).toContain("e1");
+    expect(result.reason).toContain("click:1");
+    expect(driver.acts).toHaveLength(1);
+    expect(result.steps).toHaveLength(1);
+    expect(calls).toBe(3);
+    expect(result.decisions).toBe(3);
+    expect(notes[2]).toContain("already tried");
+    expect(notes[2]).toContain("e1");
+  });
+
+  it("页面真的变化后清空已试集合，同一 key 可再次执行；不同 key 不受影响", async () => {
+    const twoActions: JevAction[] = [
+      { id: "e1", kind: "click", label: "A", node: 1, in_viewport: true },
+      { id: "e2", kind: "click", label: "B", node: 2, in_viewport: true },
+    ];
+    const driver = new V2Driver([snap({ actions: twoActions })], (i) => {
+      if (i === 1) return snap({ url: "https://example.com/2", fingerprint: "fp2", actions: twoActions });
+      return undefined;
+    });
+    const sequence = ["e1", "e1", "e2", "DONE"];
+    let index = 0;
+    const result = await runJevLoop({
+      runtime,
+      assistantId: "assistant",
+      driver,
+      decision: baseDecision,
+      goal: "继续",
+      choose: async () => decision(sequence[index++] ?? "DONE"),
+    });
+    expect(result.status).toBe("done");
+    expect(driver.acts.map((a) => a.action.id)).toEqual(["e1", "e1", "e2"]);
+    expect(result.steps).toHaveLength(3);
+  });
+
+  it("JEV_DEFAULT_MAX_NO_PROGRESS 默认 5 生效", async () => {
+    expect(JEV_DEFAULT_MAX_NO_PROGRESS).toBe(5);
+    const actions: JevAction[] = [1, 2, 3, 4, 5].map((n) => ({
+      id: `e${n}`,
+      kind: "click",
+      label: `按钮${n}`,
+      node: n,
+      in_viewport: true,
+    }));
+    const driver = new V2Driver([snap({ actions })]);
+    let picks = 0;
+    const result = await runJevLoop({
+      runtime,
+      assistantId: "assistant",
+      driver,
+      decision: baseDecision,
+      goal: "一直点",
+      choose: async () => decision(`e${++picks}`),
+    });
+    expect(result.status).toBe("blocked");
+    expect(result.code).toBe("no_progress");
+    expect(result.steps).toHaveLength(5);
+  });
+
+  it("recent_actions 带 outcome，提示词明确不得重复 page_changed=false 的操作", async () => {
+    expect(JEV_NEXT_ACTION).toContain("Do not repeat");
+    expect(JEV_NEXT_ACTION).toContain("page_changed=false");
+    expect(JEV_NEXT_ACTION).toContain("rejected");
+    const calls: any[] = [];
+    const fetchImpl = (async (_url: any, init: any) => {
+      calls.push(JSON.parse(String(init.body)));
+      return new Response(JSON.stringify({
+        answers: {
+          operation: { choice: "DONE", confidence: 1, probabilities: { CLICK: 0, DONE: 1, BLOCKED: 0 } },
+        },
+      }), { status: 200, headers: { "content-type": "application/json" } });
+    }) as typeof fetch;
+    await chooseJevAction(
+      { endpointUrl: "https://gw/v1/systemone", apiKey: "k", model: "m", fetchImpl },
+      snap(),
+      "goal",
+      [{ action: "搜索", kind: "click", page_changed: false, outcome: "no change" }],
+    );
+    expect(calls[0].state.recent_actions[0]).toMatchObject({
+      action: "搜索",
+      kind: "click",
+      page_changed: false,
+      outcome: "no change",
+    });
   });
 
   it("disabled/covered 目标被拒绝且不执行，把原因回给模型重选一次", async () => {
@@ -364,7 +490,13 @@ describe("Jev v2 循环预算、内部页与 DONE 核对", () => {
     });
     expect(timeResult.code).toBe("budget_time");
 
-    const noProgressDriver = new V2Driver([snap()]);
+    const noProgressDriver = new V2Driver([snap({
+      actions: [
+        { id: "e1", kind: "click", label: "A", node: 1, in_viewport: true },
+        { id: "e2", kind: "click", label: "B", node: 2, in_viewport: true },
+      ],
+    })]);
+    let noProgressPicks = 0;
     const noProgressResult = await runJevLoop({
       runtime,
       assistantId: "assistant",
@@ -372,7 +504,7 @@ describe("Jev v2 循环预算、内部页与 DONE 核对", () => {
       decision: baseDecision,
       goal: "点",
       maxNoProgress: 2,
-      choose: async () => decision("e1"),
+      choose: async () => decision(++noProgressPicks % 2 === 1 ? "e1" : "e2"),
     });
     expect(noProgressResult.code).toBe("no_progress");
     expect(noProgressResult.steps).toHaveLength(2);
@@ -901,6 +1033,51 @@ describeDom("Jev v2 真实 DOM（Chromium）", () => {
       expect(guardKeys.length).toBeLessThanOrEqual(300);
       expect(guardKeys.length).toBeLessThan(info3.stats.total);
       expect(guardKeys.every((k) => returnedNodes.has(k))).toBe(true);
+    } finally {
+      await browser.close();
+    }
+  }, 30_000);
+
+  it("新标签页接管：点击 target=_blank 后切到新页并观察新页，旧页不关闭", async () => {
+    const browser = await chromium.launch({ executablePath: "/usr/bin/chromium", args: ["--no-sandbox"] });
+    try {
+      const context = await browser.newContext();
+      await context.route("**/*", async (route) => {
+        const url = route.request().url();
+        if (url.endsWith("/new")) {
+          await route.fulfill({
+            status: 200,
+            contentType: "text/html",
+            body: "<!doctype html><html><head><title>New Page</title></head><body><button>NewButton</button><p>new page text</p></body></html>",
+          });
+        } else {
+          await route.fulfill({
+            status: 200,
+            contentType: "text/html",
+            body: '<!doctype html><html><head><title>Old Page</title></head><body><a href="https://example.test/new" target="_blank">Open new tab</a></body></html>',
+          });
+        }
+      });
+      const page = await context.newPage();
+      await page.goto("https://example.test/old");
+      const driver = await JevPageDriver.connect(page);
+      try {
+        const before = await driver.observe();
+        expect(before.url).toBe("https://example.test/old");
+        const link = before.actions.find((a) => a.label.includes("Open new tab"));
+        expect(link).toBeTruthy();
+        await driver.act(link!, before);
+        const after = await driver.observe();
+        expect(after.url).toBe("https://example.test/new");
+        expect(after.title).toBe("New Page");
+        expect(after.text).toContain("new page text");
+        expect(driver.consumeNewTab()).toBe(true);
+        expect(driver.consumeNewTab()).toBe(false);
+        expect(page.isClosed()).toBe(false);
+        expect(context.pages().length).toBeGreaterThanOrEqual(2);
+      } finally {
+        await driver.close();
+      }
     } finally {
       await browser.close();
     }
