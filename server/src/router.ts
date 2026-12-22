@@ -27,6 +27,7 @@ import type {
   NoteIcon,
   Place,
   Profile,
+  BackgroundModelCategory,
   SendMessageBody,
   RouterActivity,
   TurnSummary,
@@ -1659,12 +1660,13 @@ export class RouterManager {
     });
   }
 
-  /** 换了对话模型或思考档：下一轮生效，不重建会话（上下文保留）。 */
-  private async applyConversationModel(state: RouterState): Promise<void> {
+  /** 换了对话模型或思考档：下一轮生效，不重建会话（上下文保留）。category 指定时按该后台分类选模型（如主动联系）。 */
+  private async applyConversationModel(state: RouterState, category?: BackgroundModelCategory): Promise<void> {
     if (!state.session) return;
     await this.runtime.models.get();
     const assistant = assistantForPlace(this.store, this.assistant(state.assistantId), state.place, this.runtime.models, this.runtime.settings.settings.models);
-    const pick = conversationPick(this.runtime.settings.settings.models, assistant);
+    const settings = this.runtime.settings.settings.models;
+    const pick = (category ? backgroundModelPick(category, settings, this.runtime.models, { assistant }) : undefined) ?? conversationPick(settings, assistant);
     const model = await this.runtime.pi.model(pick.ref);
     // 用拿到的模型本身算档：换服务商后名单缓存是空的，按缓存查会把思考档收成 off
     const thinking = fitThinking(getSupportedThinkingLevels(model), pick.thinking);
@@ -3121,7 +3123,7 @@ export class RouterManager {
         return false;
       }
       await this.refreshTools(state);
-      await this.applyConversationModel(state);
+      await this.applyConversationModel(state, details?.proactive ? "proactive" : undefined);
       if (details?.deliveryId && this.hasDeliveredEvent(assistantId, state.place, details.deliveryId)) {
         this.notifyCardDelivered(details.deliveryId);
         return true;

@@ -3367,6 +3367,8 @@ function backgroundCategoryLabel(category: BackgroundModelCategory): string {
       return t("动态");
     case "upkeep":
       return t("整理");
+    case "proactive":
+      return t("主动联系");
   }
 }
 
@@ -3381,6 +3383,8 @@ function backgroundCategoryDesc(category: BackgroundModelCategory, compactionBas
       return compactionBasic
         ? t("修复卡片；基础压缩的摘要跟随当前会话模型")
         : t("长对话压缩摘要、修复卡片");
+    case "proactive":
+      return t("主动巡检：定期看各处状态并主动联系");
   }
 }
 
@@ -3518,8 +3522,8 @@ function ModelsHome({ view, providerNames = {} }: { view: ModelsView; providerNa
           {BACKGROUND_MODEL_CATEGORIES.map((category) => backgroundRow(category, compactionBasic))}
         </div>
         <div className="note">{compactionBasic
-          ? t("未单独指定时，辅助跟随对话模型，动态跟随任务执行模型，整理跟随当前会话模型；压缩方式为基础压缩时，压缩摘要不单独使用整理模型。")
-          : t("未单独指定时，辅助跟随对话模型，动态跟随任务执行模型，整理跟随当前会话模型；所选模型不可用或整理模型窗口放不下时自动退回对应模型。")}</div>
+          ? t("未单独指定时，辅助、主动联系跟随对话模型，动态跟随任务执行模型，整理跟随当前会话模型；压缩方式为基础压缩时，压缩摘要不单独使用整理模型。")
+          : t("未单独指定时，辅助、主动联系跟随对话模型，动态跟随任务执行模型，整理跟随当前会话模型；所选模型不可用或整理模型窗口放不下时自动退回对应模型。")}</div>
         <div className="lbl">{t("压缩方式")}</div>
         <Seg
           items={[{ key: "smart", label: t("智能压缩") }, { key: "basic", label: t("基础压缩") }]}

@@ -22,13 +22,14 @@ export const DEFAULT_BACKGROUND: BackgroundSettings = {
 export const BACKGROUND_SWITCHES = ["followUp", "homeSuggestions", "sedimentHint", "topicName", "lookEmblem"] as const;
 
 /** 能单独选模型的后台功能分类：设置页、校验、技能核对共用这份顺序。 */
-export const BACKGROUND_MODEL_CATEGORIES = ["assist", "feed", "upkeep"] as const satisfies readonly BackgroundModelCategory[];
+export const BACKGROUND_MODEL_CATEGORIES = ["assist", "feed", "upkeep", "proactive"] as const satisfies readonly BackgroundModelCategory[];
 
 /** 各后台分类的中文名称（日志、报错、工具摘要和技能核对共用）。 */
 export const BACKGROUND_MODEL_LABELS: Record<BackgroundModelCategory, string> = {
   assist: "辅助",
   feed: "动态",
   upkeep: "整理",
+  proactive: "主动联系",
 };
 
 /** 未单独选模型时各分类默认跟随的角色：辅助跟随对话模型，动态跟随任务执行模型，整理跟随当前会话模型。 */
@@ -36,6 +37,7 @@ export const BACKGROUND_MODEL_FALLBACK: Record<BackgroundModelCategory, "convers
   assist: "conversation",
   feed: "work",
   upkeep: "session",
+  proactive: "conversation",
 };
 
 export function isBackgroundModelCategory(value: unknown): value is BackgroundModelCategory {
