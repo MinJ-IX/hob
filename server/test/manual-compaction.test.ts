@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/http.ts";
 import { decideCompactionNotice } from "../src/compaction/index.ts";
+import { briefCompactionError } from "../src/text.ts";
 import { makeHob, text, waitFor } from "./helpers.ts";
 
 const MODELS = [{ id: "faux-1", contextWindow: 64_000, maxTokens: 8_192 }];
@@ -28,8 +29,7 @@ describe("主动压缩上下文（manual compact）", () => {
 
       hob.faux.setResponses([text("## Goal\n手动压缩摘要")]);
       const result = await hob.runtime.router.compactManual("hob");
-      expect(result).toMatchObject({ ok: true, status: 200, compacted: true });
-      if (result.ok && result.contextPercent !== undefined) expect(result.contextPercent).toBeGreaterThanOrEqual(0);
+      expect(result).toEqual({ ok: true, status: 200, compacted: true });
 
       expect(state.manager!.getEntries().some((entry) => entry.type === "compaction")).toBe(true);
       expect(activities).toContain("正在压缩上下文…");
@@ -83,6 +83,48 @@ describe("主动压缩上下文（manual compact）", () => {
       expect(result).toMatchObject({ ok: false, status: 422 });
       if (!result.ok) expect(result.error).toContain("当前没有可压缩的较早对话");
       expect(state.manager!.getEntries().some((entry) => entry.type === "compaction")).toBe(false);
+      const items = hob.runtime.router.items("hob").items;
+      expect(items.some((item) => item.kind === "note" && item.text.includes("压缩上下文未能完成"))).toBe(false);
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("取消路径映射为友好中文原因，不把 Compaction cancelled 暴露给用户", async () => {
+    const hob = makeHob({}, { memory: "off", tokensPerSecond: -1, models: MODELS });
+    try {
+      hob.faux.setResponses([text("只有一条短回复")]);
+      await hob.runtime.router.send("hob", { text: "你好" });
+      await hob.runtime.router.waitIdle("hob");
+      const state = await hob.runtime.router.ensure("hob");
+      vi.spyOn(state.session!, "compact").mockRejectedValueOnce(new Error("Compaction cancelled"));
+      const result = await hob.runtime.router.compactManual("hob");
+      expect(result).toEqual({ ok: false, status: 422, error: "压缩已取消，原对话内容已保留。" });
+      expect(result.ok ? "" : result.error).not.toContain("Compaction cancelled");
+      expect(briefCompactionError("Compaction cancelled")).toBe("压缩已取消");
+      const items = hob.runtime.router.items("hob").items;
+      expect(items.some((item) => item.kind === "note" && item.text.includes("压缩"))).toBe(false);
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("真实 HTTP 压缩响应不带空百分比，成功返回简洁形状并写入压缩记录", async () => {
+    const hob = makeHob({}, { memory: "off", tokensPerSecond: -1, models: MODELS });
+    try {
+      const state = await seedHistory(hob);
+      hob.faux.setResponses([text("## Goal\n手动压缩摘要")]);
+      const app = createApp(hob.runtime, { home: hob.home });
+      const login = await app.request("/api/login", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ password: "test" }),
+      });
+      const cookie = login.headers.get("set-cookie")!.split(";")[0];
+      const res = await app.request("/api/assistants/hob/compact", { method: "POST", headers: { cookie } });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ ok: true, compacted: true });
+      expect(state.manager!.getEntries().some((entry) => entry.type === "compaction")).toBe(true);
     } finally {
       hob.close();
     }
@@ -126,19 +168,19 @@ describe("主动压缩上下文（manual compact）", () => {
     }
   });
 
-  it("手动压缩失败提示与自动整理区分，且不误报自动整理暂停", () => {
+  it("手动失败不再写时间线提示，只由 HTTP 错误返回一次；后台整理失败仍保留提示", () => {
     expect(decideCompactionNotice({
       outcome: "failure",
       reason: "manual",
       isIdle: false,
       failure: { reason: "manual", kind: "timeout", message: "Compaction timed out after 120000ms" },
-    })).toBe("压缩上下文超时未能完成，原对话内容已保留。");
+    })).toBeUndefined();
     expect(decideCompactionNotice({
       outcome: "failure",
       reason: "manual",
       isIdle: false,
       failure: { reason: "manual", kind: "provider_error", message: "模型服务返回 502" },
-    })).toContain("压缩上下文未能完成");
+    })).toBeUndefined();
     expect(decideCompactionNotice({
       outcome: "failure",
       reason: "manual",

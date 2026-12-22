@@ -2559,8 +2559,13 @@ export class RouterManager {
     if (failure?.kind === "timeout") return t("压缩上下文超时未能完成，原对话内容已保留。");
     if (failure?.kind === "anti_growth") return t("压缩上下文后未能缩减内容，原对话内容已保留。");
     if (failure?.kind === "fallback_failed") return t("压缩上下文未能完成，原对话内容已保留。");
+    if (failure?.kind === "session_closed") return t("会话已关闭，压缩已取消，原对话内容已保留。");
+    if (failure?.kind === "user_aborted") return t("压缩已取消，原对话内容已保留。");
     if (/nothing to compact|nothing compressible|session too small|already compacted/i.test(raw)) {
       return t("当前没有可压缩的较早对话。");
+    }
+    if (/compaction cancelled|compaction aborted|user aborted|session closed|\bcancelled\b/i.test(raw)) {
+      return t("压缩已取消，原对话内容已保留。");
     }
     return t("压缩上下文未能完成（{error}），原对话内容已保留。", { error: briefCompactionError(raw) });
   }

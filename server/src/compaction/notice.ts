@@ -82,31 +82,21 @@ export function decideCompactionNotice(input: CompactionNoticeInput): string | u
     return undefined;
   }
 
-  const manualUser = input.reason === "manual" && !input.isIdle;
+  // 用户主动压缩的失败原因由 HTTP 422 返回并在界面提示一次，不再重复写时间线提示。
+  if (input.reason === "manual" && !input.isIdle) return undefined;
+
   if (kind === "timeout") {
-    return manualUser
-      ? t("压缩上下文超时未能完成，原对话内容已保留。")
-      : t("自动整理超时未能完成，原对话内容已保留。");
+    return t("自动整理超时未能完成，原对话内容已保留。");
   }
   if (kind === "anti_growth") {
-    return manualUser
-      ? t("压缩上下文后未能缩减内容，原对话内容已保留。")
-      : t("自动整理后未能缩减内容，原对话内容已保留。可更换上下文更大的模型，或创建新话题继续。");
+    return t("自动整理后未能缩减内容，原对话内容已保留。可更换上下文更大的模型，或创建新话题继续。");
   }
   if (kind === "fallback_failed") {
-    return manualUser
-      ? t("压缩上下文未能完成，原对话内容已保留。")
-      : t("自动整理和简版摘要均未能缩减内容，原对话内容已保留。可更换上下文更大的模型，或创建新话题继续。");
+    return t("自动整理和简版摘要均未能缩减内容，原对话内容已保留。可更换上下文更大的模型，或创建新话题继续。");
   }
 
   const raw = input.failure?.message ?? input.rawError;
   if (!raw) return undefined;
-
-  if (manualUser) {
-    return t("压缩上下文未能完成（{error}），原对话内容已保留。", {
-      error: briefCompactionError(raw),
-    });
-  }
 
   if (kind === "provider_error") {
     return t("自动整理对话未能完成（{error}），原对话内容已保留，稍后会再试。", {

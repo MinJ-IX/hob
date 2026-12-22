@@ -3620,23 +3620,35 @@ export async function stopAssistant(id: string) {
   }
 }
 
-/** 主动压缩上下文：成功后刷新当前对话和打开的执行过程；失败原因直接提示给用户。 */
+/** 当前助手 / 话题是否正在回复或还有本地排队的消息。 */
+export function sessionBusy(s: State, assistantId: string, place?: { topicId?: string; groupId?: string }): boolean {
+  const key = place?.groupId
+    ? `group:${place.groupId}`
+    : assistantSessionKey(assistantId, place?.topicId);
+  if (s.pending[key]?.length) return true;
+  if (place?.groupId) return Boolean(s.groups.find((g) => g.id === place.groupId)?.busy.length);
+  if (place?.topicId) {
+    return Boolean(s.assistantTopics.find((topic) => topic.assistantId === assistantId && topic.id === place.topicId)?.busy);
+  }
+  return Boolean(s.assistants.find((a) => a.id === assistantId)?.busy);
+}
+
+/** 主动压缩上下文：成功后刷新当前对话和打开的执行过程；失败原因只在这里提示一次。 */
 export async function compactAssistant(id: string, place?: { topicId?: string }) {
   try {
     const res = place?.topicId ? await api.compactAssistantTopic(id, place.topicId) : await api.compactAssistant(id);
-    if (res.contextPercent !== undefined) {
-      set((s) => {
-        let changed = false;
-        const turns = { ...s.turns };
-        for (const [key, turn] of Object.entries(s.turns)) {
-          if (turn.assistantId !== id || turn.groupId) continue;
-          if ((turn.topicId ?? undefined) !== (place?.topicId ?? undefined)) continue;
-          turns[key] = { ...turn, contextPercent: res.contextPercent };
-          changed = true;
-        }
-        return changed ? { turns } : {};
-      });
-    }
+    set((s) => {
+      let changed = false;
+      const turns = { ...s.turns };
+      for (const [key, turn] of Object.entries(s.turns)) {
+        if (turn.assistantId !== id || turn.groupId) continue;
+        if ((turn.topicId ?? undefined) !== (place?.topicId ?? undefined)) continue;
+        // 压缩后没有新回复时用量拿不到百分比，要把旧值清掉，避免面板继续显示压缩前的占比。
+        turns[key] = { ...turn, contextPercent: res.contextPercent };
+        changed = true;
+      }
+      return changed ? { turns } : {};
+    });
     await loadItems(id, place?.topicId);
     if (!res.compacted) set({ notice: t("当前没有可压缩的较早对话。") });
   } catch (e) {
