@@ -26,7 +26,7 @@ import {
 export const JEV_DEFAULT_MAX_STEPS = 60;
 export const JEV_MAX_MAX_STEPS = 120;
 export const JEV_DEFAULT_TIMEOUT_SEC = 180;
-export const JEV_DEFAULT_MAX_NO_PROGRESS = 12;
+export const JEV_DEFAULT_MAX_NO_PROGRESS = 5;
 
 export interface JevLoopStep extends JevHistoryItem {
   step: number;
@@ -44,6 +44,7 @@ export interface JevLoopStep extends JevHistoryItem {
   action_ms?: number;
   outcome?: string;
   max_probability?: number;
+  new_tab?: boolean;
 }
 
 export type JevReasonCode =
@@ -52,6 +53,7 @@ export type JevReasonCode =
   | "all_disabled"
   | "all_covered"
   | "no_progress"
+  | "repeated_action"
   | "budget_steps"
   | "budget_decisions"
   | "budget_time"
@@ -94,7 +96,7 @@ export interface JevLoopOptions {
   timeoutSec?: number;
   /** 决策次数上限，默认 maxSteps * 2。 */
   maxDecisions?: number;
-  /** 连续无变化次数上限，默认 12。 */
+  /** 连续无变化次数上限，默认 5。 */
   maxNoProgress?: number;
   /** 测试可注入时钟（毫秒）。 */
   now?: () => number;
@@ -149,6 +151,7 @@ function stepSummary(steps: JevLoopStep[]): string[] {
     const bits = [`${step.step}. ${step.action}`, `(${step.kind})`];
     if (step.operation) bits.push(`操作 ${step.operation}`);
     if (typeof step.text === "string" && step.text) bits.push(`填写「${step.text}」`);
+    if (step.new_tab) bits.push("新标签页");
     if (step.outcome) bits.push(`结果 ${step.outcome}`);
     else if (step.page_changed === false) bits.push("页面未变化");
     if (typeof step.latency_ms === "number") bits.push(`latency ${step.latency_ms}ms`);
@@ -243,6 +246,15 @@ function maxProbability(decision: JevDecision): number {
   return Math.max(...values, decision.confidence);
 }
 
+/** 稳定的动作去重 key：kind + node + fill 文本 / select 值；scroll 按方向。 */
+function actionKey(action: JevAction, text?: string): string {
+  if (action.kind === "scroll") return `scroll:${(action.delta ?? 0) >= 0 ? "down" : "up"}`;
+  const node = action.node ?? action.id;
+  if (action.kind === "fill") return `fill:${node}:${text ?? ""}`;
+  if (action.kind === "select") return `select:${node}:${action.value ?? ""}`;
+  return `${action.kind}:${node}`;
+}
+
 export async function runJevLoop(options: JevLoopOptions): Promise<JevLoopResult> {
   const maxSteps = Math.max(1, Math.min(JEV_MAX_MAX_STEPS, Math.trunc(options.maxSteps ?? JEV_DEFAULT_MAX_STEPS)));
   const maxDecisions = Math.max(1, Math.trunc(options.maxDecisions ?? maxSteps * 2));
@@ -254,6 +266,7 @@ export async function runJevLoop(options: JevLoopOptions): Promise<JevLoopResult
   const choose = options.choose ?? chooseJevAction;
   const generateText = options.generateText ?? generateJevFieldText;
   const driver: JevDriver = options.driver ?? await JevPageDriver.connect(options.page as Page);
+  const consumeNewTab = () => driver.consumeNewTab?.() ?? false;
   const steps: JevLoopStep[] = [];
   let snapshot: JevSnapshot | undefined;
   let decisions = 0;
@@ -263,6 +276,8 @@ export async function runJevLoop(options: JevLoopOptions): Promise<JevLoopResult
   let noProgress = 0;
   let lastOutcome: string | undefined;
   const feedback: JevHistoryItem[] = [];
+  const triedNoChange = new Set<string>();
+  const warnedRepeated = new Set<string>();
 
   const result = (
     status: JevLoopResult["status"],
@@ -297,6 +312,7 @@ export async function runJevLoop(options: JevLoopOptions): Promise<JevLoopResult
   const pageScrollable = (s: JevSnapshot) => (s.scroll?.height ?? s.h ?? 0) > (s.h || 0) + 2;
   try {
     snapshot = await driver.observe();
+    consumeNewTab();
     if (isInternalUrl(snapshot.url)) return internalPageResult();
     let scanned = false;
     let reselectUsed = false;
@@ -336,12 +352,14 @@ export async function runJevLoop(options: JevLoopOptions): Promise<JevLoopResult
           if (!(await driver.fresh(snapshot))) {
             staleRetries += 1;
             snapshot = await driver.observe();
+            consumeNewTab();
             continue;
           }
         } catch (error) {
           staleRetries += 1;
           try {
             snapshot = await driver.observe();
+            consumeNewTab();
             continue;
           } catch (observeError) {
             return result("error", `Jev 读取页面失败：${errorMessage(observeError)}`, "error");
@@ -382,6 +400,7 @@ export async function runJevLoop(options: JevLoopOptions): Promise<JevLoopResult
             }
             try {
               snapshot = await driver.observe();
+              consumeNewTab();
             } catch {
               return "error";
             }
@@ -442,16 +461,63 @@ export async function runJevLoop(options: JevLoopOptions): Promise<JevLoopResult
       }
       scanned = false;
       let text: string | undefined;
+      let key = "";
+      if (action.kind === "fill") {
+        const node = action.node ?? action.id;
+        const prefix = `fill:${node}:`;
+        for (const tried of triedNoChange) {
+          if (tried.startsWith(prefix)) {
+            key = tried;
+            break;
+          }
+        }
+      } else {
+        key = actionKey(action);
+      }
+      if (key && triedNoChange.has(key)) {
+        // 页面可能在上一轮 no change 后异步更新或晚到新标签页：先重新观察，真的变了就继续，不误拦。
+        let refreshed: JevSnapshot;
+        try {
+          refreshed = await driver.observe();
+        } catch (error) {
+          return result("error", `Jev 重新观察页面失败：${errorMessage(error)}`, "error");
+        }
+        const switchedTab = consumeNewTab();
+        const changed = switchedTab || refreshed.url !== snapshot.url || refreshed.fingerprint !== snapshot.fingerprint;
+        snapshot = refreshed;
+        if (changed) {
+          triedNoChange.clear();
+          warnedRepeated.clear();
+          continue;
+        }
+        if (!warnedRepeated.has(key)) {
+          warnedRepeated.add(key);
+          feedback.push({
+            action: "REPEATED_ACTION",
+            kind: "check",
+            note: `Action ${action.label} (${selected} / ${key}) was already tried since the last page change and produced no change; it was not executed. Choose a different target or return DONE/BLOCKED.`,
+            page_changed: false,
+          });
+          continue;
+        }
+        return result(
+          "blocked",
+          `模型重复选择已试过且页面无变化的操作 ${action.label}（${selected} / ${key}），没有执行，Jev 停手交回主模型。`,
+          "repeated_action",
+        );
+      }
       if (action.kind === "fill") {
         try {
           if (!(await driver.fresh(snapshot))) {
             staleRetries += 1;
             snapshot = await driver.observe();
+            consumeNewTab();
             continue;
           }
         } catch (error) {
           staleRetries += 1;
           snapshot = await driver.observe();
+          consumeNewTab();
           continue;
         }
         if (remainingMs() <= 0) return budgetTime();
@@ -472,6 +538,7 @@ export async function runJevLoop(options: JevLoopOptions): Promise<JevLoopResult
         }
         // 文本生成可能耗掉剩余预算：执行动作前再查一次，避免超时后仍操作页面。
         if (remainingMs() <= 0) return budgetTime();
+        key = actionKey(action, text);
       }
       const actStarted = now();
       try {
@@ -480,6 +547,7 @@ export async function runJevLoop(options: JevLoopOptions): Promise<JevLoopResult
         if (error instanceof StalePageError) {
           staleRetries += 1;
           snapshot = await driver.observe();
+          consumeNewTab();
           continue;
         }
         if (error instanceof JevActionError && (error.code === "covered" || error.code === "disabled" || error.code === "hidden")) {
@@ -493,6 +561,7 @@ export async function runJevLoop(options: JevLoopOptions): Promise<JevLoopResult
             });
             try {
               snapshot = await driver.observe();
+              consumeNewTab();
             } catch (observeError) {
               return result("error", `Jev 重新观察页面失败：${errorMessage(observeError)}`, "error");
             }
@@ -537,9 +606,41 @@ export async function runJevLoop(options: JevLoopOptions): Promise<JevLoopResult
         });
         return result("error", `操作后读取页面失败：${errorMessage(error)}`, "error");
       }
-      const urlChanged = next.url !== previous.url;
-      const fingerprintChanged = next.fingerprint !== previous.fingerprint;
-      const pageChanged = urlChanged || fingerprintChanged;
+      let newTab = consumeNewTab();
+      let urlChanged = next.url !== previous.url;
+      let fingerprintChanged = next.fingerprint !== previous.fingerprint;
+      let pageChanged = urlChanged || fingerprintChanged || newTab;
+      if (!pageChanged && (action.kind === "click" || action.kind === "select") && driver.waitForNewPage) {
+        const waitMs = Math.min(1200, Math.max(0, remainingMs()));
+        const opened = waitMs > 0 ? await driver.waitForNewPage(waitMs) : false;
+        if (opened) {
+          try {
+            next = await driver.observe();
+          } catch (error) {
+            steps.push({
+              step: steps.length + 1,
+              action: action.label,
+              kind: action.kind,
+              choice: selected,
+              text: text ?? null,
+              operation: decision.operation,
+              target: decision.target,
+              probability: decision.probabilities[selected],
+              confidence: decision.confidence,
+              latency_ms: latencyMs,
+              action_ms: actionMs,
+              max_probability: maxProbability(decision),
+              page_changed: null,
+              url: previous.url,
+            });
+            return result("error", `操作后读取页面失败：${errorMessage(error)}`, "error");
+          }
+          newTab = consumeNewTab() || newTab;
+          urlChanged = next.url !== previous.url;
+          fingerprintChanged = next.fingerprint !== previous.fingerprint;
+          pageChanged = urlChanged || fingerprintChanged || newTab;
+        }
+      }
       let outcome: string;
       if (action.kind === "scroll") {
         outcome = urlChanged ? "navigated" : fingerprintChanged ? "page changed" : "scroll";
@@ -551,12 +652,21 @@ export async function runJevLoop(options: JevLoopOptions): Promise<JevLoopResult
         outcome = "no change";
       }
       if (pageChanged) pageChanges += 1;
+      const scrollMoved = action.kind === "scroll"
+        ? (next.scroll?.y ?? 0) !== (previous.scroll?.y ?? 0)
+        : false;
       if (action.kind === "scroll") {
-        noProgress = 0;
+        noProgress = scrollMoved ? 0 : noProgress + 1;
       } else if (outcome === "no change") {
         noProgress += 1;
       } else {
         noProgress = 0;
+      }
+      if (pageChanged || newTab) {
+        triedNoChange.clear();
+        warnedRepeated.clear();
+      } else if (action.kind !== "scroll" && outcome === "no change") {
+        triedNoChange.add(key);
       }
       lastOutcome = outcome;
       steps.push({
@@ -575,6 +685,7 @@ export async function runJevLoop(options: JevLoopOptions): Promise<JevLoopResult
         max_probability: maxProbability(decision),
         page_changed: pageChanged,
         url: next.url,
+        ...(newTab ? { new_tab: true } : {}),
       });
       feedback.length = 0;
       staleRetries = 0;
