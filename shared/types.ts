@@ -569,15 +569,6 @@ export type CompactionMode = "smart" | "basic";
 /** 各后台分类单独选的模型：未设或 ref 为空则跟随默认模型（辅助、主动联系跟随对话模型，动态跟随任务执行模型，整理跟随当前会话模型）。 */
 export type BackgroundModelSettings = Partial<Record<BackgroundModelCategory, ModelPick>>;
 
-/** 历史图片瘦身：发请求前把更早的历史图片换成文字占位，会话记录本身不动。 */
-export interface ImagePruneSettings {
-  enabled: boolean;
-  /** 保留最近几张真图，范围 1–20，默认 3。 */
-  keep: number;
-  /** 生效的模型 ref 列表（"服务商/模型"），空数组表示全部模型。 */
-  models: string[];
-}
-
 /** 设置 → 模型。 */
 export interface ModelSettings {
   roster: RosterEntry[]; // Hob 能用的模型
@@ -594,8 +585,6 @@ export interface ModelSettings {
   compaction?: CompactionMode;
   /** 每个模型的自定义思考档，键是模型 ref（"服务商/模型"）；没存就用 Hob 的默认规则 */
   thinking?: Record<string, ThinkingLevelMapSetting>;
-  /** 历史图片瘦身：缺省（旧设置文件没有这个字段）按关闭处理；每次请求现读。 */
-  imagePrune?: ImagePruneSettings;
 }
 
 /** 设置 → 生图：关闭 / OpenAI 兼容接口。 */

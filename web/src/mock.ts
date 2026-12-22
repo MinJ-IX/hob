@@ -98,7 +98,6 @@ import chatgptIcon from "./mock-plugins/chatgpt.svg?url";
 import zcodeIcon from "./mock-plugins/zcode.svg?url";
 import agyCliIcon from "./mock-plugins/agy-cli.svg?url";
 import emailManifest from "./mock-plugins/email.json";
-import { defaultJevSettings, type JevSettings } from "../../shared/jev.ts";
 import { defaultSearch } from "../../shared/search.ts";
 import { knowledgeGroup, type KnowledgeCollection, type KnowledgeEntry } from "../../shared/knowledge.ts";
 import type { PluginLoginView, PluginUpdate, PluginView } from "../../shared/types.ts";
@@ -5492,14 +5491,6 @@ const MOCK_MODELS: ModelsView = {
 /** 假图像生成 Key 状态：演示模式里只看界面。 */
 const MOCK_IMAGE_KEY: ImageKeyView = { keyConfigured: true };
 
-/** 演示模式的浏览器模型（Jev）设置。 */
-const MOCK_JEV: { revision: number; settings: JevSettings; keyConfigured: boolean; textKeyConfigured: boolean } = {
-  revision: 1,
-  settings: defaultJevSettings(),
-  keyConfigured: true,
-  textKeyConfigured: false,
-};
-
 /** 演示模式的引擎自带服务商目录。 */
 const MOCK_BUILTIN = [
   { id: "anthropic", name: "Anthropic" },
@@ -8415,20 +8406,6 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       if (revision !== db.settings.revision) throw new ApiError(409, "设置已在别处修改，已刷新");
       db.settings = { revision: db.settings.revision + 1, settings: { ...db.settings.settings, image } };
       return { settings: clone(db.settings), keyConfigured: Boolean(apiKey) || MOCK_IMAGE_KEY.keyConfigured };
-    },
-    jev: async () => clone(MOCK_JEV),
-    putJev: async (revision: number, settings: JevSettings, apiKey?: string, textApiKey?: string) => {
-      if (revision !== MOCK_JEV.revision) throw new ApiError(409, "设置已在别处修改，已刷新");
-      MOCK_JEV.revision += 1;
-      MOCK_JEV.settings = clone(settings);
-      if (apiKey) MOCK_JEV.keyConfigured = true;
-      if (textApiKey) MOCK_JEV.textKeyConfigured = true;
-      return clone({
-        revision: MOCK_JEV.revision,
-        settings: MOCK_JEV.settings,
-        keyConfigured: MOCK_JEV.keyConfigured,
-        textKeyConfigured: MOCK_JEV.textKeyConfigured,
-      });
     },
     assistantSkills: async (id) => clone(db.assistantSkills[id] ?? []),
     patchAssistantSkill: async (id, name, enabled) => {

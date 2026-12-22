@@ -832,10 +832,6 @@ export class JobManager {
               const current = this.store.assistant(job.assistantId);
               return current ? current.abilities?.exec !== false : abilities.exec !== false;
             },
-            modelAssistant: () => {
-              const current = this.store.assistant(job.assistantId) ?? assistant;
-              return current ? assistantForPlace(this.store, current, placeOf(job), this.runtime.models, this.runtime.settings.settings.models) : undefined;
-            },
           },
         )
       : undefined;
@@ -927,7 +923,6 @@ export class JobManager {
           credentialsEnabled,
           totpSetupEnabled: totpSetup,
           passkeysEnabled: !!desktop && passkeysAvailable(this.runtime, job.assistantId),
-          jevEnabled: customTools.some((tool) => tool.name === "jev_browser"),
           knowledgeNames: knowledge.map((collection) => collection.name),
           // 任务也看得到名下已有的应用：「## 应用」一节和助手那边同一份
           apps: this.runtime.apps.manageable(job.assistantId),

@@ -23,7 +23,6 @@ import { checkImageSettings, normalizeImageSettings } from "./image.ts";
 import { checkEmbeddingSettings, normalizeEmbeddingSettings } from "./embedding.ts";
 import { checkThinkingMap, isThinkingLevel } from "./models.ts";
 import { normalizeThinkingMap } from "../../shared/thinking.ts";
-import { normalizeImagePrune } from "./image-prune.ts";
 import type { ModelScores } from "../../shared/types.ts";
 import { createDefaultMemoryAdapters, memoryRegistry, MemoryRegistry } from "./memory/registry.ts";
 import { checkProvider } from "./providers.ts";
@@ -253,7 +252,6 @@ function normalizeModels(raw: unknown, base: ModelSettings): ModelSettings {
     ...(input.thinkingChoice === "auto" || input.thinkingChoice === "fixed" ? { thinkingChoice: input.thinkingChoice } : {}),
     ...(input.compaction === "basic" ? { compaction: "basic" } : {}),
     ...(thinking ? { thinking } : {}),
-    imagePrune: normalizeImagePrune(input.imagePrune),
   };
 }
 
@@ -655,18 +653,6 @@ export class SettingsStore {
     if (models.vision !== undefined && models.vision !== null && (typeof models.vision !== "object" || Array.isArray(models.vision))) {
       throw new Error("视图模型配置格式无效。");
     }
-    if (models.imagePrune !== undefined) {
-      const imagePrune = models.imagePrune as unknown;
-      if (!imagePrune || typeof imagePrune !== "object" || Array.isArray(imagePrune)) {
-        throw new Error("历史图片瘦身配置格式无效。");
-      }
-      const raw = imagePrune as Record<string, unknown>;
-      if (raw.enabled !== undefined && typeof raw.enabled !== "boolean") throw new Error("历史图片瘦身开关无效。");
-      if (raw.keep !== undefined && (typeof raw.keep !== "number" || !Number.isFinite(raw.keep))) throw new Error("历史图片瘦身保留张数无效。");
-      if (raw.models !== undefined && (!Array.isArray(raw.models) || raw.models.some((ref) => typeof ref !== "string"))) {
-        throw new Error("历史图片瘦身生效模型格式无效。");
-      }
-    }
     const nextBackground = mergeBackgroundModels(current.models, models);
     const merged = normalize(
       {
@@ -684,9 +670,6 @@ export class SettingsStore {
           thinkingChoice: models.thinkingChoice ?? current.models.thinkingChoice,
           compaction: models.compaction ?? current.models.compaction,
           ...((models.thinking ?? current.models.thinking) ? { thinking: models.thinking ?? current.models.thinking } : {}),
-          imagePrune: models.imagePrune !== undefined
-            ? { ...(current.models.imagePrune ?? {}), ...(models.imagePrune as unknown as Record<string, unknown>) }
-            : current.models.imagePrune,
         },
         // image / providers 不在这份补丁里（各走自己的接口），别把它们冲回默认
         image: current.image,

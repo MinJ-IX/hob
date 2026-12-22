@@ -105,7 +105,6 @@ import type {
 import type { AssistantSkill } from "../../shared/skills.ts";
 import type { KnowledgeCollection, KnowledgeEntry, KnowledgeGroup } from "../../shared/knowledge.ts";
 import { defaultSearch, type SearchProviderName, type SearchSettings } from "../../shared/search.ts";
-import type { JevSettings } from "../../shared/jev.ts";
 import { ApiError, realApi, type AvatarDesignInput, type AvatarDesignRole, type FeedPost, type FeedWatchView, type HobApi } from "./api.ts";
 import type { AssistantWebhookLimitResult, WebhookCredential, WebhookInput, WebhookPatch, WebhookReceipt, WebhookView, WebhooksView } from "../../shared/webhooks.ts";
 import { applyDelta, ITEM_LIMIT, mergeItems } from "./merge.ts";
@@ -1406,11 +1405,6 @@ export async function testImage(body: {
     return { ok: false, error: t("生成测试图片的请求失败：{error}", { error: errText(e) }) };
   }
 }
-
-/* ---------------- 浏览器模型（Jev） ---------------- */
-
-export const loadJev = () => api.jev();
-export const saveJev = (revision: number, settings: JevSettings, apiKey?: string, textApiKey?: string) => api.putJev(revision, settings, apiKey, textApiKey);
 
 /* ---------------- 记忆 ---------------- */
 

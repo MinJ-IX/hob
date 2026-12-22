@@ -155,7 +155,6 @@ import {
 import { PageHead, Group, PalettePicker, SaveRow, Seg, LinkRow, SetNavHead, SubBack, UpdateDot, availableVersion } from "./SettingsParts.tsx";
 import { MEMORY_PROVIDER_PANELS, getMemoryProviderPanel } from "./memory/registry.ts";
 import { AppsSettingsSection } from "./AppsSettings.tsx";
-import { JevSettings } from "./JevSettings.tsx";
 import { WebhooksSection } from "./WebhooksSettings.tsx";
 import { StorageBackupSettingsSection } from "./StorageBackupSettings.tsx";
 import { AvatarPicker } from "./AvatarPicker.tsx";
@@ -3424,22 +3423,6 @@ function ModelsHome({ view, providerNames = {} }: { view: ModelsView; providerNa
   const providers = useApp().settings.settings.providers;
   const { models, save, roles, feedback } = useModelSettings();
   const compactionMode = compactionModeOf(models);
-  const imagePrune = models.imagePrune ?? { enabled: false, keep: 3, models: [] };
-  const [imageKeepText, setImageKeepText] = useState(String(imagePrune.keep));
-  useEffect(() => { setImageKeepText(String(imagePrune.keep)); }, [imagePrune.keep]);
-  const saveImagePrune = (
-    patch: Partial<typeof imagePrune> | ((current: typeof imagePrune) => Partial<typeof imagePrune>),
-  ) => void feedback.save((current) => {
-    const prev = current.models.imagePrune ?? { enabled: false, keep: 3, models: [] };
-    const next = typeof patch === "function" ? patch(prev) : patch;
-    return { models: { imagePrune: { enabled: prev.enabled, keep: prev.keep, models: prev.models, ...next } } };
-  });
-  const commitImageKeep = () => {
-    const parsed = Math.round(Number(imageKeepText));
-    const keep = Number.isFinite(parsed) ? Math.min(20, Math.max(1, parsed)) : imagePrune.keep;
-    setImageKeepText(String(keep));
-    if (keep !== imagePrune.keep) saveImagePrune({ keep });
-  };
   const compactionBasic = compactionMode === "basic";
   const byRef = new Map(view.models.map((model) => [model.ref, model]));
   const providerLabel = (providerId?: string) => (providerId ? providerNames[providerId] ?? providerId : "");
@@ -3613,79 +3596,6 @@ function ModelsHome({ view, providerNames = {} }: { view: ModelsView; providerNa
         </div>
         <div className="note">{t("助手分派任务时，按用途说明在可用模型中选择。")}</div>
       </Group>
-
-      <Group>
-        <div className="lbl">{t("历史图片瘦身")}</div>
-        <div className="group-card settings-card">
-          <div className="mline">
-            <span className="k">{t("开关")}</span>
-            <span className="vals">
-              <Seg
-                items={[{ key: "off", label: t("关闭") }, { key: "on", label: t("开启") }]}
-                value={imagePrune.enabled ? "on" : "off"}
-                onChange={(key) => saveImagePrune({ enabled: key === "on" })}
-              />
-            </span>
-          </div>
-          <div className="mline">
-            <span className="k">{t("保留最近几张")}</span>
-            <span className="vals">
-              <input
-                type="number"
-                min={1}
-                max={20}
-                value={imageKeepText}
-                disabled={!imagePrune.enabled}
-                aria-label={t("保留最近几张")}
-                onChange={(e) => setImageKeepText(e.target.value)}
-                onBlur={commitImageKeep}
-                onKeyDown={(e) => { if (e.key === "Enter") commitImageKeep(); }}
-              />
-            </span>
-          </div>
-        </div>
-        <div className="note">{t("发请求前把更早的历史图片换成文字占位，只留最近几张，会话记录不动。")}</div>
-        <div className="lbl">{t("生效模型")}</div>
-        <div className="group-card settings-card">
-          {models.roster.length ? models.roster.map((entry) => {
-            const checked = imagePrune.models.includes(entry.ref);
-            return (
-              <label className="hob-row setting-row" key={entry.ref}>
-                <input
-                  type="checkbox"
-                  className="rcheck"
-                  checked={checked}
-                  onChange={(e) => saveImagePrune((prev) => ({
-                    models: e.target.checked
-                      ? (prev.models.includes(entry.ref) ? prev.models : [...prev.models, entry.ref])
-                      : prev.models.filter((ref) => ref !== entry.ref),
-                  }))}
-                />
-                <div className="rmain"><div className="rname">{byRef.get(entry.ref)?.name ?? entry.ref}</div></div>
-              </label>
-            );
-          }) : <Empty>{t("尚无可用模型")}</Empty>}
-          {imagePrune.models.filter((ref) => !models.roster.some((entry) => entry.ref === ref)).map((ref) => (
-            <label className="hob-row setting-row" key={ref}>
-              <input
-                type="checkbox"
-                className="rcheck"
-                checked
-                onChange={(e) => {
-                  if (!e.target.checked) saveImagePrune((prev) => ({ models: prev.models.filter((item) => item !== ref) }));
-                }}
-              />
-              <div className="rmain">
-                <div className="rname">{byRef.get(ref)?.name ?? ref}</div>
-                <div className="rprov">{t("不在可用模型")}</div>
-              </div>
-            </label>
-          ))}
-        </div>
-        <div className="note">{t("不选 = 全部模型；选中的模型才生效。")}</div>
-      </Group>
-
-      <JevSettings />
     </>
   );
 }

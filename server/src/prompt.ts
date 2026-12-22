@@ -35,8 +35,6 @@ export interface PromptSettings {
   totpSetupEnabled?: boolean;
   /** 这个会话能不能用通行密钥（云桌面开着，有一个声明了能存取通行密钥的凭据插件；开关开不开都算，关着时 Hob 会说明开关在哪） */
   passkeysEnabled?: boolean;
-  /** 浏览器模型（Jev）是否开启且当前有 jev_browser 工具：只在开关打开时多一行提示，关闭时提示词完全不变 */
-  jevEnabled?: boolean;
   /** 在哪个群里说话：提示词把「一对一」那段换成群里的规矩 */
   group?: Group;
   /** 在哪个助手话题里说话：规则一节列出合成后的话题规则 */
@@ -197,7 +195,6 @@ export function desktopPromptLines(options: {
   credentialsEnabled?: boolean;
   totpSetupEnabled?: boolean;
   passkeysEnabled?: boolean;
-  jevEnabled?: boolean;
 }): string[] {
   const exec = options.abilities?.exec !== false;
   const write = options.abilities?.write !== false;
@@ -231,10 +228,7 @@ export function desktopPromptLines(options: {
     ? `${screenReason}每个助手默认有主屏，你和任务可按需使用不同屏幕：日常浏览和延续已有页面留在主屏；并行互不干扰、一次性干净环境或临时换号用临时屏（desktop_screen 或 start_job 的 desktop），任务或会话结束会自动销毁屏幕并清空文件，${write ? "要保留的文件结束前先用 desktop_files 拉回本机" : "需要保留的文件注意提前保存"}；需要跨多轮和多次任务保留账号、标签页或桌面软件的工作区，用长期屏。默认共享登录会在同容器的共享屏幕间同步 Cookie；需要单独账号或避免串号时在建屏时设为独立登录（创建后不可改，不参与同步，也不继承「以后都允许」，每次仅单次允许，同屏同账号两步登录仍保留短时复用）。同容器内所有屏幕和进程共用容器权限与 /data，独立登录只是浏览器登录态隔离，不是进程或磁盘安全隔离。文件区、软件安装持久化、部署权限和旧镜像提示见技能「Hob 使用手册」（hob-guide）的云桌面与填写登录一篇。`
     : `${screenReason}日常操作沿用分配到的屏幕或主屏；需要并行隔离、一次性干净环境或临时换号时，可用 desktop_screen 为本任务新建临时屏，或切换到同助手已有的长期屏（任务不能新建或删除长期屏，也不能操作其他任务的屏幕）。临时屏会在任务结束时自动销毁并清空文件，${write ? "需要保留的下载或产出结束前先用 desktop_files 拉回本机" : "需要保留的下载或产出注意提前处理"}。默认共享登录会在同容器的共享屏幕间同步 Cookie；建屏时设为独立登录则创建后不可改，不参与同步，也不继承「以后都允许」（每次仅单次允许，同屏同账号两步登录仍保留短时复用）。同容器内所有屏幕和进程共用容器权限与 /data，独立登录只是浏览器登录态隔离，不是进程或磁盘安全隔离。文件区、软件安装持久化、部署权限和旧镜像提示见技能「Hob 使用手册」（hob-guide）的云桌面与填写登录一篇。`;
 
-  const jevLine = options.jevEnabled
-    ? "浏览器模型（Jev）已开启：云桌面网页上的具体操作先用 jev_browser 交给 Jev 第一层小模型跑（它在当前页面观察→选择→执行，默认最多 60 步）。它报完成时你要核对当前页面再给用户最终答复；它报受阻、出错或步数用完时，已把做过的步骤和当前页面交回给你，你接着用 playwright-cli 或其他现有浏览器工具完成，不要从头重来。登录、付款、发消息等需要用户确认的事不要交给它。"
-    : undefined;
-  return [capabilityLine, screenLine, login, ...(jevLine ? [jevLine] : [])];
+  return [capabilityLine, screenLine, login];
 }
 
 /**
@@ -477,7 +471,6 @@ export function buildSystemPrompt(store: Store, assistantId: string, settings: P
     credentialsEnabled: settings.credentialsEnabled,
     totpSetupEnabled: settings.totpSetupEnabled,
     passkeysEnabled: settings.passkeysEnabled,
-    jevEnabled: settings.jevEnabled,
   }));
   if (settings.searchEnabled) lines.push("需要最新的信息，或者要核实一个说法，用 web_search 查，用到的结论附上来源。");
   if (settings.imageEnabled) lines.push("用户需要图片，用 generate_image 生成，生成后会显示在对话里。");
@@ -618,7 +611,6 @@ export function buildWorkerPrompt(store: Store, jobId: string, settings: PromptS
     credentialsEnabled: settings.credentialsEnabled,
     totpSetupEnabled: settings.totpSetupEnabled,
     passkeysEnabled: settings.passkeysEnabled,
-    jevEnabled: settings.jevEnabled,
   }));
   if (settings.knowledgeNames?.length) lines.push(`能查的知识库：${settings.knowledgeNames.join("、")}。问到可能写在这些库里的内容，先用 search_knowledge 查；用到的内容照抄出处链接，库里没有就直说没有。`);
   if (settings.abilities) {

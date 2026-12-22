@@ -1336,10 +1336,6 @@ export class RouterManager {
             const current = this.store.assistant(assistant.id);
             return current ? current.abilities?.exec !== false : abilities.exec !== false;
           },
-          modelAssistant: () => {
-            const current = this.store.assistant(assistant.id) ?? assistant;
-            return assistantForPlace(this.store, current, place, this.runtime.models, this.runtime.settings.settings.models);
-          },
         },
       );
       await state.desktop.preparePlaywrightCli();
@@ -1455,7 +1451,6 @@ export class RouterManager {
           // 和工具清单一致：有 save_2fa_secret 才讲开启两步验证怎么做
           totpSetupEnabled: tools.some((tool) => tool.name === "save_2fa_secret"),
           passkeysEnabled: desktopEnabled && passkeysAvailable(this.runtime, assistant.id),
-          jevEnabled: tools.some((tool) => tool.name === "jev_browser"),
           models: this.promptModels(assistant.id, place),
           skills: visibleSkills(this.runtime, assistant.id, group),
           thinkingChoice: this.runtime.settings.settings.models.thinkingChoice,
