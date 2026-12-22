@@ -17,12 +17,21 @@ WAIT only when the needed control is absent/disabled, or submitted results are s
 If Search/Submit is visible and the required fields are ready, CLICK it immediately.
 Recent WAIT actions are not evidence of loading. Prefer a useful visible control over WAIT.
 DONE requires visible evidence that ALL requirements are satisfied. If asked to open a result,
-a matching link is not enough. BLOCKED means no supported operation can make progress.`;
+a matching link is not enough. BLOCKED means no supported operation can make progress.
+Element marks: » = outside the viewport (CLICK/TYPE_TEXT will scroll it into view automatically),
+⊘ = covered by another element right now, ⊗ = disabled (shown for context, never a valid target).
+Scrolling the page is NOT a page change; use scroll_down/scroll_up to reveal more of the page.
+If you choose ⊘ or ⊗ the server rejects it without acting; pick an actionable target instead.
+When you choose DONE you may attach a deterministic verification check in answers.check:
+{"type":"url_contains"|"text_contains"|"element_exists"|"value_equals","value":"non-empty target string","target":"element id (e.g. e1) for value_equals"}.
+The server rejects DONE if that check does not hold and keeps working.`;
 
 export const JEV_TARGET = `Choose the best observed target if the next operation is the one specified in this question.
 Use the user's entire goal, field values, nearby text, and recent actions. This question chooses only
 a target for that operation; another question decides which operation to execute. Do not choose
-a field that already contains the requested value. Choose only an offered element index.`;
+a field that already contains the requested value. Choose only an offered element index.
+Never choose a target marked ⊘ (covered) or ⊗ (disabled); a target marked » (off-screen) is valid
+because the server scrolls it into view before acting.`;
 
 export const JEV_TEXT_VALUE = `Return a JSON object with exactly one key, text: the exact string to enter in the selected field.
 Infer the value from the original goal and field meaning, using current page context and history.
@@ -41,6 +50,17 @@ export interface JevHistoryItem {
   target?: string | null;
   probability?: number;
   confidence?: number;
+  latency_ms?: number;
+  action_ms?: number;
+  outcome?: string;
+  max_probability?: number;
+  note?: string;
+}
+
+export interface JevCheck {
+  type: "url_contains" | "text_contains" | "element_exists" | "value_equals";
+  value?: string;
+  target?: string;
 }
 
 export interface JevElement {
@@ -53,6 +73,9 @@ export interface JevElement {
   expanded?: unknown;
   operations: string[];
   options?: Array<{ index: string; label: string; value: string }>;
+  in_viewport?: boolean;
+  covered?: boolean;
+  disabled?: boolean;
 }
 
 export interface JevActionSpace {
@@ -86,6 +109,9 @@ export function actionSpace(actions: JevAction[]): JevActionSpace {
         operations: [],
       };
       for (const key of ["role", "value", "checked", "selected", "expanded"] as const) {
+        if (action[key] !== undefined) (element as unknown as Record<string, unknown>)[key] = action[key];
+      }
+      for (const key of ["in_viewport", "covered", "disabled"] as const) {
         if (action[key] !== undefined) (element as unknown as Record<string, unknown>)[key] = action[key];
       }
       if (action.kind === "select") {
@@ -152,6 +178,36 @@ export interface JevDecision {
   usage: unknown;
   latency_ms: number;
   request: unknown;
+  check?: JevCheck;
+}
+
+const JEV_CHECK_TYPES = new Set(["url_contains", "text_contains", "element_exists", "value_equals"]);
+
+/** 解析决策附带的确定性 DONE 核对条件；空值/缺值/未知类型一律当作没有 check。 */
+export function parseJevCheck(raw: unknown): JevCheck | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.type !== "string" || !JEV_CHECK_TYPES.has(obj.type)) return undefined;
+  if (typeof obj.value !== "string" || !obj.value.trim()) return undefined;
+  const check: JevCheck = { type: obj.type as JevCheck["type"], value: obj.value.trim() };
+  if (typeof obj.target === "string" && obj.target.trim()) check.target = obj.target.trim();
+  return check;
+}
+
+/** 元素表里的标记：» 视口外，⊘ 被遮挡，⊗ disabled。 */
+export function actionMarks(action: Pick<JevAction, "in_viewport" | "covered" | "disabled">): string {
+  let marks = "";
+  if (action.in_viewport === false) marks += " »";
+  if (action.covered === true) marks += " ⊘";
+  if (action.disabled === true) marks += " ⊗";
+  return marks;
+}
+
+/** 单行元素表条目：`[e12] button "Search" »`。 */
+export function describeJevTarget(action: JevAction): string {
+  const label = action.label.split(" → ")[0];
+  const role = action.role ? `${action.role} ` : "";
+  return `${role}"${label}"${actionMarks(action)}`;
 }
 
 export interface JevDecisionConfig {
@@ -159,23 +215,33 @@ export interface JevDecisionConfig {
   apiKey: string;
   model: string;
   fetchImpl?: typeof fetch;
+  /**
+   * 本次请求可用的剩余毫秒（总时长预算联动），缺省 75000ms。
+   * 单次 HTTP 尝试最多 25s；仅在 429/529/503 时最多重试 3 次（带退避），
+   * 网络异常或其它 HTTP 错误立即抛出，不重试。
+   */
+  timeoutMs?: number;
 }
 
-async function postJson(url: string, key: string, body: unknown, fetchImpl: typeof fetch = fetch): Promise<any> {
+async function postJson(url: string, key: string, body: unknown, fetchImpl: typeof fetch = fetch, timeoutMs?: number): Promise<any> {
+  const deadline = Date.now() + Math.max(1, timeoutMs ?? 75_000);
   for (let attempt = 0; attempt < 3; attempt += 1) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw new Error("Model request timed out; no action executed.");
     let response: Response;
     try {
       response = await fetchImpl(url, {
         method: "POST",
         headers: { Authorization: `Bearer ${key}`, "content-type": "application/json" },
         body: JSON.stringify(body),
-        signal: AbortSignal.timeout(25_000),
+        signal: AbortSignal.timeout(Math.min(25_000, Math.max(1, remaining))),
       });
     } catch {
       throw new Error("Model connection failed; no action executed.");
     }
     if ([429, 529, 503].includes(response.status) && attempt < 2) {
-      await new Promise((resolve) => setTimeout(resolve, 500 * 2 ** attempt));
+      const wait = Math.min(500 * 2 ** attempt, Math.max(0, deadline - Date.now()));
+      if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
       continue;
     }
     if (response.status >= 400) {
@@ -193,6 +259,18 @@ export async function chooseJevAction(
   history: JevHistoryItem[],
 ): Promise<JevDecision> {
   const { elements, targets, controls } = actionSpace(state.actions);
+  const stats = state.stats ?? {
+    total: state.actions.filter((a) => a.node !== undefined).length,
+    offscreen: state.actions.filter((a) => a.node !== undefined && a.in_viewport === false).length,
+    covered: state.actions.filter((a) => a.node !== undefined && a.covered === true).length,
+    disabled: state.actions.filter((a) => a.node !== undefined && a.disabled === true).length,
+  };
+  const header = [
+    `URL: ${state.url}`,
+    `Title: ${state.title}`,
+    `Scroll: x=${state.scroll?.x ?? 0} y=${state.scroll?.y ?? 0} / height=${state.scroll?.height ?? state.h}`,
+    `Elements: total=${stats.total} offscreen=${stats.offscreen} covered=${stats.covered} disabled=${stats.disabled} omitted=${state.omitted_actions}`,
+  ].join("\n");
   const labels: Record<string, string> = {
     CLICK: "Click an element, button, menu option, autocomplete suggestion, or calendar day.",
     TYPE_TEXT: "Enter or replace text in an editable field. A small LLM will supply the value from the goal.",
@@ -201,7 +279,7 @@ export async function chooseJevAction(
   const operations: Record<string, string> = {};
   for (const key of Object.keys(targets)) operations[key] = labels[key] ?? key;
   for (const [key, action] of Object.entries(controls)) operations[key] = action.label;
-  operations.DONE = "Every requirement is visibly satisfied.";
+  operations.DONE = "Every requirement is visibly satisfied. Optionally include a deterministic check in answers.check: {\"type\":\"url_contains\"|\"text_contains\"|\"element_exists\"|\"value_equals\",\"value\":\"non-empty target\",\"target\":\"element id (e.g. e1) for value_equals\"}; DONE is rejected while the check fails.";
   operations.BLOCKED = "No supported operation can progress.";
   const questions: Record<string, unknown> = {
     operation: {
@@ -214,10 +292,10 @@ export async function chooseJevAction(
     const criteria: Record<string, unknown> = {};
     for (const [index, action] of Object.entries(candidates)) {
       const item: Record<string, unknown> = {
-        element: `[${index}] ${action.label}`,
+        element: `[e${index}] ${describeJevTarget(action)}`,
         current_value: action.current_value ?? action.value ?? "",
       };
-      for (const key of ["role", "checked", "selected", "expanded"] as const) {
+      for (const key of ["role", "checked", "selected", "expanded", "in_viewport", "covered", "disabled"] as const) {
         if (action[key] !== undefined) item[key] = action[key];
       }
       criteria[index] = item;
@@ -231,19 +309,28 @@ export async function chooseJevAction(
   const body = {
     model: config.model,
     state: {
-      page: { url: state.url, title: state.title, text: state.text },
+      page: {
+        url: state.url,
+        title: state.title,
+        text: state.text,
+        header,
+        scroll: state.scroll,
+        stats,
+        omitted_actions: state.omitted_actions,
+      },
       elements,
       recent_actions: history.slice(-10).map((entry) => ({
         action: entry.action,
         kind: entry.kind,
         text: entry.text,
         page_changed: entry.page_changed,
+        note: entry.note,
       })),
     },
     questions,
   };
   const started = Date.now();
-  const result = await postJson(config.endpointUrl, config.apiKey, body, config.fetchImpl) as {
+  const result = await postJson(config.endpointUrl, config.apiKey, body, config.fetchImpl, config.timeoutMs) as {
     answers?: Record<string, unknown>;
     model?: string;
     usage?: unknown;
@@ -280,6 +367,7 @@ export async function chooseJevAction(
     usage: result.usage ?? {},
     latency_ms: Date.now() - started,
     request: body,
+    check: parseJevCheck((result.answers as Record<string, unknown> | undefined)?.check ?? (result as { check?: unknown }).check),
   };
 }
 
@@ -311,6 +399,8 @@ export interface JevTextConfig {
   model: string;
   apiKey: string;
   fetchImpl?: typeof fetch;
+  /** 本次请求可用的剩余毫秒（总时长预算联动）。 */
+  timeoutMs?: number;
 }
 
 function parseFieldText(raw: string): string {
@@ -354,7 +444,7 @@ async function customFieldText(config: JevTextConfig, context: JevFieldContext):
           { role: "user", content: JSON.stringify(context) },
         ],
       }),
-      signal: AbortSignal.timeout(30_000),
+      signal: AbortSignal.timeout(Math.min(30_000, Math.max(1, config.timeoutMs ?? 30_000))),
     });
   } catch {
     throw new Error("Text helper connection failed; nothing typed.");
@@ -381,10 +471,11 @@ export async function generateJevFieldText(
   context: JevFieldContext,
   textConfig?: JevTextConfig,
   assistant?: Assistant,
+  timeoutMs?: number,
 ): Promise<JevTextFieldResult> {
   if (textConfig) {
     if (!textConfig.apiKey) throw new Error("Text helper API Key is missing; nothing typed.");
-    return customFieldText(textConfig, context);
+    return customFieldText({ ...textConfig, timeoutMs: Math.min(textConfig.timeoutMs ?? 30_000, timeoutMs ?? 30_000) }, context);
   }
   const pick = backgroundModelPick("assist", runtime.settings.settings.models, runtime.models, { assistant, maxThinking: "low" });
   if (!pick) throw new Error("TYPE_TEXT 需要可用的文本模型：请在「设置 → 模型 → 浏览器模型（Jev）」配置文本模型端点与模型名，或在「后台功能 → 辅助」配置辅助模型。");
@@ -400,7 +491,7 @@ export async function generateJevFieldText(
     {
       reasoning: pick.thinking,
       maxTokens: 512,
-      signal: AbortSignal.timeout(30_000),
+      signal: AbortSignal.timeout(Math.min(30_000, Math.max(1, timeoutMs ?? 30_000))),
       disableContinuation: true,
     } as unknown as Parameters<typeof piRuntime.completeSimple>[2],
   );

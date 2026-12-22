@@ -568,7 +568,7 @@ describe("Jev 第一层循环与交回主模型", () => {
     expect(retried.steps).toHaveLength(1);
   });
 
-  it("连续 3 步页面没有变化就停手交回主模型；select 未确认直接报错交回", async () => {
+  it("连续无变化达到上限就停手交回主模型；select 未确认直接报错交回", async () => {
     const driver = new FakeDriver([snapshot()]);
     const result = await runJevLoop({
       runtime: fakeRuntime,
@@ -579,7 +579,8 @@ describe("Jev 第一层循环与交回主模型", () => {
       choose: async () => decision("e1"),
     });
     expect(result.status).toBe("blocked");
-    expect(result.steps).toHaveLength(3);
+    expect(result.code).toBe("no_progress");
+    expect(result.steps).toHaveLength(12);
     expect(result.steps.every((step) => step.page_changed === false)).toBe(true);
 
     const selectDriver = new FakeDriver([snapshot({ actions: [{ id: "e1", kind: "select", label: "城市", node: 3, role: "combobox", value: "北京" }] })]);
