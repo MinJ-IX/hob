@@ -990,6 +990,7 @@ const FIELD_LABELS: Record<string, string> = {
   email: "推送联系邮箱",
   conversation: "默认对话模型",
   work: "默认任务模型",
+  vision: "视图模型",
   suggest: "推荐提问模型",
   thinkingChoice: "任务思考档选择",
   roster: "可用模型名单",
@@ -1454,6 +1455,7 @@ const MODELS_AREA: SettingsArea = {
       description:
         "对象 { assist?（辅助：推荐提问、首页推荐、话题自动起名、头像标志物、头像构思；默认跟随对话模型）, feed?（动态：动态生成与挑选判断；默认跟随任务执行模型）, upkeep?（整理：长对话压缩摘要、修复卡片；默认跟随当前会话模型）, proactive?（主动联系：定期巡检各处状态并主动联系；默认跟随对话模型） }；每项为 { ref: \"\" | \"provider/modelId\", thinking?: \"off|minimal|low|medium|high|xhigh|max\" }，ref 留空或传 null 表示恢复默认跟随",
     },
+    { name: "vision", label: "视图模型", type: "object", description: "可选 { ref: \"provider/modelId\", thinking?: \"off|minimal|low|medium|high|xhigh|max\" }；主模型（对话或任务）不支持图片输入时，先把图片交给视图模型转成文字描述；ref 留空或传 null 表示关闭（不启用）" },
     { name: "suggest", label: "推荐提问模型（旧字段）", type: "object", description: "旧字段，等同于 background.assist（辅助模型）；推荐改用 background" },
     { name: "thinkingChoice", label: "任务思考档选择", type: "enum", description: "auto（按任务选择）或 fixed（固定默认档）", options: ["auto", "fixed"] },
     { name: "compaction", label: "压缩方式", type: "enum", description: "smart（智能压缩：提前压缩长对话，先精简旧工具结果，用整理模型写摘要，闲置时自动整理）或 basic（基础压缩：上下文快满时才压缩，保留最近对话，用内置写法写摘要，不提前精简也不闲置整理）；改动对所有会话立即生效", options: ["smart", "basic"] },
@@ -1473,6 +1475,7 @@ const MODELS_AREA: SettingsArea = {
           upkeep: savedBackgroundModel(current, "upkeep") ?? { ref: "", thinking: "off" },
           proactive: savedBackgroundModel(current, "proactive") ?? { ref: "", thinking: "off" },
         },
+        vision: current.vision ?? { ref: "", thinking: "off" },
         thinkingChoice: current.thinkingChoice ?? "auto",
         compaction: current.compaction ?? "smart",
         roster: current.roster,
@@ -1500,6 +1503,7 @@ const MODELS_AREA: SettingsArea = {
       if ("conversation" in rest) modelPatch.conversation = rest.conversation as typeof current.conversation;
       if ("work" in rest) modelPatch.work = rest.work as typeof current.work;
       if ("background" in rest) modelPatch.background = rest.background as typeof current.background;
+      if ("vision" in rest) modelPatch.vision = rest.vision as typeof current.vision;
       if ("suggest" in rest) modelPatch.suggest = rest.suggest as typeof current.suggest;
       if ("thinkingChoice" in rest) modelPatch.thinkingChoice = rest.thinkingChoice as typeof current.thinkingChoice;
       if ("compaction" in rest) modelPatch.compaction = rest.compaction as typeof current.compaction;
@@ -1536,6 +1540,10 @@ const MODELS_AREA: SettingsArea = {
           changed.push(label);
           details.push(`${label}：${afterText}`);
         }
+      }
+      if ("vision" in modelPatch && (after.vision?.ref ?? "") !== (current.vision?.ref ?? "")) {
+        changed.push(labelOf("vision"));
+        details.push(`视图模型：${after.vision?.ref || "关闭"}`);
       }
       if ("thinkingChoice" in modelPatch && after.thinkingChoice !== current.thinkingChoice) {
         changed.push(labelOf("thinkingChoice"));

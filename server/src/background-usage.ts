@@ -1,4 +1,4 @@
-// 后台功能单独调一次模型的用量：推荐提问、首页推荐、话题起名、头像标志物这几处不走会话文件，
+// 后台功能单独调一次模型的用量：推荐提问、首页推荐、话题起名、头像标志物、视图模型这几处不走会话文件，
 // 服务商回的 usage 在这里追加一行（system/background-usage.jsonl），消耗页按来源分开算。
 // 动态用它自己的会话文件统计，主动联系是主对话里带 proactive 标记的一轮，都不进这个文件。
 import { appendFileSync, mkdirSync } from "node:fs";
@@ -8,7 +8,7 @@ import type { UsageSource } from "../../shared/types.ts";
 import { systemDir } from "./config.ts";
 
 /** 记在这个文件里的来源：都是单独调 completeSimple 的。 */
-export type BackgroundUsageSource = Extract<UsageSource, "chat" | "follow-up" | "home" | "topic-name" | "look" | "avatar-cast">;
+export type BackgroundUsageSource = Extract<UsageSource, "chat" | "follow-up" | "home" | "topic-name" | "look" | "avatar-cast" | "vision">;
 
 export interface BackgroundUsageRecord {
   at: string;

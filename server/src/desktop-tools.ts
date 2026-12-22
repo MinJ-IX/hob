@@ -32,6 +32,7 @@ import {
 } from "./desktop-browser-ui.ts";
 type PageTargetIdentity = { targetId: string; openerId?: string; openerFrameId?: string; browserContextId?: string };
 import { hostsMatch, parseUrl, portOfUrl } from "./uri-match.ts";
+import { describeImages, formatVisionDescription } from "./vision.ts";
 import {
   deleteScreenFile,
   formatBytes,
@@ -1224,12 +1225,14 @@ export class DesktopToolSession {
             verifyCurrent();
             const filePath = saveScreenshot(value.png);
             const seesImages = typeof canSeeImages === "function" ? canSeeImages() : canSeeImages;
+            // 当前模型看不了图时，选了视图模型就让视图模型把截图转成文字描述
+            const described = seesImages ? undefined : await describeImages(this.runtime, this.assistantId, [{ type: "image" as const, data: value.png.toString("base64"), mimeType: "image/png" }]);
             const text = redactDesktopOutput(
               this.runtime,
               screen,
-              formatScreenshotResultText({ path: filePath, meta: value.meta, windowNote: value.windowNote, canSeeImages: seesImages, isRouter: this.router }),
+              formatScreenshotResultText({ path: filePath, meta: value.meta, windowNote: value.windowNote, canSeeImages: seesImages || described?.ok === true, isRouter: this.router }),
             );
-            if (!seesImages) return { content: [{ type: "text" as const, text }], details: undefined };
+            if (!seesImages) return { content: [{ type: "text" as const, text: described ? `${text}\n${formatVisionDescription(described)}` : text }], details: undefined };
             return { content: [{ type: "image" as const, data: value.png.toString("base64"), mimeType: "image/png" }, { type: "text" as const, text }], details: undefined };
           } catch (error) {
             const rawMessage = error instanceof Error ? error.message : String(error);

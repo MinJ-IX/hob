@@ -48,6 +48,7 @@ import { visibleSkills } from "./skills.ts";
 import { activityLabel, thinkingLine } from "./router-activity.ts";
 import { publicCardRecord } from "./cards.ts";
 import { imageContents } from "./jobs.ts";
+import { describeImages, formatVisionDescription } from "./vision.ts";
 import { nowBlock } from "./now.ts";
 import { allowedWorkspaceDirs, loadWorkspaceAgentsFile, resolveWorkspaceCwd, validateWorkspaceCwd } from "./workspace.ts";
 
@@ -248,10 +249,13 @@ interface PendingEvent {
 export type NewItem = Item extends infer T ? (T extends Item ? Omit<T, "id" | "at"> : never) : never;
 
 /** 自定义消息不会经过普通用户输入的图片缩放。无法内联的文件仍以路径交给接手助手。 */
-async function eventContent(text: string, files: string[] | undefined, model: AgentSession["model"], inlineFiles?: string[]) {
+async function eventContent(runtime: HobRuntime, assistantId: string, text: string, files: string[] | undefined, model: AgentSession["model"], inlineFiles?: string[]) {
   if (!files?.length) return text;
   const prompt = `${text}\n附件：${files.join("、")}`;
-  if (!model?.input.includes("image")) return prompt;
+  if (!model?.input.includes("image")) {
+    const described = await describeImages(runtime, assistantId, imageContents(inlineFiles ?? files));
+    return described ? `${prompt}\n\n${formatVisionDescription(described)}` : prompt;
+  }
   const images = [];
   for (const file of imageContents(inlineFiles ?? files)) {
     const image = await resizeImage(Buffer.from(file.data, "base64"), file.mimeType, model.inputLimits?.images?.resize).catch(() => null);
@@ -3136,7 +3140,7 @@ export class RouterManager {
         return false;
       }
       const prompt = `${nowBlock(this.runtime, assistantId, state.place)}\n\n[hob-event] ${body}${cardChanges.text}${memoryInitial}${knowledge}${memoryRecall}`;
-      const content = await eventContent(prompt, details?.files, session.model, this.safeImageFiles(details?.files));
+      const content = await eventContent(this.runtime, assistantId, prompt, details?.files, session.model, this.safeImageFiles(details?.files));
       const message = { customType: EVENT_TYPE, content, display: false, details };
       if (session.isStreaming) {
         // 上面几步等待的空当里用户的话先开了一轮：排在它后面，不插进那一轮中间，也不提前污染正在跑的用户回合
@@ -3630,8 +3634,13 @@ export class RouterManager {
     const state = this.routers.get(sessionKey(assistantId, { groupId }));
     if (!state?.session?.isStreaming) return false;
     const cardChanges = this.peekCardValueChanges(assistantId, { groupId });
-    const fullText = `${text}${cardChanges.text}`;
-    const images = state.session.model?.input.includes("image") ? imageContents(this.safeImageFiles(files)) : [];
+    let fullText = `${text}${cardChanges.text}`;
+    const seesImages = Boolean(state.session.model?.input.includes("image"));
+    const images = seesImages ? imageContents(this.safeImageFiles(files)) : [];
+    if (files.length && !seesImages) {
+      const described = await describeImages(this.runtime, assistantId, imageContents(this.safeImageFiles(files)));
+      if (described) fullText = `${fullText}\n\n${formatVisionDescription(described)}`;
+    }
     this.expirePendingApprovals(assistantId, { groupId });
     const unsubscribe = this.onUserReceived(state, fullText, () => {
       this.expirePendingApprovals(assistantId, { groupId });
@@ -3696,11 +3705,17 @@ export class RouterManager {
       if (state.memoryBootRefresh) await state.memoryBootRefresh;
       const memoryInitial = this.peekMemoryInitialContext(state);
       const cardChanges = this.peekCardValueChanges(state.assistantId, state.place);
-      const promptText = `${text}${cardChanges.text}${memoryInitial}${knowledge}${memoryRecall}`;
+      let promptText = `${text}${cardChanges.text}${memoryInitial}${knowledge}${memoryRecall}`;
       await this.applyConversationModel(state);
       await this.refreshTools(state);
-      // 对话模型能看图就把图片直接给它（路径照样写在「附件」里，派任务时还能交出去）；看不了图就只有路径
-      const images = options.files?.length && state.session!.model?.input.includes("image") ? imageContents(this.safeImageFiles(options.files)) : [];
+      // 对话模型能看图就把图片直接给它（路径照样写在「附件」里，派任务时还能交出去）；看不了图就只有路径，
+      // 选了视图模型时先把图片交给它转成文字描述接在后面
+      const seesImages = Boolean(state.session!.model?.input.includes("image"));
+      const images = options.files?.length && seesImages ? imageContents(this.safeImageFiles(options.files)) : [];
+      if (options.files?.length && !seesImages) {
+        const described = await describeImages(this.runtime, state.assistantId, imageContents(this.safeImageFiles(options.files)));
+        if (described) promptText = `${promptText}\n\n${formatVisionDescription(described)}`;
+      }
       const isStreaming = Boolean(state.session!.isStreaming);
       const receivedCallback = isStreaming && options.expirePendingApprovals
         ? () => {
