@@ -18,6 +18,7 @@ export const settingsEn: Record<string, TranslationEntry> = {
   "历史图片瘦身": "History image pruning",
   "保留最近几张": "Images to keep",
   "生效模型": "Applies to models",
+  "不在可用模型": "Not in available models",
   "尚无可用模型": "No available models",
   "发请求前把更早的历史图片换成文字占位，只留最近几张，会话记录不动。": "Before sending a request, replace older history images with text placeholders and keep only the most recent ones; the session record stays unchanged.",
   "不选 = 全部模型；选中的模型才生效。": "Leave all unchecked to apply to every model; only checked models are affected.",

@@ -3427,8 +3427,12 @@ function ModelsHome({ view, providerNames = {} }: { view: ModelsView; providerNa
   const imagePrune = models.imagePrune ?? { enabled: false, keep: 3, models: [] };
   const [imageKeepText, setImageKeepText] = useState(String(imagePrune.keep));
   useEffect(() => { setImageKeepText(String(imagePrune.keep)); }, [imagePrune.keep]);
-  const saveImagePrune = (patch: Partial<typeof imagePrune>) => save({
-    imagePrune: { enabled: imagePrune.enabled, keep: imagePrune.keep, models: imagePrune.models, ...patch },
+  const saveImagePrune = (
+    patch: Partial<typeof imagePrune> | ((current: typeof imagePrune) => Partial<typeof imagePrune>),
+  ) => void feedback.save((current) => {
+    const prev = current.models.imagePrune ?? { enabled: false, keep: 3, models: [] };
+    const next = typeof patch === "function" ? patch(prev) : patch;
+    return { models: { imagePrune: { enabled: prev.enabled, keep: prev.keep, models: prev.models, ...next } } };
   });
   const commitImageKeep = () => {
     const parsed = Math.round(Number(imageKeepText));
@@ -3651,16 +3655,32 @@ function ModelsHome({ view, providerNames = {} }: { view: ModelsView; providerNa
                   type="checkbox"
                   className="rcheck"
                   checked={checked}
-                  onChange={(e) => saveImagePrune({
+                  onChange={(e) => saveImagePrune((prev) => ({
                     models: e.target.checked
-                      ? [...imagePrune.models, entry.ref]
-                      : imagePrune.models.filter((ref) => ref !== entry.ref),
-                  })}
+                      ? (prev.models.includes(entry.ref) ? prev.models : [...prev.models, entry.ref])
+                      : prev.models.filter((ref) => ref !== entry.ref),
+                  }))}
                 />
                 <div className="rmain"><div className="rname">{byRef.get(entry.ref)?.name ?? entry.ref}</div></div>
               </label>
             );
           }) : <Empty>{t("尚无可用模型")}</Empty>}
+          {imagePrune.models.filter((ref) => !models.roster.some((entry) => entry.ref === ref)).map((ref) => (
+            <label className="hob-row setting-row" key={ref}>
+              <input
+                type="checkbox"
+                className="rcheck"
+                checked
+                onChange={(e) => {
+                  if (!e.target.checked) saveImagePrune((prev) => ({ models: prev.models.filter((item) => item !== ref) }));
+                }}
+              />
+              <div className="rmain">
+                <div className="rname">{byRef.get(ref)?.name ?? ref}</div>
+                <div className="rprov">{t("不在可用模型")}</div>
+              </div>
+            </label>
+          ))}
         </div>
         <div className="note">{t("不选 = 全部模型；选中的模型才生效。")}</div>
       </Group>

@@ -211,6 +211,19 @@ describe("历史图片瘦身：pi.ts 请求包装层", () => {
       expect(imagesIn(captured)).toBe(2);
       expect(placeholdersIn(captured)).toBe(2);
 
+      // 压缩/分支摘要使用临时随机 sessionId：即使开关打开且模型匹配，也不瘦身
+      settings = { enabled: true, keep: 2, models: [] };
+      faux.setResponses([record]);
+      const summaryContext = { messages: opened.session.agent.state.messages };
+      const summaryStream = opened.session.agent.streamFunction(
+        faux.models[0] as never,
+        summaryContext as never,
+        { sessionId: "summary-random-session-id" } as never,
+      );
+      await (await Promise.resolve(summaryStream)).result();
+      expect(imagesIn(captured)).toBe(4);
+      expect(placeholdersIn(captured)).toBe(0);
+
       opened.session.dispose();
     } finally {
       rmSync(dir, { recursive: true, force: true });
