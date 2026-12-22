@@ -338,6 +338,40 @@ describe("Jev v2 驱动执行", () => {
     expect(notes[2]).toContain("e1");
   });
 
+  it("命中 triedNoChange 后重新观察发现页面异步变化则继续，不警告也不停手", async () => {
+    const oldSnap = snap();
+    const newSnap = snap({ url: "https://example.com/2", fingerprint: "fp2", title: "Page 2" });
+    let observes = 0;
+    let acts = 0;
+    const driver: JevDriver = {
+      async observe() {
+        observes += 1;
+        return observes <= 2 ? oldSnap : newSnap;
+      },
+      async fresh() { return true; },
+      async act() { acts += 1; },
+      async close() {},
+    };
+    const notes: Array<string | undefined> = [];
+    const result = await runJevLoop({
+      runtime,
+      assistantId: "assistant",
+      driver,
+      decision: baseDecision,
+      goal: "等异步更新",
+      choose: async (_c, s, _g, history) => {
+        notes.push(history.find((h) => h.action === "REPEATED_ACTION")?.note);
+        return s.url.endsWith("/2") ? decision("DONE") : decision("e1");
+      },
+    });
+    expect(result.status).toBe("done");
+    expect(result.code).toBe("done");
+    expect(acts).toBe(1);
+    expect(observes).toBeGreaterThanOrEqual(3);
+    expect(result.steps).toHaveLength(1);
+    expect(notes.every((note) => note === undefined)).toBe(true);
+  });
+
   it("页面真的变化后清空已试集合，同一 key 可再次执行；不同 key 不受影响", async () => {
     const twoActions: JevAction[] = [
       { id: "e1", kind: "click", label: "A", node: 1, in_viewport: true },
@@ -1078,6 +1112,64 @@ describeDom("Jev v2 真实 DOM（Chromium）", () => {
       } finally {
         await driver.close();
       }
+    } finally {
+      await browser.close();
+    }
+  }, 30_000);
+
+  it("慢加载新标签页：完整循环等待并接管新页，不记 no change、不触发 repeated_action", async () => {
+    const browser = await chromium.launch({ executablePath: "/usr/bin/chromium", args: ["--no-sandbox"] });
+    try {
+      const context = await browser.newContext();
+      await context.route("**/*", async (route) => {
+        const url = route.request().url();
+        if (url.endsWith("/new")) {
+          await new Promise((resolve) => setTimeout(resolve, 1200));
+          await route.fulfill({
+            status: 200,
+            contentType: "text/html",
+            body: "<!doctype html><html><head><title>New Page</title></head><body><button>NewButton</button><p>new page text</p></body></html>",
+          });
+        } else {
+          await route.fulfill({
+            status: 200,
+            contentType: "text/html",
+            body: '<!doctype html><html><head><title>Old Page</title></head><body><a href="https://example.test/new" target="_blank">Open slow new tab</a></body></html>',
+          });
+        }
+      });
+      const page = await context.newPage();
+      await page.goto("https://example.test/old");
+      const driver = await JevPageDriver.connect(page);
+      let calls = 0;
+      const result = await runJevLoop({
+        runtime,
+        assistantId: "assistant",
+        driver,
+        decision: baseDecision,
+        goal: "打开慢加载新标签页",
+        timeoutSec: 15,
+        choose: async (_c, s, _g, history) => {
+          calls += 1;
+          expect(history.some((h) => h.action === "REPEATED_ACTION")).toBe(false);
+          if (calls === 1) {
+            expect(s.url).toBe("https://example.test/old");
+            const link = s.actions.find((a) => a.label.includes("Open slow new tab"));
+            expect(link).toBeTruthy();
+            return decision(link!.id);
+          }
+          expect(s.url).toBe("https://example.test/new");
+          return decision("DONE");
+        },
+      });
+      expect(result.status).toBe("done");
+      expect(result.code).toBe("done");
+      expect(calls).toBe(2);
+      expect(result.steps).toHaveLength(1);
+      expect(result.steps[0].outcome).toBe("navigated");
+      expect(result.steps[0].page_changed).toBe(true);
+      expect(result.steps[0].new_tab).toBe(true);
+      expect(result.finalUrl).toBe("https://example.test/new");
     } finally {
       await browser.close();
     }

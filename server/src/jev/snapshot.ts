@@ -376,6 +376,8 @@ export interface JevDriver {
   close(): Promise<void>;
   /** 自上次调用以来是否切换到过新打开的标签页。 */
   consumeNewTab?(): boolean;
+  /** 点击后无变化时短暂等待新标签页出现并接管，超时返回 false。 */
+  waitForNewPage?(timeoutMs: number): Promise<boolean>;
 }
 
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -398,6 +400,7 @@ export class JevPageDriver implements JevDriver {
   private readonly context: ReturnType<Page["context"]> | undefined;
   private readonly onPage: (page: Page) => void;
   private pendingPages: Page[] = [];
+  private readonly knownPages = new Set<Page>();
   private newTabSwitched = false;
 
   constructor(page: Page, cdp: CDPSession) {
@@ -405,9 +408,16 @@ export class JevPageDriver implements JevDriver {
     this.cdp = cdp;
     const context = (page as { context?: () => ReturnType<Page["context"]> }).context?.();
     this.context = context;
+    this.knownPages.add(page);
+    try {
+      for (const existing of context?.pages?.() ?? []) this.knownPages.add(existing);
+    } catch {
+      /* ignore */
+    }
     this.onPage = (next: Page) => {
       if (this.closed || next === this.page) return;
-      this.pendingPages.push(next);
+      this.knownPages.add(next);
+      if (!this.pendingPages.includes(next)) this.pendingPages.push(next);
     };
     context?.on("page", this.onPage);
   }
@@ -423,20 +433,70 @@ export class JevPageDriver implements JevDriver {
     return switched;
   }
 
-  /** 接管 target=_blank 等新开的标签页：detach 旧 CDP，绑定最新新页，旧页保留不关。 */
+  private pageClosed(page: Page): boolean {
+    const maybeClosed = (page as { isClosed?: () => boolean }).isClosed;
+    if (typeof maybeClosed !== "function") return false;
+    try {
+      return page.isClosed();
+    } catch {
+      return true;
+    }
+  }
+
+  /** 事件可能漏掉：用 context.pages() 兜底补记构造之后新出现的页面。 */
+  private collectPendingPages(): void {
+    if (!this.context || typeof this.context.pages !== "function") return;
+    let pages: Page[];
+    try {
+      pages = this.context.pages();
+    } catch {
+      return;
+    }
+    for (const page of pages) {
+      if (page === this.page) continue;
+      if (this.knownPages.has(page)) continue;
+      this.knownPages.add(page);
+      if (!this.pendingPages.includes(page)) this.pendingPages.push(page);
+    }
+  }
+
+  /** 接管 target=_blank 等新开的标签页：从后往前挑第一个活页，先建新 CDP 成功再切，旧页保留不关。 */
   private async adoptPendingPage(): Promise<boolean> {
-    if (!this.pendingPages.length) return false;
-    const next = this.pendingPages[this.pendingPages.length - 1];
+    this.collectPendingPages();
+    while (this.pendingPages.length) {
+      const candidate = this.pendingPages.pop() as Page;
+      if (candidate === this.page || this.pageClosed(candidate)) continue;
+      let nextCdp: CDPSession;
+      try {
+        nextCdp = await candidate.context().newCDPSession(candidate);
+      } catch {
+        // 新页绑定失败时保留旧页会话，继续尝试更早的新页。
+        continue;
+      }
+      const previous = this.cdp;
+      this.page = candidate;
+      this.cdp = nextCdp;
+      this.newTabSwitched = true;
+      this.pendingPages = [];
+      await previous.detach().catch(() => {});
+      return true;
+    }
     this.pendingPages = [];
-    if (next === this.page) return false;
-    const maybeClosed = (next as { isClosed?: () => boolean }).isClosed;
-    if (typeof maybeClosed === "function" && next.isClosed()) return false;
-    const previous = this.cdp;
-    await previous.detach().catch(() => {});
-    this.page = next;
-    this.cdp = await next.context().newCDPSession(next);
-    this.newTabSwitched = true;
-    return true;
+    return false;
+  }
+
+  async waitForNewPage(timeoutMs: number): Promise<boolean> {
+    if (this.closed) return false;
+    const deadline = Date.now() + Math.max(0, timeoutMs);
+    while (true) {
+      this.collectPendingPages();
+      if (this.pendingPages.some((page) => page !== this.page && !this.pageClosed(page))) {
+        if (await this.adoptPendingPage()) return true;
+      }
+      const left = deadline - Date.now();
+      if (left <= 0) return false;
+      await delay(Math.min(50, left));
+    }
   }
 
   async close(): Promise<void> {
@@ -525,6 +585,9 @@ export class JevPageDriver implements JevDriver {
       await this.settleAfterInput(action);
     }
     await this.adoptPendingPage();
+    if (this.pageClosed(this.page)) {
+      throw new Error("Current page was closed and no live tab is available to take over.");
+    }
     for (let attempt = 0; attempt < OBSERVE_RETRY_ATTEMPTS; attempt += 1) {
       try {
         const info = await this.evaluate(JEV_SNAPSHOT_SCRIPT) as Omit<JevSnapshot, "fingerprint" | "actions"> & { actions: JevAction[] } | null;
