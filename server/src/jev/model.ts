@@ -17,12 +17,18 @@ WAIT only when the needed control is absent/disabled, or submitted results are s
 If Search/Submit is visible and the required fields are ready, CLICK it immediately.
 Recent WAIT actions are not evidence of loading. Prefer a useful visible control over WAIT.
 DONE requires visible evidence that ALL requirements are satisfied. If asked to open a result,
-a matching link is not enough. BLOCKED means no supported operation can make progress.`;
+a matching link is not enough. BLOCKED means no supported operation can make progress.
+Element marks: » = outside the viewport (CLICK/TYPE_TEXT will scroll it into view automatically),
+⊘ = covered by another element right now, ⊗ = disabled (shown for context, never a valid target).
+Scrolling the page is NOT a page change; use scroll_down/scroll_up to reveal more of the page.
+If you choose ⊘ or ⊗ the server rejects it without acting; pick an actionable target instead.`;
 
 export const JEV_TARGET = `Choose the best observed target if the next operation is the one specified in this question.
 Use the user's entire goal, field values, nearby text, and recent actions. This question chooses only
 a target for that operation; another question decides which operation to execute. Do not choose
-a field that already contains the requested value. Choose only an offered element index.`;
+a field that already contains the requested value. Choose only an offered element index.
+Never choose a target marked ⊘ (covered) or ⊗ (disabled); a target marked » (off-screen) is valid
+because the server scrolls it into view before acting.`;
 
 export const JEV_TEXT_VALUE = `Return a JSON object with exactly one key, text: the exact string to enter in the selected field.
 Infer the value from the original goal and field meaning, using current page context and history.
@@ -41,6 +47,17 @@ export interface JevHistoryItem {
   target?: string | null;
   probability?: number;
   confidence?: number;
+  latency_ms?: number;
+  action_ms?: number;
+  outcome?: string;
+  max_probability?: number;
+  note?: string;
+}
+
+export interface JevCheck {
+  type: "url_contains" | "text_contains" | "element_exists" | "value_equals";
+  value?: string;
+  target?: string;
 }
 
 export interface JevElement {
@@ -53,6 +70,9 @@ export interface JevElement {
   expanded?: unknown;
   operations: string[];
   options?: Array<{ index: string; label: string; value: string }>;
+  in_viewport?: boolean;
+  covered?: boolean;
+  disabled?: boolean;
 }
 
 export interface JevActionSpace {
@@ -86,6 +106,9 @@ export function actionSpace(actions: JevAction[]): JevActionSpace {
         operations: [],
       };
       for (const key of ["role", "value", "checked", "selected", "expanded"] as const) {
+        if (action[key] !== undefined) (element as unknown as Record<string, unknown>)[key] = action[key];
+      }
+      for (const key of ["in_viewport", "covered", "disabled"] as const) {
         if (action[key] !== undefined) (element as unknown as Record<string, unknown>)[key] = action[key];
       }
       if (action.kind === "select") {
@@ -152,6 +175,36 @@ export interface JevDecision {
   usage: unknown;
   latency_ms: number;
   request: unknown;
+  check?: JevCheck;
+}
+
+const JEV_CHECK_TYPES = new Set(["url_contains", "text_contains", "element_exists", "value_equals"]);
+
+/** 解析决策附带的确定性 DONE 核对条件；格式不合法就当作没有 check。 */
+function parseJevCheck(raw: unknown): JevCheck | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.type !== "string" || !JEV_CHECK_TYPES.has(obj.type)) return undefined;
+  const check: JevCheck = { type: obj.type as JevCheck["type"] };
+  if (typeof obj.value === "string") check.value = obj.value;
+  if (typeof obj.target === "string") check.target = obj.target;
+  return check;
+}
+
+/** 元素表里的标记：» 视口外，⊘ 被遮挡，⊗ disabled。 */
+export function actionMarks(action: Pick<JevAction, "in_viewport" | "covered" | "disabled">): string {
+  let marks = "";
+  if (action.in_viewport === false) marks += " »";
+  if (action.covered === true) marks += " ⊘";
+  if (action.disabled === true) marks += " ⊗";
+  return marks;
+}
+
+/** 单行元素表条目：`[e12] button "Search" »`。 */
+export function describeJevTarget(action: JevAction): string {
+  const label = action.label.split(" → ")[0];
+  const role = action.role ? `${action.role} ` : "";
+  return `${role}"${label}"${actionMarks(action)}`;
 }
 
 export interface JevDecisionConfig {
@@ -193,6 +246,18 @@ export async function chooseJevAction(
   history: JevHistoryItem[],
 ): Promise<JevDecision> {
   const { elements, targets, controls } = actionSpace(state.actions);
+  const stats = state.stats ?? {
+    total: state.actions.filter((a) => a.node !== undefined).length,
+    offscreen: state.actions.filter((a) => a.node !== undefined && a.in_viewport === false).length,
+    covered: state.actions.filter((a) => a.node !== undefined && a.covered === true).length,
+    disabled: state.actions.filter((a) => a.node !== undefined && a.disabled === true).length,
+  };
+  const header = [
+    `URL: ${state.url}`,
+    `Title: ${state.title}`,
+    `Scroll: x=${state.scroll?.x ?? 0} y=${state.scroll?.y ?? 0} / height=${state.scroll?.height ?? state.h}`,
+    `Elements: total=${stats.total} offscreen=${stats.offscreen} covered=${stats.covered} disabled=${stats.disabled} omitted=${state.omitted_actions}`,
+  ].join("\n");
   const labels: Record<string, string> = {
     CLICK: "Click an element, button, menu option, autocomplete suggestion, or calendar day.",
     TYPE_TEXT: "Enter or replace text in an editable field. A small LLM will supply the value from the goal.",
@@ -214,10 +279,10 @@ export async function chooseJevAction(
     const criteria: Record<string, unknown> = {};
     for (const [index, action] of Object.entries(candidates)) {
       const item: Record<string, unknown> = {
-        element: `[${index}] ${action.label}`,
+        element: `[e${index}] ${describeJevTarget(action)}`,
         current_value: action.current_value ?? action.value ?? "",
       };
-      for (const key of ["role", "checked", "selected", "expanded"] as const) {
+      for (const key of ["role", "checked", "selected", "expanded", "in_viewport", "covered", "disabled"] as const) {
         if (action[key] !== undefined) item[key] = action[key];
       }
       criteria[index] = item;
@@ -231,13 +296,22 @@ export async function chooseJevAction(
   const body = {
     model: config.model,
     state: {
-      page: { url: state.url, title: state.title, text: state.text },
+      page: {
+        url: state.url,
+        title: state.title,
+        text: state.text,
+        header,
+        scroll: state.scroll,
+        stats,
+        omitted_actions: state.omitted_actions,
+      },
       elements,
       recent_actions: history.slice(-10).map((entry) => ({
         action: entry.action,
         kind: entry.kind,
         text: entry.text,
         page_changed: entry.page_changed,
+        note: entry.note,
       })),
     },
     questions,
@@ -280,6 +354,7 @@ export async function chooseJevAction(
     usage: result.usage ?? {},
     latency_ms: Date.now() - started,
     request: body,
+    check: parseJevCheck((result.answers as Record<string, unknown> | undefined)?.check ?? (result as { check?: unknown }).check),
   };
 }
 

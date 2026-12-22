@@ -6,13 +6,14 @@ import type { HobRuntime } from "../runtime.ts";
 import type { Assistant } from "../../../shared/types.ts";
 import { jevDecisionEndpoint } from "../../../shared/jev.ts";
 import { jevKey, jevSettings, jevTextKey } from "./config.ts";
-import { formatJevResult, JEV_DEFAULT_MAX_STEPS, JEV_MAX_MAX_STEPS, runJevLoop } from "./loop.ts";
+import { formatJevResult, JEV_DEFAULT_MAX_STEPS, JEV_DEFAULT_TIMEOUT_SEC, JEV_MAX_MAX_STEPS, runJevLoop } from "./loop.ts";
 
 export const JEV_BROWSER_TOOL_NAME = "jev_browser";
-export const JEV_BROWSER_DESCRIPTION = "把当前云桌面浏览器里一个具体、可验证的目标交给 Jev 第一层小模型执行：它在当前页面反复观察、选择操作并执行，直到完成、受阻或步数用完（默认 60 步，最多 120 步）。完成时会返回做过的步骤，你要核对页面后再给最终答复；受阻、出错或步数用完时会返回已执行步骤和当前页面，你接着用 playwright-cli 或其他现有浏览器工具完成，不要从头重来。登录、付款、发消息等需要用户确认或涉及账号密码的事不要交给它。";
+export const JEV_BROWSER_DESCRIPTION = "把当前云桌面浏览器里一个具体、可验证的目标交给 Jev 第一层小模型执行：它在当前页面反复观察、选择操作并执行，直到完成、受阻或预算用完（默认 60 步，最多 120 步，默认总时长 180 秒）。完成时会返回做过的步骤和页面证据，你要核对页面后再给最终答复；受阻、出错或预算用完时会返回已执行步骤、当前页面和诊断，你接着用 playwright-cli 或其他现有浏览器工具完成，不要从头重来。登录、付款、发消息等需要用户确认或涉及账号密码的事不要交给它。";
 export const JEV_BROWSER_PARAMETERS = Type.Object({
   goal: Type.String({ description: "要 Jev 在当前页面完成的明确目标，例如「在搜索框输入…并打开第一条结果」" }),
   max_steps: Type.Optional(Type.Integer({ minimum: 1, maximum: JEV_MAX_MAX_STEPS, description: `最多执行多少步，默认 ${JEV_DEFAULT_MAX_STEPS}` })),
+  timeout_sec: Type.Optional(Type.Integer({ minimum: 5, maximum: 1800, description: `总时长上限（秒），默认 ${JEV_DEFAULT_TIMEOUT_SEC}` })),
 });
 
 export async function runJevBrowser(
@@ -33,6 +34,9 @@ export async function runJevBrowser(
   const maxSteps = typeof params?.max_steps === "number" && Number.isFinite(params.max_steps)
     ? Math.max(1, Math.min(JEV_MAX_MAX_STEPS, Math.trunc(params.max_steps)))
     : JEV_DEFAULT_MAX_STEPS;
+  const timeoutSec = typeof params?.timeout_sec === "number" && Number.isFinite(params.timeout_sec)
+    ? Math.max(5, Math.min(1800, Math.trunc(params.timeout_sec)))
+    : JEV_DEFAULT_TIMEOUT_SEC;
   // 文本模型没单独存 Key 时，只允许同源端点复用决策模型的 Key，避免把 Key 发给别的域名。
   const sameOrigin = (a: string, b: string) => {
     try { return new URL(a).origin === new URL(b).origin; } catch { return false; }
@@ -59,6 +63,7 @@ export async function runJevBrowser(
     textConfig,
     goal,
     maxSteps,
+    timeoutSec,
     signal,
   }));
   return formatJevResult(result);
