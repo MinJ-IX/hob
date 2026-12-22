@@ -517,6 +517,7 @@ export function compactionSummaryOptions<TModel>(runtime: {
 }): {
   resolveSummaryModel: (sessionModel: TModel) => Promise<TModel>;
   compactionMode: () => CompactionMode;
+  imagePrune: () => ModelSettings["imagePrune"];
   getTimezone: () => string | undefined;
 } {
   return {
@@ -530,6 +531,7 @@ export function compactionSummaryOptions<TModel>(runtime: {
       }
     },
     compactionMode: () => compactionModeOf(runtime.settings.settings.models),
+    imagePrune: () => runtime.settings.settings.models.imagePrune,
     getTimezone: () => runtime.settings.settings.general.timezone,
   };
 }

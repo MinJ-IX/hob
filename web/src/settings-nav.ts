@@ -84,7 +84,7 @@ function sectionKeywords(id: SettingsSection): string {
     case "providers":
       return [t("已配置的服务商"), t("添加服务商"), t("内置服务商"), t("兼容接口"), t("Claude 订阅（经本机 Claude Code）"), t("从本机导入"), "provider api key claude openai anthropic"].join(" ");
     case "models":
-      return [t("默认模型"), t("任务的思考档"), t("后台功能"), t("辅助"), t("动态"), t("整理"), t("主动联系"), t("视图模型"), t("浏览器模型（Jev）"), t("端点 URL"), t("模型名称"), t("可用模型"), t("添加模型"), t("用途说明"), t("思考强度"), t("对话模型"), t("默认任务模型"), "model roster thinking background assist feed upkeep proactive vision jev browser"].join(" ");
+      return [t("默认模型"), t("任务的思考档"), t("后台功能"), t("辅助"), t("动态"), t("整理"), t("主动联系"), t("视图模型"), t("浏览器模型（Jev）"), t("历史图片瘦身"), t("保留最近几张"), t("生效模型"), t("端点 URL"), t("模型名称"), t("可用模型"), t("添加模型"), t("用途说明"), t("思考强度"), t("对话模型"), t("默认任务模型"), "model roster thinking background assist feed upkeep proactive vision jev browser image prune"].join(" ");
     case "memory":
       return [t("本地记忆"), t("提供者"), t("部署方式"), t("服务地址"), t("Token"), t("API Key"), t("设备授权"), t("导入本地记忆"), t("本机配置"), "memory kioku lore device auth"].join(" ");
     case "image":

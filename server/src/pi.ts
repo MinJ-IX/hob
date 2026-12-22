@@ -28,7 +28,7 @@ import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import type { ClaudeCodeSettings, CompactionMode, MemoryProvider, ProviderOAuthErrorCode } from "../../shared/types.ts";
+import type { ClaudeCodeSettings, CompactionMode, ImagePruneSettings, MemoryProvider, ProviderOAuthErrorCode } from "../../shared/types.ts";
 import { claudeStatus } from "./claude-status.ts";
 import type { ThinkingLevel } from "./config.ts";
 import { isValidOAuthCredential } from "./imports.ts";
@@ -38,6 +38,7 @@ import { stripEmptyToolArgs } from "./tool-args.ts";
 import { limitToolCalls } from "./tool-timeout.ts";
 import { repeatFailureGuard, type RepeatFailureLog } from "./tool-repeat.ts";
 import { retryStalledModel } from "./model-stall.ts";
+import { imagePruneApplies, pruneHistoryImages } from "./image-prune.ts";
 import { wrapReasoningFallback } from "./reasoning-fallback.ts";
 import { CONTEXT_OVERFLOW_ERROR, isTinyLengthOverflow, wouldClampToTinyOutput } from "./context-overflow.ts";
 import {
@@ -154,6 +155,8 @@ export interface OpenSessionOptions {
   resolveSummaryModel?: (sessionModel: Model<any>) => Model<any> | undefined | Promise<Model<any> | undefined>;
   /** 读取当前压缩方式（每次判断时现读）：基础压缩时回到引擎原生行为，切换对已打开的会话生效。 */
   compactionMode?: () => CompactionMode;
+  /** 读取当前历史图片瘦身设置（每次请求时现读）。 */
+  imagePrune?: () => ImagePruneSettings | undefined;
   /** 读取当前用户时区，用于摘要时间锚定日期（A26）。 */
   getTimezone?: () => string | undefined;
 }
@@ -1641,6 +1644,13 @@ export class PiHost {
     const retryStream = options.stall ? retryStalledModel(originalStream, options.stall.milliseconds, options.stall.onRetry) : originalStream;
     session.agent.streamFunction = (reqModel, context, request) => {
       if (request?.sessionId === session.agent.sessionId) {
+        const pruneSettings = options.imagePrune?.();
+        if (pruneSettings && imagePruneApplies(pruneSettings, modelKeyOf(reqModel))) {
+          const messages = pruneHistoryImages(context.messages, { keep: pruneSettings.keep });
+          if (messages !== context.messages) {
+            return retryStream(reqModel, { ...context, messages }, request);
+          }
+        }
         return retryStream(reqModel, context, request);
       }
       // 压缩与分支摘要不沿用会话的思考档，避免思考占用模型输出上限导致摘要写不完。
