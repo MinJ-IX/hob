@@ -247,7 +247,6 @@ button.hob-row:not(:disabled):active, a.hob-row:active { transform: none; backgr
 .knowledge-filters, .knowledge-list { width: 100%; max-width: var(--content-max); margin-inline: auto; }
 .knowledge-filters { display: flex; flex-wrap: wrap; gap: var(--sp-5); padding: var(--sp-9) var(--sp-10) var(--sp-7); }
 .knowledge-search { flex: 1; min-width: 150px; display: flex; align-items: center; gap: var(--sp-4); padding: 0 var(--sp-5); border-radius: var(--r-md); background: var(--field); color: var(--text2); }
-html[data-kbd-focus="1"] .knowledge-search:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
 .knowledge-search input { width: 100%; min-height: 38px; height: auto; padding-block: var(--sp-2); border: 0; outline: 0; background: transparent; color: inherit; }
 .knowledge-filters .select-trigger { height: 38px; min-width: 110px; padding: 0 var(--sp-5); border: 0; border-radius: var(--r-md); background: var(--field); color: var(--text); }
 .knowledge-view-seg { flex: none; height: 38px; }
@@ -267,7 +266,6 @@ html[data-kbd-focus="1"] .knowledge-search:has(input:focus-visible) { outline: 2
 .knowledge-card:has(.knowledge-card-open:active):active { transform: scale(0.98); transition-duration: var(--t-fast); transition-timing-function: var(--ease-in); }
 @media (hover: hover) { .knowledge-card:hover { background: color-mix(in srgb, var(--sel) 70%, transparent); } }
 .knowledge-card-open { display: flex; flex-direction: column; flex: 1; min-width: 0; text-align: left; cursor: pointer; border-radius: var(--r-md); }
-.knowledge-card-open:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .knowledge-card-preview { position: relative; aspect-ratio: 4 / 3; width: 100%; display: grid; place-items: center; border-radius: var(--r-md); overflow: hidden; color: var(--text2); background: var(--bg); }
 .knowledge-card-preview img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .knowledge-card-preview[data-kind="table"] { color: var(--ok); background: color-mix(in srgb, var(--ok) 8%, var(--bg)); }
@@ -376,7 +374,6 @@ html[data-kbd-focus="1"] .knowledge-search:has(input:focus-visible) { outline: 2
 .amenu.desktop-more-menu .desktop-more-err { margin: 0 var(--sp-3) var(--sp-2); padding: var(--sp-3) var(--sp-4); border-radius: var(--r-md); background: color-mix(in srgb, var(--danger) 10%, transparent); color: var(--danger-text); font-size: var(--fs-xs); line-height: 1.45; white-space: normal; word-break: break-word; }
 .amenu.desktop-more-menu .amenu-sep { height: 1px; margin: var(--sp-2) var(--sp-3); background: var(--line); }
 .amenu.desktop-more-menu button.danger { color: var(--danger-text); }
-.amenu.desktop-more-menu button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 @media (hover: hover) {
   .amenu.desktop-more-menu button.danger:hover { background: color-mix(in srgb, var(--danger) 10%, transparent); }
 }
@@ -415,7 +412,6 @@ html[data-kbd-focus="1"] .knowledge-search:has(input:focus-visible) { outline: 2
 .desktop-files-tabs .desktop-files-seg::before { border-radius: calc(var(--r-md) - 2px); background: var(--card); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08); }
 .desktop-files-tabs .desktop-files-seg > button { display: inline-flex; align-items: center; justify-content: center; gap: var(--sp-2); height: 30px; padding: 0 var(--sp-4); border-radius: calc(var(--r-md) - 2px); font-size: var(--fs-md); }
 .desktop-files-tabs .desktop-files-seg > button small { font-size: var(--fs-xs); opacity: 0.72; font-variant-numeric: tabular-nums; }
-.desktop-files-tabs .desktop-files-seg > button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .desktop-files-err { flex: none; display: flex; align-items: center; justify-content: space-between; gap: var(--sp-4); margin: var(--sp-2) var(--sp-6) 0; padding: var(--sp-4) var(--sp-5); border-radius: var(--r-md); background: color-mix(in srgb, var(--danger) 10%, transparent); color: var(--danger-text); font-size: var(--fs-sm); line-height: 1.45; }
 .desktop-files-notice { flex: none; display: flex; align-items: flex-start; gap: var(--sp-3); margin: var(--sp-2) var(--sp-6) var(--sp-1); padding: var(--sp-4) var(--sp-5); border-radius: var(--r-md); background: color-mix(in srgb, var(--accent) 10%, var(--field)); color: var(--text2); font-size: var(--fs-xs); line-height: 1.5; }
 .desktop-files-notice svg { flex: none; margin-top: 1px; color: var(--accent); }
@@ -1160,6 +1156,12 @@ textarea {
 a {
   color: inherit;
 }
+:focus-visible,
+body .hc .hob-btn:focus-visible,
+body .hc :is(button, input, [tabindex]):focus-visible,
+body .hc .hc-carousel-arrow:focus-visible {
+  outline: none;
+}
 svg.i {
   display: block;
   flex: none;
@@ -1878,7 +1880,6 @@ svg.i {
 .activity-line .av { flex: none; }
 .activity-btn { display: inline-flex; width: fit-content; max-width: 100%; padding: var(--sp-2) var(--sp-4) var(--sp-2) var(--sp-1); margin-left: calc(var(--sp-1) * -1); border-radius: var(--r-md); text-align: left; cursor: pointer; transition: background-color var(--t-fast) var(--ease-in); }
 @media (hover: hover) { .activity-btn:hover { background: color-mix(in srgb, var(--text) var(--tint-1), transparent); } }
-.activity-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 /* 手机上思考 / 工作中的头像小一号：46px → 约 34px（头像尺寸是内联变量，按比例缩整个头像） */
 @media (max-width: 700px) { .activity-line .av { zoom: 0.74; } }
 .activity-line .activity-text { display: flex; align-items: baseline; gap: 0.35em; min-width: 0; flex: 0 1 auto; }
@@ -1923,11 +1924,6 @@ svg.i {
   -webkit-backdrop-filter: blur(18px) saturate(1.5);
   backdrop-filter: blur(18px) saturate(1.5);
   box-shadow: 0 0 0 0.5px var(--line), 0 8px 28px var(--composer-shadow);
-}
-html[data-kbd-focus="1"] .comp:has(.ta:focus-visible),
-html[data-kbd-focus="1"] .mcomp:has(.ta:focus-visible) {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
 }
 /* 消息区和输入框都预留滚动条的位置：Windows 上滚动条占宽，不预留的话消息列会比输入框往左偏半个滚动条 */
 .msgs {
@@ -2251,11 +2247,6 @@ html[data-kbd-focus="1"] .mcomp:has(.ta:focus-visible) {
   align-items: center;
   gap: var(--sp-3);
 }
-.sys-group:focus-visible {
-  outline: 2px solid var(--text2);
-  outline-offset: 3px;
-  border-radius: 2px;
-}
 @media (hover: hover) {
   .sys-group:hover { color: var(--text); }
 }
@@ -2531,7 +2522,6 @@ html[data-kbd-focus="1"] .mcomp:has(.ta:focus-visible) {
 .qhandoff-bar { display: flex; align-items: center; justify-content: center; gap: var(--sp-3); width: calc(100% + 2 * var(--sp-7)); margin: var(--sp-5) calc(-1 * var(--sp-7)) 0; padding: var(--sp-4) var(--sp-7); border: 0; background: color-mix(in srgb, var(--text) var(--tint-2), transparent); color: var(--text); font: inherit; font-size: var(--fs-base); font-weight: 500; cursor: pointer; }
 .qhandoff-bar > svg { flex: none; }
 @media (hover: hover) { .qhandoff-bar:hover { background: color-mix(in srgb, var(--text) var(--tint-3), transparent); } }
-.qhandoff-bar:focus-visible { outline: 2px solid currentColor; outline-offset: -3px; }
 .b.q.qhandoff.qhandoff-done { display: inline-flex; align-items: center; gap: var(--sp-3); padding: var(--sp-2) var(--sp-5); color: var(--text2); font-size: var(--fs-sm); }
 .qhandoff-done svg { flex: none; color: var(--text3); }
 .qhandoff-done-state { flex: none; }
@@ -2579,13 +2569,6 @@ html[data-kbd-focus="1"] .mcomp:has(.ta:focus-visible) {
 }
 /* 录入卡的用户名、密码、存到：照行组里的行，输入框不另加边框 */
 .qfill-form { display: flex; flex-direction: column; gap: var(--sp-4); }
-.qfill-select:focus-visible,
-html[data-kbd-focus="1"] .qfill-notes:focus-visible,
-html[data-kbd-focus="1"] .qfill-inputwrap:has(input:focus-visible) {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-  border-radius: var(--r-sm);
-}
 .qfill-inputwrap { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: var(--sp-2); }
 .qfill-input { flex: 1 1 auto; min-width: 0; height: 28px; border: 0; background: transparent; color: var(--text); font: inherit; font-size: var(--fs-base); padding: 0; outline: none; }
 .qfill-input::placeholder { color: var(--text3); }
@@ -2855,7 +2838,6 @@ html[data-kbd-focus="1"] .qfill-inputwrap:has(input:focus-visible) {
 .audio-main { flex: 1; min-width: 0; }
 .audio-name { display: inline-flex; align-items: center; min-height: 20px; max-width: 100%; padding: 0; border: 0; background: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-xs); color: var(--text2); text-align: left; cursor: pointer; }
 .audio-track { position: relative; height: 28px; display: flex; align-items: center; border-radius: var(--r-sm); }
-.audio-track:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
 .audio-track input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
 .audio-bars { width: 100%; height: 100%; display: flex; align-items: center; gap: var(--sp-1); }
 .audio-bars i { flex: 1; min-width: 1px; border-radius: 2px; background: var(--text3); }
@@ -3037,46 +3019,7 @@ html[data-kbd-focus="1"] .qfill-inputwrap:has(input:focus-visible) {
   right: 100%;
   padding: 0 var(--sp-2) 0 0;
 }
-.hov.msg:has(> .msg-more-btn) > .tools {
-  left: calc(100% + 30px);
-  padding-left: var(--sp-1);
-}
-.hov.right.msg:has(> .msg-more-btn) > .tools {
-  left: auto;
-  right: calc(100% + 30px);
-  padding: 0 var(--sp-1) 0 0;
-}
-.msg-more-btn {
-  position: absolute;
-  left: 100%;
-  bottom: 0;
-  margin-left: var(--sp-2);
-  width: 26px;
-  height: 26px;
-  display: grid;
-  place-items: center;
-  border-radius: var(--r-sm);
-  color: var(--text3);
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity var(--t-fast) var(--ease-in) 250ms, pointer-events 0s 250ms;
-  transition-behavior: allow-discrete;
-}
-.hov.right .msg-more-btn {
-  left: auto;
-  right: 100%;
-  margin-left: 0;
-  margin-right: var(--sp-2);
-}
-.msg-more-btn:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-  opacity: 1;
-  pointer-events: auto;
-  transition-delay: 0s;
-}
 .hov.msg:focus-within .tools:not(.menu),
-.hov.msg:focus-within .msg-more-btn,
 .tools.menu {
   opacity: 1;
   pointer-events: auto;
@@ -3092,10 +3035,6 @@ html[data-kbd-focus="1"] .qfill-inputwrap:has(input:focus-visible) {
 }
 .tools button.copied {
   color: var(--ok);
-}
-.tools button:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
 }
 /* 桌面：对话列跟着可用宽度变宽（手机上还是上面那套窄列）。气泡按列宽的比例走：
    助手八成、用户七成；再宽也不让一行太长，46em 在 15px 字下约 45 个汉字。 */
@@ -3129,10 +3068,8 @@ html[data-kbd-focus="1"] .qfill-inputwrap:has(input:focus-visible) {
   }
 }
 @media (hover: hover) {
-  .hov.msg:hover .tools,
-  .hov.msg:hover .msg-more-btn { opacity: 1; pointer-events: auto; transition-delay: 0s; }
-  .tools button:hover,
-  .msg-more-btn:hover {
+  .hov.msg:hover .tools { opacity: 1; pointer-events: auto; transition-delay: 0s; }
+  .tools button:hover {
     background: var(--field);
     color: var(--text2);
   }
@@ -3170,10 +3107,6 @@ html[data-kbd-focus="1"] .qfill-inputwrap:has(input:focus-visible) {
   .jump.show:hover {
     background: var(--sel);
   }
-}
-.jump:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
 }
 /* 助手在回复：三个点轮流上下浮动（减少动态效果时由全局规则停掉） */
 .jump-dots {
@@ -3743,7 +3676,6 @@ textarea.field { resize: vertical; min-height: 44px; }
 }
 .hob-btn:not(:disabled):active, .hob-icon-btn:not(:disabled):active { transform: scale(.97); transition-duration: var(--t-fast); transition-timing-function: var(--ease-in); }
 .hob-btn:disabled, .hob-icon-btn:disabled { opacity: .4; cursor: default; }
-.hob-btn:focus-visible, .hob-icon-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .when {
   background: var(--field);
   border-radius: var(--r-md);
@@ -5190,32 +5122,8 @@ html:not([data-layout="flat"]) ::-webkit-scrollbar-track {
   }
   /* 过了阈值：图标弹一下，底色反过来；减弱动效下没有弹，颜色就是「就绪」的提示 */
   .swipe-reply.ready .swipe-reply-inner { background: var(--text); color: var(--bg); animation: swipe-pop 240ms var(--ease-out); }
-  /* 触屏只用长按菜单或克制的「消息操作」入口按钮，气泡下面不留工具行的空位 */
+  /* 触屏只用长按菜单，气泡下面不留工具行的空位：气泡、卡片统一 8px 间距，换人说话时另有 .g 隔开 */
   .hov.msg > .tools:not(.menu) { display: none; }
-  .hov.msg > .msg-more-btn {
-    width: 28px;
-    height: 28px;
-    margin-left: var(--sp-2);
-    opacity: 0.72;
-    pointer-events: auto;
-    transition: none;
-  }
-  .hov.right.msg > .msg-more-btn {
-    margin-left: 0;
-    margin-right: var(--sp-2);
-  }
-  .hov.msg > .msg-more-btn::after {
-    content: "";
-    position: absolute;
-    inset: -8px;
-  }
-  .hov.msg > .msg-more-btn:focus-visible,
-  .hov.msg > .msg-more-btn:active {
-    opacity: 1;
-    background: var(--field);
-    color: var(--text2);
-  }
-  .hov.msg > .message-star { bottom: 30px; }
   .message-card-gesture { display: contents; }
   .message-card-gesture :is(.jobcard, .q, .igen, .filecard, .imgcard, .media-audio, .media-video) { transition: transform 300ms var(--ease-in); }
   :is(.col, .vrow) > .message-card-gesture > :is(.filecard, .media-audio, .media-video) { width: var(--card-w); max-width: 100%; margin: var(--sp-4) 0 0; }
@@ -5227,28 +5135,26 @@ html:not([data-layout="flat"]) ::-webkit-scrollbar-track {
   :is(.col, .vrow) > .message-card-gesture > .filecard .n { font-size: var(--fs-base); line-height: 1.45; overflow-wrap: anywhere; }
   :is(.col, .vrow) > .message-card-gesture > .filecard :is(.n, .m) { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
   :is(.col, .vrow) > .message-card-gesture > .filecard .m { margin-top: var(--sp-1); line-height: 1.45; }
+  .message-lifted:popover-open { inset: auto; box-sizing: border-box; border: 0; transform: scale(1); filter: drop-shadow(0 8px 18px var(--jump-shadow)); animation: message-lift 240ms var(--ease-out); }
+  .message-lifted::backdrop { background: var(--jump-shadow); backdrop-filter: blur(8px); animation: enter-fade 200ms ease; }
+  .message-lifted.message-closing:popover-open { animation: message-lift-out 180ms ease forwards; }
+  .message-lifted.message-closing::backdrop { animation: message-fade-out 180ms ease forwards; }
+  .message-lifted.message-scrollable { overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
+  /* 浮起来、手指松开以后可以长按选文字（系统的选择手柄），菜单留着；按着没松时不能选，免得唤起菜单的那次长按直接变成选字 */
+  .hov.msg > .message-lifted.message-selectable, .message-lifted.message-selectable, .message-lifted.message-selectable * { user-select: text; -webkit-user-select: text; -webkit-touch-callout: default; }
+  .message-popup-menu:popover-open {
+    position: fixed; inset: auto; margin: 0; width: min(240px, calc(100vw - 16px)); padding: 0; overflow: hidden;
+    border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--card); color: var(--text);
+    box-shadow: 0 8px 24px var(--jump-shadow);
+    transform-origin: top left; animation: message-menu-in 180ms var(--ease-out);
+  }
+  .message-popup-menu.right { transform-origin: top right; }
+  .message-popup-menu.above { transform-origin: bottom left; }
+  .message-popup-menu.above.right { transform-origin: bottom right; }
+  .message-popup-menu.closing:popover-open { animation: message-menu-out 180ms ease forwards; pointer-events: none; }
+  .message-popup-menu button { display: flex; align-items: center; justify-content: space-between; width: 100%; height: 48px; padding: 0 var(--sp-8); color: var(--text); text-align: left; }
+  .message-popup-menu button + button { border-top: 1px solid var(--line); }
 }
-
-.message-lifted:popover-open { inset: auto; box-sizing: border-box; border: 0; transform: scale(1); filter: drop-shadow(0 8px 18px var(--jump-shadow)); animation: message-lift 240ms var(--ease-out); }
-.message-lifted::backdrop { background: var(--jump-shadow); backdrop-filter: blur(8px); animation: enter-fade 200ms ease; }
-.message-lifted.message-closing:popover-open { animation: message-lift-out 180ms ease forwards; }
-.message-lifted.message-closing::backdrop { animation: message-fade-out 180ms ease forwards; }
-.message-lifted.message-scrollable { overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
-/* 浮起来、手指松开以后可以长按选文字（系统的选择手柄），菜单留着；按着没松时不能选，免得唤起菜单的那次长按直接变成选字 */
-.hov.msg > .message-lifted.message-selectable, .message-lifted.message-selectable, .message-lifted.message-selectable * { user-select: text; -webkit-user-select: text; -webkit-touch-callout: default; }
-.message-popup-menu:popover-open {
-  position: fixed; inset: auto; margin: 0; width: min(240px, calc(100vw - 16px)); padding: 0; overflow: hidden;
-  border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--card); color: var(--text);
-  box-shadow: 0 8px 24px var(--jump-shadow);
-  transform-origin: top left; animation: message-menu-in 180ms var(--ease-out);
-}
-.message-popup-menu.right { transform-origin: top right; }
-.message-popup-menu.above { transform-origin: bottom left; }
-.message-popup-menu.above.right { transform-origin: bottom right; }
-.message-popup-menu.closing:popover-open { animation: message-menu-out 180ms ease forwards; pointer-events: none; }
-.message-popup-menu button { display: flex; align-items: center; justify-content: space-between; width: 100%; height: 48px; padding: 0 var(--sp-8); color: var(--text); text-align: left; }
-.message-popup-menu button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; background: var(--field); }
-.message-popup-menu button + button { border-top: 1px solid var(--line); }
 
 .message-press { transform: scale(.97) !important; transition: transform 400ms linear !important; }
 @keyframes message-lift { from { transform: scale(.97); } }
@@ -6005,8 +5911,6 @@ button:not(:disabled):active {
 }
 .tzlist button.active {
   background: color-mix(in srgb, var(--text) var(--tint-2), transparent);
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
 }
 @media (hover: hover) {
   .tzlist button:hover,
@@ -6244,7 +6148,6 @@ button:not(:disabled):active {
    正在生成的头像在呼吸，失败的头像角上一个红点；点开是一张浮层（手机上是底部抽屉）。 */
 .series-family { display: grid; grid-template-columns: repeat(auto-fill, minmax(116px, 1fr)); justify-items: center; gap: var(--sp-10) var(--sp-6); }
 .series-cell { display: flex; flex-direction: column; align-items: center; gap: var(--sp-4); padding: 0; border: 0; background: none; font: inherit; color: inherit; }
-.series-cell:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: var(--r-md); }
 .series-cell-face { position: relative; display: grid; place-items: center; width: 88px; height: 88px; }
 .series-cell-name { max-width: 112px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-md); color: var(--text2); }
 /* 面板里挑角色的网格：现在用的那一格一圈主色；最后一格「＋」生成新的 */
@@ -6254,8 +6157,6 @@ button:not(:disabled):active {
 .series-choices { display: grid; grid-template-columns: repeat(4, 1fr); gap: var(--sp-8) var(--sp-4); width: 100%; padding-top: var(--sp-7); border-top: 1px solid var(--line); }
 .series-choices .series-cell-face { width: 64px; height: 64px; border-radius: 50%; outline: 2px solid transparent; outline-offset: 3px; }
 .series-choices .series-cell-name { max-width: 84px; font-size: var(--fs-sm); }
-.series-choices .series-cell:focus-visible { outline: none; }
-.series-choices .series-cell:focus-visible .series-cell-face { outline-color: var(--accent); }
 .series-choices .series-cell.on .series-cell-face { outline-color: var(--accent); }
 .series-choices .series-cell.on .series-cell-name { color: var(--text); font-weight: 600; }
 .series-new .series-pending { width: 64px; height: 64px; }
@@ -6281,12 +6182,6 @@ button:not(:disabled):active {
 .series-foot-note .link { font: inherit; color: var(--accent-text); text-decoration: underline; text-underline-offset: 3px; }
 /* 点开一个助手：桌面居中一张浮层，手机从下面上来一个抽屉 */
 .series-sheet { position: fixed; inset: 0; z-index: var(--z-dialog); display: grid; place-items: center; padding: var(--sp-9); background: rgb(0 0 0 / 0.28); }
-html[data-kbd-focus="1"] .field:focus-visible,
-html[data-kbd-focus="1"] .replyin:focus-visible,
-html[data-kbd-focus="1"] .cmdk-head:has(input:focus-visible) {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
 .series-sheet-card { position: relative; display: flex; flex-direction: column; align-items: stretch; width: min(400px, 100%); max-height: 86vh; overflow: hidden; border-radius: var(--r-xl); background: var(--bg); box-shadow: 0 24px 60px rgb(0 0 0 / 22%); animation: popup-in var(--t-mid) var(--ease-in); }
 .series-sheet-head { display: none; }
 .series-sheet-grab { display: none; }
@@ -6386,10 +6281,6 @@ html[data-kbd-focus="1"] .cmdk-head:has(input:focus-visible) {
 }
 .kvrow.linkrow .v .i {
   color: var(--text3);
-}
-.kvrow.linkrow:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
 }
 @media (hover: hover) {
   .kvrow.linkrow:hover .link {
@@ -7054,11 +6945,6 @@ a.lbl-aside {
   height: 44px;
   color: var(--text3);
 }
-html[data-kbd-focus="1"] .mfind:has(input:focus-visible) {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-  border-radius: var(--r-sm);
-}
 .mfind input {
   flex: 1;
   min-width: 0;
@@ -7281,10 +7167,6 @@ html[data-kbd-focus="1"] .mfind:has(input:focus-visible) {
   .b.jobcard:hover {
     background: color-mix(in srgb, var(--text) var(--tint-2), var(--bubble));
   }
-}
-.b.jobcard:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
 }
 
 /* 右栏“正在做”：点开任务详情；下面一行“全部任务” */
@@ -8277,15 +8159,13 @@ button.screen,
     animation: enter-fade var(--t-fast) linear !important;
   }
   /* 工具条收起延迟是防斜移鼠标时误消失，不是装饰动效：保留延迟，淡入淡出照旧用 linear */
-  .tools,
-  .msg-more-btn {
+  .tools {
     transition-property: opacity, pointer-events !important;
     transition-duration: var(--t-fast), 0s !important;
     transition-delay: 250ms !important;
     transition-behavior: allow-discrete !important;
   }
   .hov.msg:focus-within .tools:not(.menu),
-  .hov.msg:focus-within .msg-more-btn,
   .tools.menu {
     transition-delay: 0s !important;
   }
@@ -8294,7 +8174,6 @@ button.screen,
 }
 @media (prefers-reduced-motion: reduce) and (hover: hover) {
   .hov.msg:hover .tools,
-  .hov.msg:hover .msg-more-btn,
   .hov.msg:hover .message-star {
     transition-delay: 0s !important;
   }
@@ -8456,13 +8335,6 @@ button.screen,
   gap: var(--sp-1);
   border-radius: var(--r-sm);
 }
-.u-cells:focus-visible {
-  outline: none;
-}
-.u-heat:has(.u-cells:focus-visible) {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
 .hw {
   display: grid;
   grid-template-rows: repeat(7, minmax(0, 1fr));
@@ -8499,10 +8371,6 @@ button.screen,
 }
 .hw i.selected {
   outline: 1.5px solid var(--text);
-  outline-offset: 1px;
-}
-.u-cells:focus-visible .hw i.selected {
-  outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
 .u-foot {
@@ -9387,7 +9255,6 @@ button.screen,
   font-size: var(--fs-base);
 }
 .gcreate-field input:focus { box-shadow: inset 0 0 0 1.5px var(--text); }
-html[data-kbd-focus="1"] .gcreate-field input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .gcreate-field .pick {
   height: 36px;
   border-radius: var(--r-md);
@@ -9860,13 +9727,6 @@ html[data-kbd-focus="1"] .gcreate-field input:focus-visible { outline: 2px solid
 }
 .topic-close-note:focus {
   border-color: var(--accent);
-}
-html[data-kbd-focus="1"] .topic-close-note:focus-visible,
-html[data-kbd-focus="1"] .new-topic-title:focus-visible,
-html[data-kbd-focus="1"] .new-topic-cwd-input:focus-visible,
-html[data-kbd-focus="1"] .wh-limit-input:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
 }
 .new-topic-empty {
   width: 100%;
@@ -10549,7 +10409,6 @@ main.home { align-items: flex-start; }
 .hd-dot.cluster::before { display: none; }
 .hd-dot.cluster > span { display: inline-flex; align-items: center; justify-content: center; min-width: 20px; height: 20px; padding: 0 var(--sp-2); border-radius: var(--r-pill); background: var(--text); color: var(--bg); font-size: var(--fs-xs); font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1; transition: transform var(--t-fast) var(--ease-out); }
 .hd-dot.cluster.on > span { background: var(--accent); color: var(--badge-accent-fg); }
-.hd-dot:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .hd-now { position: absolute; top: 50%; width: 11px; height: 11px; border-radius: 50%; background: var(--accent); transform: translate(-50%, -50%); pointer-events: none; }
 .hd-now::after { content: ""; position: absolute; inset: -6px; border-radius: 50%; background: var(--accent); opacity: .18; animation: hd-pulse 2.4s var(--ease-out) infinite; }
 @keyframes hd-pulse { 0% { transform: scale(.5); opacity: .35; } 100% { transform: scale(1.6); opacity: 0; } }
@@ -10618,7 +10477,6 @@ main.home { align-items: flex-start; }
 .ha-sub.warn { color: var(--accent-text); }
 .ha-dots { display: flex; align-items: center; justify-content: center; gap: var(--sp-1); margin-top: var(--sp-4); }
 .ha-dot-btn { display: inline-flex; align-items: center; justify-content: center; min-width: 28px; min-height: 28px; padding: var(--sp-2); border-radius: var(--r-pill); }
-.ha-dot-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .ha-dot-pill { display: block; width: 6px; height: 6px; border-radius: var(--r-pill); background: color-mix(in srgb, var(--text) 22%, transparent); transition: width var(--t-mid) var(--ease-in), background-color var(--t-fast) var(--ease-out); }
 .ha-dot-btn.on .ha-dot-pill { width: 16px; background: var(--text); }
 @media (hover: hover) {
@@ -10907,10 +10765,6 @@ main.home { align-items: flex-start; }
   transform: none;
   background: var(--sel);
   color: var(--text);
-}
-.hf-toggle > .disclosure-row:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
 }
 @media (hover: hover) {
   .hf-toggle > .disclosure-row:hover {
@@ -12129,29 +11983,6 @@ html .hc .hc-error-summary { color: var(--danger-text); }
   margin-top: var(--sp-1);
 }
 
-@media (hover: none) {
-  /* 满宽/含卡片消息：触屏下不能用 left: 100% 把「消息操作」推到视口外，改放在内容下方靠右并留出底距 */
-  .mmsgs .hov.msg:has(> :is(.hc, .inline-card)),
-  .gblock-main > .hov.msg:has(> :is(.hc, .inline-card)),
-  .hov.msg:has(> :is(.hc, .inline-card)) {
-    margin-bottom: 36px;
-  }
-  .hov.msg:has(> :is(.hc, .inline-card)) > .msg-more-btn {
-    left: auto;
-    right: 0;
-    top: calc(100% + 4px);
-    bottom: auto;
-    margin-left: 0;
-  }
-  .hov.msg:has(> :is(.hc, .inline-card)) > .message-star {
-    left: auto;
-    right: 32px;
-    top: calc(100% + 9px);
-    bottom: auto;
-    padding: 0;
-  }
-}
-
 /* 委派卡内嵌的确认卡保持在灰底之上 */
 .delegation-card .b.q.hc {
   --siu-surface: var(--bubble);
@@ -12567,10 +12398,6 @@ html .hc .hc-error-summary { color: var(--danger-text); }
   background: var(--bg);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent), 0 0 0 3px color-mix(in srgb, var(--accent) 12%, transparent);
 }
-html[data-kbd-focus="1"] .setnav-search:has(input:focus-visible) {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
 .setnav-search-ic {
   color: var(--text3);
   flex: none;
@@ -12691,7 +12518,6 @@ html[data-kbd-focus="1"] .setnav-search:has(input:focus-visible) {
 
 .app-row { --app-icon-size: 40px; display: flex; flex-direction: column; gap: var(--sp-3); min-width: 0; padding: var(--sp-8); border-radius: var(--r-lg); background: var(--field); transition: transform var(--t-mid) var(--ease-in), background-color var(--t-fast) var(--ease-in); }
 .app-row:not(:disabled):active { transform: scale(0.98); background: color-mix(in srgb, var(--text) var(--tint-1), var(--field)); transition-duration: var(--t-fast); transition-timing-function: var(--ease-in); }
-.app-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 @media (hover: hover) { .app-row:hover { background: color-mix(in srgb, var(--text) var(--tint-1), var(--field)); } }
 /* 应用图标（票 359）：图片填满圆角方块；预设是白色线条画在带色的方块上（1.7 的线宽和圆角跟 icons.tsx 一样）。
    大小由 --app-icon-size 定（列表 36，卡片 34，右栏 24） */
@@ -13893,10 +13719,6 @@ html[data-kbd-focus="1"] .setnav-search:has(input:focus-visible) {
 .wh-group-toggle:hover .wh-group-name {
   color: var(--accent-text);
 }
-.wh-group-toggle:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
 .wh-group-avatar {
   flex: none;
   display: inline-flex;
@@ -14722,10 +14544,6 @@ html[data-kbd-focus="1"] .setnav-search:has(input:focus-visible) {
 .desk-combo .tzlist button.active {
   background: var(--field);
 }
-.desk-combo .tzlist button:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
-}
 @media (pointer: coarse) {
   .desk-combo .tzlist button {
     min-height: 40px;
@@ -14865,7 +14683,6 @@ html[data-kbd-focus="1"] .setnav-search:has(input:focus-visible) {
 .run-bars.more-right { cursor: grab; mask-image: linear-gradient(to left, transparent, #000 40px); }
 .run-bars.more-left.more-right { mask-image: linear-gradient(to right, transparent, #000 40px, #000 calc(100% - 40px), transparent); }
 .run-bar-slot { flex: none; display: inline-flex; align-items: flex-end; justify-content: center; width: 22px; height: 100%; min-height: 44px; padding: 0; border: 0; background: transparent; border-radius: var(--r-sm); cursor: pointer; }
-.run-bar-slot:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 @media (hover: hover) {
   .run-bar-slot:hover { background: color-mix(in srgb, var(--text) var(--tint-1), transparent); }
 }

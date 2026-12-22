@@ -28,7 +28,6 @@ export const conversationEn: Record<string, TranslationEntry> = {
   "创建清单": "Create list",
   "演示": "Demo",
   "消息|收藏": "Favorite", "来自": "From",
-  "消息操作": "Message actions",
   "取消收藏": "Remove favorite",
   "收藏操作失败：{error}": "Couldn't update favorite: {error}",
   "搜索收藏消息": "Search favorite messages",

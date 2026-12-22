@@ -21,17 +21,6 @@ document.addEventListener("gesturestart", (event) => event.preventDefault());
 // iOS Safari 需要页面上有 touchstart 监听才会触发元素的 :active 按下反馈
 document.addEventListener("touchstart", () => {}, { passive: true });
 
-// 区分键盘导航与鼠标/触屏操作：文本框和搜索容器只在键盘导航时显示 2px 焦点环，点击保持无框轻盈
-const KBD_NAV_KEYS = new Set(["Tab", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown"]);
-document.addEventListener("keydown", (event) => {
-  if (!event.metaKey && !event.ctrlKey && !event.altKey && KBD_NAV_KEYS.has(event.key)) {
-    document.documentElement.dataset.kbdFocus = "1";
-  }
-}, true);
-document.addEventListener("pointerdown", () => {
-  delete document.documentElement.dataset.kbdFocus;
-}, true);
-
 // 只在生产构建里注册：开发时免得 Vite 的热更新被缓存的旧壳挡住
 if (import.meta.env.PROD) registerServiceWorker(markUpdateReady);
 

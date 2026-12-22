@@ -356,64 +356,6 @@ function AppShell() {
   // 桌面左栏与云桌面右栏都支持拖拽调宽，双击拖拽线恢复默认
   const sidestack = useRef<HTMLDivElement>(null);
   const panelwrap = useRef<HTMLDivElement>(null);
-  const mListRef = useRef<HTMLDivElement>(null);
-  const mTopicsRef = useRef<HTMLDivElement>(null);
-  const mChatRef = useRef<HTMLDivElement>(null);
-  const prevMobile = useRef(s.mobile);
-  const mobileReturnFocus = useRef<Partial<Record<"list" | "topics", HTMLElement | null>>>({});
-
-  // 手机路由切换：前进时记下入口并把焦点放到新层的返回/标题上，后退时还焦回原入口（不触发输入框软键盘）
-  useEffect(() => {
-    if (!narrow || s.phase !== "ready") {
-      prevMobile.current = s.mobile;
-      return;
-    }
-    const prev = prevMobile.current;
-    const next = s.mobile;
-    if (prev === next) return;
-    prevMobile.current = next;
-    const rank = { list: 0, topics: 1, chat: 2 } as const;
-    if (rank[next] > rank[prev]) {
-      const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-      if (active && active !== document.body && (prev === "list" || prev === "topics")) {
-        mobileReturnFocus.current[prev] = active;
-      }
-      const targetPane = next === "chat" ? mChatRef.current : mTopicsRef.current;
-      requestAnimationFrame(() => {
-        if (!targetPane || targetPane.inert) return;
-        const headingOrBack = targetPane.querySelector<HTMLElement>(
-          "button.chead-btn:not([disabled]), button.subback:not([disabled]), button.back:not([disabled]), [data-back]:not([disabled]), button:not([disabled]), h1, h2",
-        );
-        if (headingOrBack) {
-          if (headingOrBack.tagName === "H1" || headingOrBack.tagName === "H2") {
-            if (!headingOrBack.hasAttribute("tabindex")) headingOrBack.setAttribute("tabindex", "-1");
-          }
-          headingOrBack.focus({ preventScroll: true });
-        }
-      });
-    } else if (next === "list" || next === "topics") {
-      const restore = mobileReturnFocus.current[next];
-      delete mobileReturnFocus.current[next];
-      const targetPane = next === "topics" ? mTopicsRef.current : mListRef.current;
-      requestAnimationFrame(() => {
-        if (restore && restore.isConnected && !restore.closest("[inert]")) {
-          restore.focus({ preventScroll: true });
-          return;
-        }
-        if (next === "topics" && targetPane && !targetPane.inert) {
-          const headingOrBack = targetPane.querySelector<HTMLElement>(
-            "button.chead-btn:not([disabled]), button.subback:not([disabled]), button.back:not([disabled]), [data-back]:not([disabled]), button:not([disabled]), h1, h2",
-          );
-          if (headingOrBack) {
-            if (headingOrBack.tagName === "H1" || headingOrBack.tagName === "H2") {
-              if (!headingOrBack.hasAttribute("tabindex")) headingOrBack.setAttribute("tabindex", "-1");
-            }
-            headingOrBack.focus({ preventScroll: true });
-          }
-        }
-      });
-    }
-  }, [narrow, s.phase, s.mobile]);
   const [desktopWidth, setDesktopWidth] = useState(loadDesktopWidth);
   const [sideWidth, setSideWidth] = useState(loadSideWidth);
   const startSideResize = (event: React.PointerEvent<HTMLDivElement>) => {
@@ -601,18 +543,18 @@ function AppShell() {
     return (
       <>
         <div className="mapp" inert={overlayActive} aria-hidden={overlayActive || undefined}>
-          <div ref={mListRef} className={`mpane list${s.mobile === "list" ? "" : " back"}`} inert={listInactive} aria-hidden={listInactive || undefined}>
+          <div className={`mpane list${s.mobile === "list" ? "" : " back"}`} inert={listInactive} aria-hidden={listInactive || undefined}>
             <MobileRoot />
           </div>
           {topicsPane.mounted && topicsTarget.current ? (
-            <div ref={mTopicsRef} className={`mpane topics${topicsPane.leaving ? " out" : s.mobile === "chat" ? " back" : ""}`} inert={topicsInactive} aria-hidden={topicsInactive || undefined}>
+            <div className={`mpane topics${topicsPane.leaving ? " out" : s.mobile === "chat" ? " back" : ""}`} inert={topicsInactive} aria-hidden={topicsInactive || undefined}>
               {topicsTarget.current.kind === "group"
                 ? <MobileTopics groupId={topicsTarget.current.id} selectedId={topicsSelected.current} leaving={topicsPane.leaving} />
                 : <MobileAssistantTopics assistantId={topicsTarget.current.id} leaving={topicsPane.leaving} />}
             </div>
           ) : null}
           {chat.mounted ? (
-            <div ref={mChatRef} className={`mpane chat${chat.leaving ? " out" : ""}`} inert={chatInactive} aria-hidden={chatInactive || undefined}>
+            <div className={`mpane chat${chat.leaving ? " out" : ""}`} inert={chatInactive} aria-hidden={chatInactive || undefined}>
               <ChatPage />
             </div>
           ) : null}
