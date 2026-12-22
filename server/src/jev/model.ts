@@ -21,7 +21,10 @@ a matching link is not enough. BLOCKED means no supported operation can make pro
 Element marks: » = outside the viewport (CLICK/TYPE_TEXT will scroll it into view automatically),
 ⊘ = covered by another element right now, ⊗ = disabled (shown for context, never a valid target).
 Scrolling the page is NOT a page change; use scroll_down/scroll_up to reveal more of the page.
-If you choose ⊘ or ⊗ the server rejects it without acting; pick an actionable target instead.`;
+If you choose ⊘ or ⊗ the server rejects it without acting; pick an actionable target instead.
+When you choose DONE you may attach a deterministic verification check in answers.check:
+{"type":"url_contains"|"text_contains"|"element_exists"|"value_equals","value":"non-empty target string","target":"optional element id for value_equals"}.
+The server rejects DONE if that check does not hold and keeps working.`;
 
 export const JEV_TARGET = `Choose the best observed target if the next operation is the one specified in this question.
 Use the user's entire goal, field values, nearby text, and recent actions. This question chooses only
@@ -180,14 +183,14 @@ export interface JevDecision {
 
 const JEV_CHECK_TYPES = new Set(["url_contains", "text_contains", "element_exists", "value_equals"]);
 
-/** 解析决策附带的确定性 DONE 核对条件；格式不合法就当作没有 check。 */
-function parseJevCheck(raw: unknown): JevCheck | undefined {
+/** 解析决策附带的确定性 DONE 核对条件；空值/缺值/未知类型一律当作没有 check。 */
+export function parseJevCheck(raw: unknown): JevCheck | undefined {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
   const obj = raw as Record<string, unknown>;
   if (typeof obj.type !== "string" || !JEV_CHECK_TYPES.has(obj.type)) return undefined;
-  const check: JevCheck = { type: obj.type as JevCheck["type"] };
-  if (typeof obj.value === "string") check.value = obj.value;
-  if (typeof obj.target === "string") check.target = obj.target;
+  if (typeof obj.value !== "string" || !obj.value.trim()) return undefined;
+  const check: JevCheck = { type: obj.type as JevCheck["type"], value: obj.value.trim() };
+  if (typeof obj.target === "string" && obj.target.trim()) check.target = obj.target.trim();
   return check;
 }
 
@@ -212,23 +215,29 @@ export interface JevDecisionConfig {
   apiKey: string;
   model: string;
   fetchImpl?: typeof fetch;
+  /** 本次请求可用的剩余毫秒（总时长预算联动）；缺省 75s（3 × 25s）。 */
+  timeoutMs?: number;
 }
 
-async function postJson(url: string, key: string, body: unknown, fetchImpl: typeof fetch = fetch): Promise<any> {
+async function postJson(url: string, key: string, body: unknown, fetchImpl: typeof fetch = fetch, timeoutMs?: number): Promise<any> {
+  const deadline = Date.now() + Math.max(1, timeoutMs ?? 75_000);
   for (let attempt = 0; attempt < 3; attempt += 1) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw new Error("Model request timed out; no action executed.");
     let response: Response;
     try {
       response = await fetchImpl(url, {
         method: "POST",
         headers: { Authorization: `Bearer ${key}`, "content-type": "application/json" },
         body: JSON.stringify(body),
-        signal: AbortSignal.timeout(25_000),
+        signal: AbortSignal.timeout(Math.min(25_000, Math.max(1, remaining))),
       });
     } catch {
       throw new Error("Model connection failed; no action executed.");
     }
     if ([429, 529, 503].includes(response.status) && attempt < 2) {
-      await new Promise((resolve) => setTimeout(resolve, 500 * 2 ** attempt));
+      const wait = Math.min(500 * 2 ** attempt, Math.max(0, deadline - Date.now()));
+      if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
       continue;
     }
     if (response.status >= 400) {
@@ -266,7 +275,7 @@ export async function chooseJevAction(
   const operations: Record<string, string> = {};
   for (const key of Object.keys(targets)) operations[key] = labels[key] ?? key;
   for (const [key, action] of Object.entries(controls)) operations[key] = action.label;
-  operations.DONE = "Every requirement is visibly satisfied.";
+  operations.DONE = "Every requirement is visibly satisfied. Optionally include a deterministic check in answers.check: {\"type\":\"url_contains\"|\"text_contains\"|\"element_exists\"|\"value_equals\",\"value\":\"non-empty target\",\"target\":\"optional e-index for value_equals\"}; DONE is rejected while the check fails.";
   operations.BLOCKED = "No supported operation can progress.";
   const questions: Record<string, unknown> = {
     operation: {
@@ -317,7 +326,7 @@ export async function chooseJevAction(
     questions,
   };
   const started = Date.now();
-  const result = await postJson(config.endpointUrl, config.apiKey, body, config.fetchImpl) as {
+  const result = await postJson(config.endpointUrl, config.apiKey, body, config.fetchImpl, config.timeoutMs) as {
     answers?: Record<string, unknown>;
     model?: string;
     usage?: unknown;
@@ -386,6 +395,8 @@ export interface JevTextConfig {
   model: string;
   apiKey: string;
   fetchImpl?: typeof fetch;
+  /** 本次请求可用的剩余毫秒（总时长预算联动）。 */
+  timeoutMs?: number;
 }
 
 function parseFieldText(raw: string): string {
@@ -429,7 +440,7 @@ async function customFieldText(config: JevTextConfig, context: JevFieldContext):
           { role: "user", content: JSON.stringify(context) },
         ],
       }),
-      signal: AbortSignal.timeout(30_000),
+      signal: AbortSignal.timeout(Math.min(30_000, Math.max(1, config.timeoutMs ?? 30_000))),
     });
   } catch {
     throw new Error("Text helper connection failed; nothing typed.");
@@ -456,10 +467,11 @@ export async function generateJevFieldText(
   context: JevFieldContext,
   textConfig?: JevTextConfig,
   assistant?: Assistant,
+  timeoutMs?: number,
 ): Promise<JevTextFieldResult> {
   if (textConfig) {
     if (!textConfig.apiKey) throw new Error("Text helper API Key is missing; nothing typed.");
-    return customFieldText(textConfig, context);
+    return customFieldText({ ...textConfig, timeoutMs: Math.min(textConfig.timeoutMs ?? 30_000, timeoutMs ?? 30_000) }, context);
   }
   const pick = backgroundModelPick("assist", runtime.settings.settings.models, runtime.models, { assistant, maxThinking: "low" });
   if (!pick) throw new Error("TYPE_TEXT 需要可用的文本模型：请在「设置 → 模型 → 浏览器模型（Jev）」配置文本模型端点与模型名，或在「后台功能 → 辅助」配置辅助模型。");
@@ -475,7 +487,7 @@ export async function generateJevFieldText(
     {
       reasoning: pick.thinking,
       maxTokens: 512,
-      signal: AbortSignal.timeout(30_000),
+      signal: AbortSignal.timeout(Math.min(30_000, Math.max(1, timeoutMs ?? 30_000))),
       disableContinuation: true,
     } as unknown as Parameters<typeof piRuntime.completeSimple>[2],
   );

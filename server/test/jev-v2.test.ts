@@ -1,8 +1,11 @@
+import { existsSync } from "node:fs";
+import { chromium } from "playwright-core";
 import { describe, expect, it } from "vitest";
 import {
   actionMarks,
   chooseJevAction,
   JEV_NEXT_ACTION,
+  parseJevCheck,
   type JevDecision,
 } from "../src/jev/model.ts";
 import {
@@ -13,13 +16,16 @@ import {
 } from "../src/jev/loop.ts";
 import {
   fingerprintSnapshot,
+  JEV_SNAPSHOT_SCRIPT,
   JevActionError,
   JevPageDriver,
+  StalePageError,
   truncateActions,
   type JevAction,
   type JevDriver,
   type JevSnapshot,
 } from "../src/jev/snapshot.ts";
+import { resolveJevTimeoutSec } from "../src/jev/tool.ts";
 
 function snap(overrides: Partial<JevSnapshot> = {}): JevSnapshot {
   return {
@@ -526,4 +532,300 @@ describe("Jev v2 循环预算、内部页与 DONE 核对", () => {
     expect(text).toContain("页面变化 1 次");
     expect(text).toContain("滚动 0 次");
   });
+});
+
+describe("Jev v2 复核修复", () => {
+  it("DONE check 解析拒绝空值/缺值，并说明在提示词里", async () => {
+    expect(parseJevCheck({ type: "text_contains", value: "Done" })).toEqual({ type: "text_contains", value: "Done" });
+    expect(parseJevCheck({ type: "text_contains", value: "" })).toBeUndefined();
+    expect(parseJevCheck({ type: "text_contains", value: "   " })).toBeUndefined();
+    expect(parseJevCheck({ type: "url_contains" })).toBeUndefined();
+    expect(parseJevCheck({ type: "element_exists", value: "" })).toBeUndefined();
+    expect(parseJevCheck({ type: "value_equals" })).toBeUndefined();
+    expect(parseJevCheck({ type: "value_equals", value: "x", target: "e1" })).toEqual({ type: "value_equals", value: "x", target: "e1" });
+    expect(parseJevCheck({ type: "unknown", value: "x" })).toBeUndefined();
+    expect(JEV_NEXT_ACTION).toContain("answers.check");
+    expect(JEV_NEXT_ACTION).toContain("value_equals");
+  });
+
+  it("走真实 chooseJevAction 协议：DONE check 不满足继续循环，满足才 done", async () => {
+    let request = 0;
+    const fetchImpl = (async (_url: any, init: any) => {
+      request += 1;
+      const body = JSON.parse(String(init.body));
+      expect(body.questions.operation.criteria.DONE).toContain("answers.check");
+      const check = request === 1
+        ? { type: "text_contains", value: "不存在的内容" }
+        : { type: "text_contains", value: "Page text" };
+      return new Response(JSON.stringify({
+        answers: {
+          operation: { choice: "DONE", confidence: 1, probabilities: { CLICK: 0, DONE: 1, BLOCKED: 0 } },
+          check,
+        },
+      }), { status: 200, headers: { "content-type": "application/json" } });
+    }) as typeof fetch;
+    const driver = new V2Driver([snap()]);
+    const result = await runJevLoop({
+      runtime,
+      assistantId: "assistant",
+      driver,
+      decision: { ...baseDecision, fetchImpl },
+      goal: "确认页面文本",
+    });
+    expect(result.status).toBe("done");
+    expect(request).toBe(2);
+    expect(result.steps).toHaveLength(0);
+  });
+
+  it("指纹基于全页 content_hash，不随截断后的 actions 或滚动改变", () => {
+    const a = snap({ content_hash: "full:abc", actions: [{ id: "e1", kind: "click", label: "A", node: 1, in_viewport: true }] });
+    const b = snap({ content_hash: "full:abc", actions: [{ id: "e1", kind: "click", label: "B", node: 2, in_viewport: false }] });
+    const c = snap({ content_hash: "full:xyz", actions: a.actions });
+    expect(fingerprintSnapshot(a)).toBe(fingerprintSnapshot(b));
+    expect(fingerprintSnapshot(a)).not.toBe(fingerprintSnapshot(c));
+  });
+
+  it("驱动 observe 使用脚本返回的 stats/content_hash，JS 侧截断后仍报告总省略数", async () => {
+    const info = {
+      url: "https://example.com/",
+      title: "Example",
+      w: 1120,
+      h: 780,
+      text: "Page text",
+      scroll: { x: 0, y: 0, height: 3000 },
+      marker: ["m"],
+      page_key: ["k"],
+      guards: {},
+      omitted_actions: 200,
+      stats: { total: 500, offscreen: 100, covered: 5, disabled: 3 },
+      content_hash: "full:abc",
+      actions: [{ kind: "click", label: "Only kept", node: 1, role: "button", in_viewport: true }],
+    };
+    const cdp = {
+      send: async (method: string) => (method === "Runtime.evaluate" ? { result: { value: info } } : {}),
+      detach: async () => {},
+    };
+    const driver = new JevPageDriver({} as any, cdp as any);
+    const got = await driver.observe();
+    expect(got.stats).toEqual({ total: 500, offscreen: 100, covered: 5, disabled: 3 });
+    expect(got.omitted_actions).toBe(499);
+    expect(got.content_hash).toBe("full:abc");
+  });
+
+  it("resolveTarget 抛 covered/disabled/hidden 时重新 observe 并把原因给模型重选一次", async () => {
+    const driver = new V2Driver([snap()], (i) => snap({
+      url: `https://example.com/${i}`,
+      fingerprint: `fp${i}`,
+      actions: [{ id: "e1", kind: "click", label: "搜索", node: 1, in_viewport: true }],
+    }));
+    let failures = 0;
+    const origAct = driver.act.bind(driver);
+    driver.act = async (action, s, text) => {
+      if (failures === 0) {
+        failures += 1;
+        throw new JevActionError('Target covered by div "ad"', "covered");
+      }
+      return origAct(action, s, text);
+    };
+    const notes: Array<string | undefined> = [];
+    let calls = 0;
+    const result = await runJevLoop({
+      runtime,
+      assistantId: "assistant",
+      driver,
+      decision: baseDecision,
+      goal: "搜索",
+      choose: async (_c, _s, _g, history) => {
+        calls += 1;
+        notes.push(history.find((h) => h.action === "INVALID_TARGET")?.note);
+        return calls <= 2 ? decision("e1") : decision("DONE");
+      },
+    });
+    expect(result.status).toBe("done");
+    expect(result.steps).toHaveLength(1);
+    expect(notes[1]).toContain('Target covered by div "ad"');
+    expect(driver.observes).toBeGreaterThanOrEqual(3);
+  });
+
+  it("总超时联动：决策与文本请求收到剩余时间，超时后以 budget_time 结束", async () => {
+    let clock = 0;
+    let decisionTimeout: number | undefined;
+    const driver = new V2Driver([snap()]);
+    const result = await runJevLoop({
+      runtime,
+      assistantId: "assistant",
+      driver,
+      decision: baseDecision,
+      goal: "慢决策",
+      timeoutSec: 0.05,
+      now: () => { clock += 10; return clock; },
+      choose: async (config) => {
+        decisionTimeout = config.timeoutMs;
+        clock += 100;
+        return decision("DONE");
+      },
+    });
+    expect(result.code).toBe("budget_time");
+    expect(decisionTimeout).toBeGreaterThan(0);
+    expect(decisionTimeout!).toBeLessThanOrEqual(50);
+
+    let clock2 = 0;
+    let textTimeout: number | undefined;
+    const fillAction: JevAction = { id: "e1", kind: "fill", label: "搜索框", node: 1, role: "textbox", value: "" };
+    const fillDriver = new V2Driver([snap({ actions: [fillAction] })], (i) => snap({ fingerprint: `fp${i}`, url: `https://example.com/${i}` }));
+    let fillCalls = 0;
+    const fillResult = await runJevLoop({
+      runtime,
+      assistantId: "assistant",
+      driver: fillDriver,
+      decision: baseDecision,
+      goal: "填表",
+      timeoutSec: 0.2,
+      now: () => { clock2 += 1; return clock2; },
+      choose: async () => (++fillCalls === 1 ? decision("e1", { operation: "TYPE_TEXT", target: "1" }) : decision("DONE")),
+      generateText: async (...args: any[]) => {
+        textTimeout = args[5];
+        return { text: "红烧肉", model: "m", latency_ms: 1 };
+      },
+    });
+    expect(textTimeout).toBeGreaterThan(0);
+    expect(textTimeout!).toBeLessThanOrEqual(200);
+    expect(fillResult.status).toBe("done");
+  });
+
+  it("页面不可滚动时 BLOCKED 直接结束，不空耗扫描与重问；滚动后位置没变也跳过重问", async () => {
+    const notScrollable = new V2Driver([snap({
+      scroll: { x: 0, y: 0, height: 780 },
+      actions: [{ id: "e1", kind: "click", label: "Hidden", node: 1, in_viewport: false }],
+    })]);
+    let calls = 0;
+    const result = await runJevLoop({
+      runtime,
+      assistantId: "assistant",
+      driver: notScrollable,
+      decision: baseDecision,
+      goal: "找按钮",
+      choose: async () => { calls += 1; return decision("BLOCKED"); },
+    });
+    expect(result.status).toBe("blocked");
+    expect(calls).toBe(1);
+    expect(notScrollable.acts).toHaveLength(0);
+
+    const stuck = new V2Driver([snap({
+      scroll: { x: 0, y: 0, height: 4000 },
+      actions: [{ id: "e1", kind: "click", label: "Hidden", node: 1, in_viewport: false }],
+    })]);
+    let stuckCalls = 0;
+    const stuckResult = await runJevLoop({
+      runtime,
+      assistantId: "assistant",
+      driver: stuck,
+      decision: baseDecision,
+      goal: "找按钮",
+      choose: async () => { stuckCalls += 1; return decision("BLOCKED"); },
+    });
+    expect(stuckResult.status).toBe("blocked");
+    expect(stuckCalls).toBe(1);
+    expect(stuck.acts.some((a) => a.action.kind === "scroll")).toBe(true);
+  });
+
+  it("staleRetries 有独立上限并在成功一步后重置", async () => {
+    const alwaysStale = new V2Driver([snap()]);
+    alwaysStale.act = async () => { throw new StalePageError("Page changed"); };
+    const failed = await runJevLoop({
+      runtime,
+      assistantId: "assistant",
+      driver: alwaysStale,
+      decision: baseDecision,
+      goal: "点",
+      maxDecisions: 3,
+      choose: async () => decision("e1"),
+    });
+    expect(failed.status).toBe("blocked");
+    expect(failed.code).toBe("budget_decisions");
+    expect(failed.reason).toContain("连续重试");
+  });
+
+  it("timeout_sec 校验并钳制到 10–900 秒", () => {
+    expect(resolveJevTimeoutSec(undefined)).toBe(180);
+    expect(resolveJevTimeoutSec(10)).toBe(10);
+    expect(resolveJevTimeoutSec(5)).toBe(10);
+    expect(resolveJevTimeoutSec(9999)).toBe(900);
+    expect(resolveJevTimeoutSec(12.9)).toBe(12);
+    expect(() => resolveJevTimeoutSec("abc")).toThrow("timeout_sec");
+    expect(() => resolveJevTimeoutSec(Number.NaN)).toThrow("timeout_sec");
+  });
+});
+
+const describeDom = existsSync("/usr/bin/chromium") ? describe : describe.skip;
+
+describeDom("Jev v2 真实 DOM（Chromium）", () => {
+  it("composed containment、嵌套 shadowRoot/iframe 遍历、guard 摘要与滚动指纹稳定", async () => {
+    const browser = await chromium.launch({ executablePath: "/usr/bin/chromium", args: ["--no-sandbox"] });
+    try {
+      const page = await browser.newPage({ viewport: { width: 900, height: 700 } });
+      await page.setContent(`<!doctype html><html><body style="margin:0;height:3000px">
+        <button id="hostbtn" aria-label="IconButton" style="width:120px;height:40px;display:block"><x-icon></x-icon></button>
+        <div id="hostA"></div>
+        <div style="position:relative;width:120px;height:40px">
+          <button id="coveredbtn" aria-label="CoveredButton" style="width:120px;height:40px">Covered</button>
+          <div style="position:absolute;inset:0;background:rgba(0,0,0,.1)" id="overlay"></div>
+        </div>
+        <script>
+          customElements.define('x-icon', class extends HTMLElement {
+            constructor(){ super(); this.style.display='block'; this.style.width='100%'; this.style.height='100%'; const s=this.attachShadow({mode:'open'}); s.innerHTML='<span style="display:block;width:100%;height:100%"></span>'; }
+          });
+          const a=document.getElementById('hostA');
+          const sa=a.attachShadow({mode:'open'});
+          sa.innerHTML='<div id="hostB"></div><iframe id="sf" style="width:300px;height:120px" srcdoc="<button id=iframebtn>InFrame</button><p>FrameText</p>"></iframe>';
+          const b=sa.getElementById('hostB');
+          const sb=b.attachShadow({mode:'open'});
+          sb.innerHTML='<button id="deepbtn" aria-label="DeepButton" style="width:100px;height:30px">Deep</button><span>DeepShadowText</span>';
+        </script>
+      </body></html>`);
+      await page.waitForFunction(() => {
+        const a = document.getElementById("hostA") as HTMLElement & { shadowRoot: ShadowRoot | null };
+        const f = a.shadowRoot?.getElementById("sf") as HTMLIFrameElement | null;
+        return !!f?.contentDocument?.getElementById("iframebtn");
+      });
+      const info: any = await page.evaluate(JEV_SNAPSHOT_SCRIPT);
+      const labels = info.actions.map((a: any) => a.label);
+      expect(labels).toContain("IconButton");
+      expect(labels).toContain("DeepButton");
+      expect(labels).toContain("InFrame");
+      expect(labels).toContain("CoveredButton");
+      const hostBtn = info.actions.find((a: any) => a.label === "IconButton");
+      expect(hostBtn.covered).toBe(false);
+      const covered = info.actions.find((a: any) => a.label === "CoveredButton");
+      expect(covered.covered).toBe(true);
+      expect(info.text).toContain("DeepShadowText");
+      expect(info.text).toContain("FrameText");
+      // guard 存摘要而不是长文本；marker 是紧凑签名
+      const deep = info.actions.find((a: any) => a.label === "DeepButton");
+      expect(typeof info.guards[String(deep.node)].at(-1)).toBe("string");
+      expect(info.guards[String(deep.node)].at(-1)).toMatch(/^\d+:/);
+      expect(JSON.stringify(info.marker).length).toBeLessThan(600);
+      expect(typeof info.content_hash).toBe("string");
+      // 滚动后 content_hash 不变，TS 指纹不变
+      await page.evaluate(() => window.scrollTo(0, 500));
+      const info2: any = await page.evaluate(JEV_SNAPSHOT_SCRIPT);
+      expect(info2.content_hash).toBe(info.content_hash);
+      expect(fingerprintSnapshot({ ...info2, fingerprint: "" })).toBe(fingerprintSnapshot({ ...info, fingerprint: "" }));
+      expect(info2.scroll.y).toBe(500);
+      // JS 侧最多返回 300 个动作，同时给出全量统计
+      await page.evaluate(() => {
+        for (let i = 0; i < 420; i += 1) {
+          const b = document.createElement("button");
+          b.textContent = `Bulk ${i}`;
+          b.style.cssText = "display:block;width:60px;height:20px";
+          document.body.appendChild(b);
+        }
+      });
+      const info3: any = await page.evaluate(JEV_SNAPSHOT_SCRIPT);
+      expect(info3.actions.length).toBeLessThanOrEqual(300);
+      expect(info3.stats.total).toBeGreaterThan(420);
+    } finally {
+      await browser.close();
+    }
+  }, 30_000);
 });

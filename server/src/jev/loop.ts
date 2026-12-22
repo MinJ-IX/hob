@@ -292,6 +292,9 @@ export async function runJevLoop(options: JevLoopOptions): Promise<JevLoopResult
     "internal_page",
   );
 
+  const remainingMs = () => timeoutMs - (now() - started);
+  const budgetTime = () => result("blocked", `总耗时达到上限 ${Math.round(timeoutMs / 1000)} 秒，Jev 停手交回主模型。`, "budget_time");
+  const pageScrollable = (s: JevSnapshot) => (s.scroll?.height ?? s.h ?? 0) > (s.h || 0) + 2;
   try {
     snapshot = await driver.observe();
     if (isInternalUrl(snapshot.url)) return internalPageResult();
@@ -300,27 +303,32 @@ export async function runJevLoop(options: JevLoopOptions): Promise<JevLoopResult
     while (true) {
       options.signal?.throwIfAborted();
       options.verifyCurrent?.();
+      if (remainingMs() <= 0) return budgetTime();
       if (steps.length >= maxSteps) {
         return result("max_steps", `已执行 ${steps.length} 步，达到上限 ${maxSteps} 步。`, "budget_steps");
       }
+      if (staleRetries >= maxDecisions) {
+        return result("blocked", "页面反复变化或连续重试次数过多，Jev 停手交回主模型。", "budget_decisions");
+      }
       if (decisions >= maxDecisions) {
         return result("blocked", `决策次数达到上限 ${maxDecisions} 次，Jev 停手交回主模型。`, "budget_decisions");
-      }
-      if (now() - started >= timeoutMs) {
-        return result("blocked", `总耗时达到上限 ${Math.round(timeoutMs / 1000)} 秒，Jev 停手交回主模型。`, "budget_time");
-      }
-      if (staleRetries >= maxDecisions) {
-        return result("blocked", "页面反复变化或决策次数过多，Jev 停手交回主模型。", "budget_decisions");
       }
       if (isInternalUrl(snapshot.url)) return internalPageResult();
       decisions += 1;
       const decisionStarted = now();
       let decision: JevDecision;
       try {
-        decision = await choose(options.decision, snapshot, options.goal, [...steps, ...feedback]);
+        decision = await choose(
+          { ...options.decision, timeoutMs: Math.max(1, remainingMs()) },
+          snapshot,
+          options.goal,
+          [...steps, ...feedback],
+        );
       } catch (error) {
+        if (remainingMs() <= 0) return budgetTime();
         return result("error", `Jev 决策失败：${errorMessage(error)}`, "error");
       }
+      if (remainingMs() <= 0) return budgetTime();
       const selected = decision.choice;
       const latencyMs = decisionLatency(decision, now() - decisionStarted);
       if (selected === "DONE" || selected === "BLOCKED") {
@@ -354,39 +362,60 @@ export async function runJevLoop(options: JevLoopOptions): Promise<JevLoopResult
           }
           return result("done", undefined, "done");
         }
-        // BLOCKED：若还有视口外/被遮挡候选，先自动向下滚动扫描最多 3 屏，再问一次
-        if (!scanned && hasScanCandidates(snapshot)) {
+        // BLOCKED：若页面可滚动且还有视口外/被遮挡候选，先自动滚动扫描（向下最多 3 屏，必要时向上），再问一次
+        if (!scanned && hasScanCandidates(snapshot) && pageScrollable(snapshot)) {
           scanned = true;
           const stepDelta = Math.max(300, Math.round((snapshot.h || 600) * 0.85));
-          for (let i = 0; i < 3; i += 1) {
-            const canScroll = (snapshot.scroll?.y ?? 0) + (snapshot.h || 0) < (snapshot.scroll?.height ?? 0) - 2;
-            if (!canScroll) break;
+          const scrollStep = async (delta: number): Promise<"moved" | "stopped" | "internal" | "error"> => {
+            const beforeY = snapshot?.scroll?.y ?? 0;
             const scrollAction: JevAction = {
-              id: "scan_scroll",
+              id: delta > 0 ? "scan_scroll_down" : "scan_scroll_up",
               kind: "scroll",
-              label: "Scroll down",
-              delta: stepDelta,
+              label: delta > 0 ? "Scroll down" : "Scroll up",
+              delta,
             };
             try {
-              await driver.act(scrollAction, snapshot);
+              await driver.act(scrollAction, snapshot as JevSnapshot);
               scrolls += 1;
             } catch (error) {
-              if (!(error instanceof StalePageError)) break;
+              if (!(error instanceof StalePageError)) return "stopped";
             }
             try {
               snapshot = await driver.observe();
-            } catch (error) {
-              return result("error", `Jev 自动滚动后读取页面失败：${errorMessage(error)}`, "error");
+            } catch {
+              return "error";
             }
-            if (isInternalUrl(snapshot.url)) return internalPageResult();
+            if (isInternalUrl(snapshot.url)) return "internal";
+            return (snapshot.scroll?.y ?? 0) !== beforeY ? "moved" : "stopped";
+          };
+          let anyMoved = false;
+          for (let i = 0; i < 3; i += 1) {
+            if (!((snapshot.scroll?.y ?? 0) + (snapshot.h || 0) < (snapshot.scroll?.height ?? 0) - 2)) break;
+            const resultOfScroll = await scrollStep(stepDelta);
+            if (resultOfScroll === "internal") return internalPageResult();
+            if (resultOfScroll === "error") return result("error", "Jev 自动滚动后读取页面失败", "error");
+            if (resultOfScroll !== "moved") break;
+            anyMoved = true;
           }
-          feedback.push({
-            action: "AUTO_SCROLL_SCAN",
-            kind: "scroll",
-            note: "Server auto-scrolled down to scan off-screen/covered candidates; re-evaluate the current page.",
-            page_changed: null,
-          });
-          continue;
+          if (!anyMoved && (snapshot.scroll?.y ?? 0) > 0) {
+            for (let i = 0; i < 3; i += 1) {
+              if ((snapshot.scroll?.y ?? 0) <= 0) break;
+              const resultOfScroll = await scrollStep(-stepDelta);
+              if (resultOfScroll === "internal") return internalPageResult();
+              if (resultOfScroll === "error") return result("error", "Jev 自动滚动后读取页面失败", "error");
+              if (resultOfScroll !== "moved") break;
+              anyMoved = true;
+            }
+          }
+          if (anyMoved) {
+            feedback.push({
+              action: "AUTO_SCROLL_SCAN",
+              kind: "scroll",
+              note: "Server auto-scrolled the page to scan off-screen/covered candidates; re-evaluate the current page.",
+              page_changed: null,
+            });
+            continue;
+          }
         }
         const classification = classifyBlocked(snapshot);
         return result("blocked", classification.reason, classification.code);
@@ -426,11 +455,20 @@ export async function runJevLoop(options: JevLoopOptions): Promise<JevLoopResult
           snapshot = await driver.observe();
           continue;
         }
+        if (remainingMs() <= 0) return budgetTime();
         const context = fieldContext(options.goal, action, snapshot, steps);
         try {
-          const generated = await generateText(options.runtime, options.assistantId, context, options.textConfig, options.assistant);
+          const generated = await generateText(
+            options.runtime,
+            options.assistantId,
+            context,
+            options.textConfig,
+            options.assistant,
+            Math.max(1, remainingMs()),
+          );
           text = generated.text;
         } catch (error) {
+          if (remainingMs() <= 0) return budgetTime();
           return result("error", `Jev 生成输入文本失败：${errorMessage(error)}`, "error");
         }
       }
@@ -443,6 +481,28 @@ export async function runJevLoop(options: JevLoopOptions): Promise<JevLoopResult
           snapshot = await driver.observe();
           continue;
         }
+        if (error instanceof JevActionError && (error.code === "covered" || error.code === "disabled" || error.code === "hidden")) {
+          if (!reselectUsed) {
+            reselectUsed = true;
+            feedback.push({
+              action: "INVALID_TARGET",
+              kind: "check",
+              note: `Action failed: ${error.message}; page was re-observed, choose another actionable target.`,
+              page_changed: false,
+            });
+            try {
+              snapshot = await driver.observe();
+            } catch (observeError) {
+              return result("error", `Jev 重新观察页面失败：${errorMessage(observeError)}`, "error");
+            }
+            continue;
+          }
+          return result(
+            "blocked",
+            `目标不可操作（${error.message}），没有执行，Jev 停手交回主模型。`,
+            error.code === "disabled" ? "all_disabled" : error.code === "covered" ? "all_covered" : "no_actions",
+          );
+        }
         if (error instanceof JevActionError && error.code === "select_unconfirmed") {
           return result("error", error.message, "error");
         }
@@ -452,6 +512,7 @@ export async function runJevLoop(options: JevLoopOptions): Promise<JevLoopResult
         return result("error", `Jev 执行操作失败：${errorMessage(error)}`, "error");
       }
       const actionMs = Math.max(0, now() - actStarted);
+      if (remainingMs() <= 0) return budgetTime();
       if (action.kind === "scroll") scrolls += 1;
       const previous = snapshot;
       let next: JevSnapshot;
@@ -516,6 +577,7 @@ export async function runJevLoop(options: JevLoopOptions): Promise<JevLoopResult
         url: next.url,
       });
       feedback.length = 0;
+      staleRetries = 0;
       snapshot = next;
       if (isInternalUrl(snapshot.url)) return internalPageResult();
       if (noProgress >= maxNoProgress) {

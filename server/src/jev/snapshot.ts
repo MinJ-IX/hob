@@ -62,6 +62,8 @@ export interface JevSnapshot {
     covered: number;
     disabled: number;
   };
+  /** 全页（未截断、去滚动/几何）语义内容哈希，用于独立于 actions 截断的页面变化判定。 */
+  content_hash?: string;
 }
 
 export const JEV_SNAPSHOT_SCRIPT = String.raw`(() => {
@@ -73,6 +75,24 @@ export const JEV_SNAPSHOT_SCRIPT = String.raw`(() => {
   };
   for (const [id,e] of cache.nodes) if (!e.isConnected) cache.nodes.delete(id);
   const safe = e => !['pass' + 'word','file','hidden'].includes(e.type);
+  const digest = s => {
+    s=String(s);
+    let h1=5381, h2=52711;
+    for (let i=0;i<s.length;i++) { const c=s.charCodeAt(i); h1=((h1<<5)+h1+c)|0; h2=((h2<<5)+h2^c)|0; }
+    return s.length+':'+(h1>>>0).toString(36)+(h2>>>0).toString(36);
+  };
+  const composedContains = (ancestor, node) => {
+    let n=node;
+    let guard=0;
+    while (n && guard++<64) {
+      if (n===ancestor) return true;
+      if (ancestor && ancestor.nodeType===1 && ancestor.contains && ancestor.contains(n)) return true;
+      const root=n.getRootNode && n.getRootNode();
+      if (root && root.host) { n=root.host; continue; }
+      n = n.parentNode || null;
+    }
+    return false;
+  };
   const composedClosest = (e, sel) => {
     for (let n=e; n; ) {
       if (n.nodeType===1 && n.matches && n.matches(sel)) return n;
@@ -168,37 +188,34 @@ export const JEV_SNAPSHOT_SCRIPT = String.raw`(() => {
   const hitTarget = (e, pt) => {
     const hit=deepHit(document, pt.x, pt.y);
     if (!hit) return {hit:null, covered:true};
-    const ok = hit===e || e.contains(hit) || hit.contains(e) ||
-      !!(e.labels && [...e.labels].some(l=>l===hit || l.contains(hit)));
+    const ok = hit===e || composedContains(e, hit) || composedContains(hit, e) ||
+      !!(e.labels && [...e.labels].some(l=>l===hit || composedContains(l, hit) || composedContains(hit, l)));
     return {hit, covered:!ok};
   };
 
-  // 收集所有可达作用域：document、open shadowRoot、同源 iframe document
+  // 收集所有可达作用域：document、open shadowRoot（递归嵌套）、同源 iframe document
   const scopes=[];
-  const docs=[];
-  const seenDocs=new Set();
-  const addScope = s => { if (s && !scopes.includes(s)) scopes.push(s); };
-  const visitDoc = (doc, depth=0) => {
-    if (!doc || depth>6 || seenDocs.has(doc)) return;
-    seenDocs.add(doc); docs.push(doc); addScope(doc);
+  const visitScope = (scope, depth=0) => {
+    if (!scope || depth>8 || scopes.includes(scope)) return;
+    scopes.push(scope);
     let all=[];
-    try { all=[...doc.querySelectorAll('*')]; } catch {}
+    try { all=[...scope.querySelectorAll('*')]; } catch { return; }
     for (const el of all) {
-      if (el.shadowRoot) addScope(el.shadowRoot);
+      if (el.shadowRoot) visitScope(el.shadowRoot, depth+1);
       if (el.tagName==='IFRAME' || el.tagName==='FRAME') {
         let cd=null;
         try { cd=el.contentDocument; } catch {}
-        if (cd) visitDoc(cd, depth+1);
+        if (cd) visitScope(cd, depth+1);
       }
     }
   };
-  visitDoc(document);
+  visitScope(document);
 
   cache.pageKey=()=>{
     const fields=[];
-    for (const doc of docs) {
+    for (const scope of scopes) {
       let els=[];
-      try { els=[...doc.querySelectorAll('input,textarea,select')]; } catch {}
+      try { els=[...scope.querySelectorAll('input,textarea,select')]; } catch {}
       for (const e of els) if (safe(e))
         fields.push([identity(e),e.value,e.checked,e.selectedIndex,e.disabled,e.readOnly]);
     }
@@ -206,11 +223,13 @@ export const JEV_SNAPSHOT_SCRIPT = String.raw`(() => {
   };
   cache.guard=e=>{
     if (!e?.isConnected || !visible(e)) return null;
-    const scope=composedClosest(e,'form,dialog,[role="dialog"],article,li,tr,[role="row"]') || e.parentElement;
+    const parentCtx=e.parentElement ||
+      (e.parentNode && (e.parentNode.host || (e.parentNode.nodeType===1 ? e.parentNode : null))) || null;
+    const scope=composedClosest(e,'form,dialog,[role="dialog"],article,li,tr,[role="row"]') || parentCtx;
     return [identity(e),role(e),name(e),e.value??null,e.checked??null,e.selectedIndex??null,
       e.readOnly??null,e.matches(':disabled'),e.getAttribute('aria-disabled'),
       e.getAttribute('aria-expanded'),e.getAttribute('aria-checked'),e.getAttribute('aria-selected'),
-      e.getAttribute('href'),scope?.innerText?.slice(0,6000)||''];
+      e.getAttribute('href'),digest(scope?.innerText?.slice(0,6000)||'')];
   };
 
   const actions=[];
@@ -275,14 +294,39 @@ export const JEV_SNAPSHOT_SCRIPT = String.raw`(() => {
   for (const a of actions) if (!(a.node in guards)) guards[a.node]=cache.guard(cache.nodes.get(a.node));
   // 比较语义和身份：几何、视口、遮挡、滚动位置都不参与 page_key/marker/fingerprint。
   const semantics=actions.map(({rect,id,in_viewport,covered,...action})=>action);
+  const fullHash=digest(JSON.stringify([location.href,text,semantics]));
   const marker=[performance.timeOrigin,location.href,innerWidth,innerHeight,
-    document.title,text,semantics,page_key[page_key.length-1]];
+    document.title,digest(text),semantics.length,fullHash,digest(JSON.stringify(page_key[page_key.length-1]))];
+  const stats={total:actions.length,
+    offscreen:actions.filter(a=>a.in_viewport===false).length,
+    covered:actions.filter(a=>a.covered===true).length,
+    disabled:actions.filter(a=>a.disabled===true).length};
+  // JS 侧先按与 TS 一致的规则排序截到 ~300，避免大页面全量传输；TS 侧再截到 150。
+  const primaryRoles=['button','textbox','searchbox','combobox','checkbox','radio','switch','spinbutton','select'];
+  const rankScore=a=>{
+    let s=0; const actionable=!a.disabled && !a.covered;
+    if (actionable) s+=1000;
+    if (!a.disabled) s+=200;
+    if (!a.covered) s+=100;
+    if (primaryRoles.includes(a.role)) s+=50;
+    if (a.in_viewport!==false) s+=1;
+    return s;
+  };
+  let returnedActions=actions;
+  if (actions.length>300) {
+    returnedActions=actions.map((a,i)=>({a,i,s:rankScore(a)}))
+      .sort((x,y)=>y.s-x.s || x.i-y.i).slice(0,300).sort((x,y)=>x.i-y.i).map(x=>x.a);
+  }
   return {url:location.href,title:document.title,w:innerWidth,h:innerHeight,text,
-    scroll:{x:scrollX,y:scrollY,height},actions,marker,page_key,guards,omitted_actions:0};
+    scroll:{x:scrollX,y:scrollY,height},actions:returnedActions,marker,page_key,guards,
+    omitted_actions:Math.max(0,actions.length-returnedActions.length),stats,content_hash:fullHash};
 })()`;
 
-/** 指纹：只含 url / 文本 / 交互语义，不含滚动位置、视口与遮挡等随滚动变化的几何信息。 */
-export function fingerprintSnapshot(state: Pick<JevSnapshot, "url" | "text" | "actions">): string {
+/** 指纹：基于全页（未截断、去滚动/几何）的 content_hash；无 content_hash 时退回旧算法。 */
+export function fingerprintSnapshot(state: Pick<JevSnapshot, "url" | "text" | "actions"> & { content_hash?: string }): string {
+  if (state.content_hash) {
+    return createHash("sha256").update(JSON.stringify({ url: state.url, content_hash: state.content_hash })).digest("hex");
+  }
   const actions = state.actions
     .filter((action) => action.node !== undefined && action.kind !== "scroll" && action.kind !== "wait")
     .map(({ rect: _rect, id: _id, in_viewport: _iv, covered: _c, ...rest }) => rest);
@@ -440,7 +484,7 @@ export class JevPageDriver implements JevDriver {
         const info = await this.evaluate(JEV_SNAPSHOT_SCRIPT) as Omit<JevSnapshot, "fingerprint" | "actions"> & { actions: JevAction[] } | null;
         if (!info) throw new StalePageError("Document is navigating");
         const rawActions = info.actions ?? [];
-        const stats = {
+        const stats = info.stats ?? {
           total: rawActions.filter((a) => a.node !== undefined).length,
           offscreen: rawActions.filter((a) => a.node !== undefined && a.in_viewport === false).length,
           covered: rawActions.filter((a) => a.node !== undefined && a.covered === true).length,
@@ -461,7 +505,7 @@ export class JevPageDriver implements JevDriver {
           ...info,
           scroll,
           actions,
-          omitted_actions: omitted + (info.omitted_actions ?? 0),
+          omitted_actions: Math.max(omitted + (info.omitted_actions ?? 0), stats.total - kept.length),
           stats,
         } as Omit<JevSnapshot, "fingerprint">;
         return { ...snapshot, fingerprint: fingerprintSnapshot(snapshot) };
@@ -552,13 +596,24 @@ export class JevPageDriver implements JevDriver {
         }
         return hit;
       };
+      const composedContains=(ancestor,node)=>{
+        let n=node, guard=0;
+        while (n && guard++<64) {
+          if (n===ancestor) return true;
+          if (ancestor && ancestor.nodeType===1 && ancestor.contains && ancestor.contains(n)) return true;
+          const root=n.getRootNode && n.getRootNode();
+          if (root && root.host) { n=root.host; continue; }
+          n = n.parentNode || null;
+        }
+        return false;
+      };
       const measure=()=>{
         const pt=topPoint();
         if (pt.x<0 || pt.y<0 || pt.x>=innerWidth || pt.y>=innerHeight)
           return {offscreen:true, pt};
         const hit=deepHit(document, pt.x, pt.y);
-        const ok = hit && (hit===e || e.contains(hit) || hit.contains(e) ||
-          !!(e.labels && [...e.labels].some(l=>l===hit || l.contains(hit))));
+        const ok = hit && (hit===e || composedContains(e, hit) || composedContains(hit, e) ||
+          !!(e.labels && [...e.labels].some(l=>l===hit || composedContains(l, hit) || composedContains(hit, l))));
         return {offscreen:false, covered:!ok, hit, pt};
       };
       const scrollInto=()=>{
