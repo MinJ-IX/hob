@@ -8,7 +8,6 @@ import type { AppSummary, Approval, AssistantSummary, Job } from "../../../share
 import type { FeedPost } from "../api.ts";
 import { addModule, hiddenModules, homeFeed, idleSlotPosition, moveModule, removeModule, type HomeColumn, type HomeFeed, type HomeFeedPreviewItem, type HomeLayout, type HomeModuleId, type HomeResumeItem, type HomeStarter, type HomeUpcoming } from "../home.ts";
 import { Icon } from "../icons.tsx";
-import { appUrl } from "../base-url.ts";
 import { prefersReducedMotion } from "../motion.ts";
 import { AppIcon } from "./AppIcon.tsx";
 import { Avatar } from "../sprites.tsx";
@@ -19,6 +18,7 @@ import { EmptyState } from "./EmptyState.tsx";
 import { ErrorState } from "./ErrorState.tsx";
 import { FeedWatchList } from "./FeedWatchList.tsx";
 import { FeedLinkImage } from "./FeedLinkImage.tsx";
+import { proxiedImageUrl } from "./FeedLinkImage.shared.ts";
 import { HomeFeedSection, HomeSec, LiveRow, ResumeSection, StarterSection, AskCard } from "./HomeBits.tsx";
 import { Markdown } from "./Markdown.tsx";
 import { Masonry } from "./Masonry.tsx";
@@ -388,7 +388,8 @@ export function FeedRow({ post, page, active = true }: { post: FeedPost; page?: 
           void select(post.assistantId, true, false, true);
           openJob(post.jobId!);
         }}>{t("查看任务和产出")}</a> : null}
-        {post.image ? <img className="hf-img" src={appUrl(post.image)} alt="" loading="lazy" /> : null}
+        {/* post.image 不保证站内相对路径：http(s) 外链也走 /api/feed/image 代理，避免直连外站被防盗链/混合内容拦下 */}
+        {post.image ? <img className="hf-img" src={proxiedImageUrl(post.image)} alt="" loading="lazy" /> : null}
         {post.link ? (
           <a className="hf-link" href={post.link.url} target="_blank" rel="noreferrer">
             {post.link.image ? <FeedLinkImage className="hf-link-img" image={post.link.image} site={post.link.site} /> : null}

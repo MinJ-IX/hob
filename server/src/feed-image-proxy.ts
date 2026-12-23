@@ -135,33 +135,38 @@ export function isPrivateIp(ip: string): boolean {
 /** 源站地址的 SSRF 校验结果。 */
 export type TargetCheck = { ok: true; url: string } | { ok: false; error: string };
 
-/** 解析 URL 并做基本协议校验（不做 DNS）。 */
-export function validateProxyTarget(raw: string): TargetCheck {
+/** DNS 解析器签名（可注入便于测试）。 */
+export type DnsLookup = (host: string) => Promise<{ address: string }[]>;
+
+const defaultLookup: DnsLookup = (host) => lookup(host, { all: true, verbatim: true });
+
+/** 解析 URL 并做静态 SSRF 校验：字面 IP 先规范化（十进制/十六进制/八进制/IPv4-mapped IPv6）再判私网。 */
+export function validateProxyTarget(raw: string): { url: string } | { error: string } {
   let parsed: URL;
   try {
     parsed = new URL(raw);
   } catch {
-    return { ok: false, error: "网址格式不对" };
+    return { error: "网址格式不对" };
   }
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return { ok: false, error: "只接受 http 或 https" };
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return { error: "只接受 http 或 https" };
   const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
   if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal")) {
-    return { ok: false, error: "不接受内网地址" };
+    return { error: "不接受内网地址" };
   }
   if (host.includes(":") || /^\d/.test(host)) {
     // 字面 IP（含十进制/十六进制/八进制/IPv4-mapped IPv6 等非常规写法）：规范化后判定
-    if (isPrivateIp(host)) return { ok: false, error: "不接受内网地址" };
+    if (isPrivateIp(host)) return { error: "不接受内网地址" };
   }
-  return { ok: true, url: parsed.toString() };
+  return { url: parsed.toString() };
 }
 
 /**
  * 在静态校验（validateProxyTarget）之上，再把域名走真实 DNS 解析成 IP 逐个判定：
  * 解析到私网地址也拒绝（防 DNS rebinding）。字面 IP 在静态校验里已规范化判定。
  */
-export async function assertPublicUrl(raw: string): Promise<TargetCheck> {
+export async function assertPublicUrl(raw: string, lookupImpl: DnsLookup = defaultLookup): Promise<TargetCheck> {
   const base = validateProxyTarget(raw);
-  if (!base.ok) return base;
+  if ("error" in base) return { ok: false, error: base.error };
   const parsed = new URL(base.url);
   const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
   if (host.includes(":") || /^\d/.test(host)) {
@@ -170,7 +175,7 @@ export async function assertPublicUrl(raw: string): Promise<TargetCheck> {
   }
   let addresses: { address: string }[];
   try {
-    addresses = await lookup(host, { all: true, verbatim: true });
+    addresses = await lookupImpl(host);
   } catch {
     return { ok: false, error: "域名解析失败" };
   }
@@ -207,13 +212,13 @@ async function readBodyLimited(response: Response, maxBytes: number): Promise<Ui
 }
 
 /** 带逐跳 SSRF 校验的回源：重定向改 manual，每一跳（含 DNS 解析）都重新校验。 */
-async function fetchFromOrigin(url: string, fetchImpl: typeof fetch): Promise<ImageFetchResult> {
+async function fetchFromOrigin(url: string, fetchImpl: typeof fetch, lookupImpl: DnsLookup): Promise<ImageFetchResult> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), IMAGE_FETCH_TIMEOUT_MS);
   try {
     let current = url;
     for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-      const check = await assertPublicUrl(current);
+      const check = await assertPublicUrl(current, lookupImpl);
       if (!check.ok) return { ok: false, status: 400, error: check.error };
       const response = await fetchImpl(check.url, {
         signal: controller.signal,
@@ -262,6 +267,7 @@ export async function proxyFeedImage(
   url: string,
   cache: LRUCache<string, { body: Uint8Array; contentType?: string }>,
   fetchImpl: typeof fetch = fetch,
+  lookupImpl: DnsLookup = defaultLookup,
 ): Promise<ImageFetchResult> {
   const hit = cache.get(url);
   if (hit) return { ok: true, status: 200, contentType: hit.contentType, body: hit.body, fromCache: true };
@@ -269,7 +275,7 @@ export async function proxyFeedImage(
   const pending = inFlight.get(url);
   if (pending) return pending;
   const task = (async () => {
-    const result = await fetchFromOrigin(url, fetchImpl);
+    const result = await fetchFromOrigin(url, fetchImpl, lookupImpl);
     if (result.ok && result.body.byteLength <= IMAGE_CACHE_MAX_BYTES) {
       cache.set(url, { body: result.body, contentType: result.contentType });
     }
@@ -283,13 +289,3 @@ export async function proxyFeedImage(
   }
 }
 const inFlight = new Map<string, Promise<ImageFetchResult>>();
-
-/**
- * 校验代理目标：只接受 http/https，拒绝私网/本机地址（SSRF 防护，含 DNS 解析与 IP 规范化）。
- * 返回 { ok: false, error } 表示不通过。
- * @deprecated 兼容旧签名：仅做静态校验；端点实际走 assertPublicUrl。
- */
-export function validateProxyTargetLegacy(raw: string): { url: string } | { error: string } {
-  const result = validateProxyTarget(raw);
-  return result.ok ? { url: result.url } : { error: result.error };
-}
