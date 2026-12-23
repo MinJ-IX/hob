@@ -297,7 +297,11 @@ describe("压缩结构化记录（A52）", () => {
       });
 
       // 2. 摘要输出被截断走确定性兜底 -> 记录 summaryKind="fallback", outcome="fallback", failureKind="truncated"
-      faux.setResponses([() => fauxAssistantMessage("## Goal\n半截", { stopReason: "length" })]);
+      faux.setResponses([
+        () => fauxAssistantMessage("## Goal\n半截", { stopReason: "length" }),
+        () => fauxAssistantMessage("## Goal\n半截", { stopReason: "length" }),
+        () => fauxAssistantMessage("## Goal\n半截", { stopReason: "length" }),
+      ]);
       await opened.session.compact();
       records = loadCompactionLog(sessionFile);
       expect(records).toHaveLength(2);
@@ -392,7 +396,11 @@ describe("压缩结构化记录（A52）", () => {
         await hob.runtime.router.send("hob", { text: `新问题 ${i}：` + "问".repeat(4_000) });
         await hob.runtime.router.waitIdle("hob");
       }
-      hob.faux.setResponses([() => fauxAssistantMessage("半截", { stopReason: "length" })]);
+      hob.faux.setResponses([
+        () => fauxAssistantMessage("半截", { stopReason: "length" }),
+        () => fauxAssistantMessage("半截", { stopReason: "length" }),
+        () => fauxAssistantMessage("半截", { stopReason: "length" }),
+      ]);
       await hob.runtime.router.compactIdleSessions(Date.now() + IDLE_COMPACTION_IDLE_MS * 2);
       await waitFor(() =>
         hob.runtime.router
@@ -410,7 +418,11 @@ describe("压缩结构化记录（A52）", () => {
         await hob.runtime.router.send("hob", { text: `二轮兜底问题 ${i}：` + "问".repeat(4_000) });
         await hob.runtime.router.waitIdle("hob");
       }
-      hob.faux.setResponses([() => fauxAssistantMessage("又半截", { stopReason: "length" })]);
+      hob.faux.setResponses([
+        () => fauxAssistantMessage("又半截", { stopReason: "length" }),
+        () => fauxAssistantMessage("又半截", { stopReason: "length" }),
+        () => fauxAssistantMessage("又半截", { stopReason: "length" }),
+      ]);
       await hob.runtime.router.compactIdleSessions(Date.now() + IDLE_COMPACTION_IDLE_MS * 3);
       expect(
         hob.runtime.router

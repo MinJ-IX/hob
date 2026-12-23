@@ -520,6 +520,7 @@ describe("确定性兜底摘要（A30）", () => {
     {
       name: "输出被截断",
       expectedReason: "truncated",
+      // 截断后续写最多 2 次（共 3 次调用），仍截断才走确定性兜底
       response: () => fauxAssistantMessage("## Goal\n半截", { stopReason: "length" }),
     },
     {
@@ -550,7 +551,7 @@ describe("确定性兜底摘要（A30）", () => {
         await opened.session.prompt(`用户交代 ${i}：检查模块 ${i} ` + "问".repeat(4_000));
       }
 
-      env.faux.setResponses([response]);
+      env.faux.setResponses([response, response, response]);
       const compacted = await opened.session.compact();
       const noToolsPrefix = buildCompactionHandoffPrefix({ searchHistory: false, readToolOutput: false });
       expect(compacted.summary.startsWith(noToolsPrefix)).toBe(true);

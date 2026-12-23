@@ -29,6 +29,10 @@
 
 手动触发一次上下文压缩，不用等自动压缩：运行中、流式输出、排队中或已在压缩时返回 409；内容过少或压缩失败返回 422 并提示原因；成功后刷新上下文占用。自动压缩策略不变。
 
+### 5. 压缩摘要截断续写（feat/compact-retry）
+
+模型摘要撞输出上限被截断（stopReason=length）时，不再直接掉简版兕底：把已有部分带回上下文续写（最多 2 次，共 3 次调用），拼接成完整摘要；续写后仍截断才报截断错交上游走确定性兕底。摘要提示词同时加了硬约束：写到接近参考篇幅就必须收尾，避免撞上限。入口 `server/src/compaction/summary.ts`（`MAX_SUMMARY_CONTINUATION_ATTEMPTS`、`generateHobCompactionResult` 截断续写循环）。
+
 ## 对应 PR
 
 - [#1 feat/proactive-model](https://github.com/MinJ-IX/hob/pull/1) —— 主动联系模型

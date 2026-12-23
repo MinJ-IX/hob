@@ -51,6 +51,7 @@ import {
   generateHobCompactionResult,
   HISTORICAL_TASK_HEADING,
   MAX_SUMMARY_BUDGET_TOKENS,
+  MAX_SUMMARY_CONTINUATION_ATTEMPTS,
   MIN_SUMMARY_BUDGET_TOKENS,
   NO_ACTIVE_TASK_TEXT,
   prepareSummaryInput,
@@ -561,6 +562,103 @@ describe("Hob 压缩摘要模板、预算、采样与确定性段落（480）", 
       }),
     ).rejects.toThrow(/token cap|incomplete/i);
   });
+
+  it("截断续写：stopReason=length 时带已有部分续写拼接成完整摘要，续写成功不再走兕底", async () => {
+    const model = makeModel();
+    const prep = makePreparation();
+
+    const contexts: Context[] = [];
+    let call = 0;
+    const fakeStreamFn = (_m: Model<any>, ctx: Context) => {
+      contexts.push(ctx);
+      const stream = createAssistantMessageEventStream();
+      let msg: AssistantMessage;
+      if (call === 0) {
+        msg = fauxAssistantMessage("## 当前状态与已取消事项\n第一段被截", { stopReason: "length" });
+      } else {
+        msg = fauxAssistantMessage("断的后半部分。\n\n## 已完成动作与已答问题\n- 已完成续写", { stopReason: "stop" });
+      }
+      call++;
+      queueMicrotask(() => {
+        stream.push({ type: "done", reason: msg.stopReason, message: msg });
+        stream.end(msg);
+      });
+      return stream;
+    };
+
+    const res = await generateHobCompactionResult({
+      preparation: prep,
+      model,
+      signal: new AbortController().signal,
+      streamFn: fakeStreamFn,
+    });
+
+    // 两次调用：第二次是续写请求，上下文里带上了已有部分与续写指令
+    expect(call).toBe(2);
+    const continuationCtx = contexts[1]!;
+    const sentText = JSON.stringify(continuationCtx.messages);
+    expect(sentText).toContain("第一段被截");
+    expect(sentText).toContain("继续写下去");
+
+    // 拼接后的完整摘要进入结果，且确定性段正常拼接（没有走兕底）
+    expect(res.summary).toContain("第一段被截");
+    expect(res.summary).toContain("已完成续写");
+    expect(res.summary).toContain(HISTORICAL_TASK_HEADING);
+  });
+
+  it("截断续写达到上限（共 3 次仍截断）后报截断错交上游走兕底", async () => {
+    const model = makeModel();
+    const prep = makePreparation();
+
+    let call = 0;
+    const fakeStreamFn = (_m: Model<any>, _ctx: Context) => {
+      call++;
+      const stream = createAssistantMessageEventStream();
+      const msg = fauxAssistantMessage(`半截${call}`, { stopReason: "length" });
+      queueMicrotask(() => {
+        stream.push({ type: "done", reason: "length", message: msg });
+        stream.end(msg);
+      });
+      return stream;
+    };
+
+    await expect(
+      generateHobCompactionResult({
+        preparation: prep,
+        model,
+        signal: new AbortController().signal,
+        streamFn: fakeStreamFn,
+      }),
+    ).rejects.toThrow(/token cap.*3 times|incomplete/i);
+    expect(call).toBe(MAX_SUMMARY_CONTINUATION_ATTEMPTS + 1);
+  });
+
+  it("截断续写时空截断部分（partial 为空）不续写，直接报截断错", async () => {
+    const model = makeModel();
+    const prep = makePreparation();
+
+    let call = 0;
+    const fakeStreamFn = (_m: Model<any>, _ctx: Context) => {
+      call++;
+      const stream = createAssistantMessageEventStream();
+      const msg = fauxAssistantMessage("   ", { stopReason: "length" });
+      queueMicrotask(() => {
+        stream.push({ type: "done", reason: "length", message: msg });
+        stream.end(msg);
+      });
+      return stream;
+    };
+
+    await expect(
+      generateHobCompactionResult({
+        preparation: prep,
+        model,
+        signal: new AbortController().signal,
+        streamFn: fakeStreamFn,
+      }),
+    ).rejects.toThrow(/token cap|incomplete/i);
+    expect(call).toBe(1);
+  });
 });
 
 describe("整理摘要模型选择与失败回退当前会话模型（A21、A45）", () => {
@@ -700,9 +798,21 @@ describe("整理摘要模型选择与失败回退当前会话模型（A21、A45�
       faux.setResponses([
         () => fauxAssistantMessage("半截1", { stopReason: "length" }),
         () => fauxAssistantMessage("半截2", { stopReason: "length" }),
+        () => fauxAssistantMessage("半截3", { stopReason: "length" }),
+        () => fauxAssistantMessage("半截4", { stopReason: "length" }),
+        () => fauxAssistantMessage("半截5", { stopReason: "length" }),
+        () => fauxAssistantMessage("半截6", { stopReason: "length" }),
       ]);
       const third = await opened.session.compact();
-      expect(seenCompactModels).toEqual(["hob-faux/upkeep-64k", "hob-faux/session-128k"]);
+      // 截断后续写最多 2 次：整理模型与会话模型各 3 次调用后仍截断，才走确定性兜底
+      expect(seenCompactModels).toEqual([
+        "hob-faux/upkeep-64k",
+        "hob-faux/upkeep-64k",
+        "hob-faux/upkeep-64k",
+        "hob-faux/session-128k",
+        "hob-faux/session-128k",
+        "hob-faux/session-128k",
+      ]);
       expect(third.summary.startsWith(noToolsPrefix)).toBe(true);
       expect(third.summary).toContain(FALLBACK_SUMMARY_BANNER);
       expect(third.summary.endsWith(COMPACTION_HANDOFF_SUFFIX)).toBe(true);
