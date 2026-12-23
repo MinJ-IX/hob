@@ -606,6 +606,56 @@ describe("Hob 压缩摘要模板、预算、采样与确定性段落（480）", 
     expect(res.summary).toContain(HISTORICAL_TASK_HEADING);
   });
 
+  it("续写多次时 usage 累加各次调用的 token 与费用，不漏计", async () => {
+    const model = makeModel();
+    const prep = makePreparation();
+
+    const makeUsage = (input: number, output: number) => ({
+      input,
+      output,
+      cacheRead: 1,
+      cacheWrite: 2,
+      totalTokens: input + output + 3,
+      cost: { input: input / 1000, output: output / 1000, cacheRead: 0, cacheWrite: 0, total: (input + output) / 1000 },
+    });
+
+    let call = 0;
+    const fakeStreamFn = (_m: Model<any>, _ctx: Context) => {
+      const stream = createAssistantMessageEventStream();
+      let msg: AssistantMessage;
+      if (call === 0) {
+        msg = fauxAssistantMessage("第一段被截", { stopReason: "length" });
+        msg = { ...msg, usage: makeUsage(1000, 500) };
+      } else {
+        msg = fauxAssistantMessage("后续部分。", { stopReason: "stop" });
+        msg = { ...msg, usage: makeUsage(2000, 300) };
+      }
+      call++;
+      queueMicrotask(() => {
+        stream.push({ type: "done", reason: msg.stopReason, message: msg });
+        stream.end(msg);
+      });
+      return stream;
+    };
+
+    const res = await generateHobCompactionResult({
+      preparation: prep,
+      model,
+      signal: new AbortController().signal,
+      streamFn: fakeStreamFn,
+    });
+
+    expect(call).toBe(2);
+    expect(res.usage.input).toBe(3000);
+    expect(res.usage.output).toBe(800);
+    expect(res.usage.cacheRead).toBe(2);
+    expect(res.usage.cacheWrite).toBe(4);
+    expect(res.usage.totalTokens).toBe(3806);
+    expect(res.usage.cost.input).toBeCloseTo(3, 6);
+    expect(res.usage.cost.output).toBeCloseTo(0.8, 6);
+    expect(res.usage.cost.total).toBeCloseTo(3.8, 6);
+  });
+
   it("截断续写达到上限（共 3 次仍截断）后报截断错交上游走兕底", async () => {
     const model = makeModel();
     const prep = makePreparation();

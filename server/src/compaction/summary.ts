@@ -1154,6 +1154,8 @@ export async function generateHobCompactionResult(
 
   let response = await retryAssistantCall(produce, retry, signal);
   let accumulatedText = "";
+  // 续写会多次调用模型：把各次的 token/费用累加，只取最后一次会漏计
+  let totalUsage = response.usage ? { ...response.usage } : undefined;
 
   // 截断续写（二开）：stopReason=length 时把已有部分带回上下文继续生成，最多 MAX_SUMMARY_CONTINUATION_ATTEMPTS 次；
   // 仍截断才把拼接后的整体状态原样报错交上游走确定性兜底。
@@ -1193,6 +1195,25 @@ export async function generateHobCompactionResult(
         ? (await streamFn(model, continuationContext, requestOptions)).result()
         : completeSimple(model, continuationContext, requestOptions);
     response = await retryAssistantCall(produceContinuation, retry, signal);
+    if (response.usage && totalUsage) {
+      totalUsage = {
+        ...totalUsage,
+        input: totalUsage.input + response.usage.input,
+        output: totalUsage.output + response.usage.output,
+        cacheRead: totalUsage.cacheRead + response.usage.cacheRead,
+        cacheWrite: totalUsage.cacheWrite + response.usage.cacheWrite,
+        totalTokens: totalUsage.totalTokens + response.usage.totalTokens,
+        cost: {
+          input: totalUsage.cost.input + response.usage.cost.input,
+          output: totalUsage.cost.output + response.usage.cost.output,
+          cacheRead: totalUsage.cost.cacheRead + response.usage.cost.cacheRead,
+          cacheWrite: totalUsage.cost.cacheWrite + response.usage.cost.cacheWrite,
+          total: totalUsage.cost.total + response.usage.cost.total,
+        },
+      };
+    } else if (response.usage) {
+      totalUsage = { ...response.usage };
+    }
     if (response.stopReason === "aborted") {
       throw new Error("Compaction aborted");
     }
@@ -1231,7 +1252,7 @@ export async function generateHobCompactionResult(
       summary: rawText,
       firstKeptEntryId: preparation.firstKeptEntryId,
       tokensBefore: preparation.tokensBefore,
-      usage: response.usage,
+      usage: totalUsage ?? response.usage,
       details: {
         readFiles: anchors.readFiles,
         modifiedFiles: anchors.modifiedFiles,
@@ -1267,7 +1288,7 @@ export async function generateHobCompactionResult(
     summary: assembled,
     firstKeptEntryId: preparation.firstKeptEntryId,
     tokensBefore: preparation.tokensBefore,
-    usage: response.usage,
+    usage: totalUsage ?? response.usage,
     details: {
       readFiles: anchors.readFiles,
       modifiedFiles: anchors.modifiedFiles,
