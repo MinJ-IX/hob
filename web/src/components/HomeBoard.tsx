@@ -18,6 +18,7 @@ import { Disclosure } from "./Disclosure.tsx";
 import { EmptyState } from "./EmptyState.tsx";
 import { ErrorState } from "./ErrorState.tsx";
 import { FeedWatchList } from "./FeedWatchList.tsx";
+import { FeedLinkImage } from "./FeedLinkImage.tsx";
 import { HomeFeedSection, HomeSec, LiveRow, ResumeSection, StarterSection, AskCard } from "./HomeBits.tsx";
 import { Markdown } from "./Markdown.tsx";
 import { Masonry } from "./Masonry.tsx";
@@ -390,7 +391,7 @@ export function FeedRow({ post, page, active = true }: { post: FeedPost; page?: 
         {post.image ? <img className="hf-img" src={appUrl(post.image)} alt="" loading="lazy" /> : null}
         {post.link ? (
           <a className="hf-link" href={post.link.url} target="_blank" rel="noreferrer">
-            {post.link.image ? <img className="hf-link-img" src={post.link.image} alt="" loading="lazy" /> : null}
+            {post.link.image ? <FeedLinkImage className="hf-link-img" image={post.link.image} site={post.link.site} /> : null}
             <span className="hf-link-t">{post.link.title}</span>
             <span className="hf-link-s"><Icon name="globe" size={12} />{post.link.site}</span>
           </a>

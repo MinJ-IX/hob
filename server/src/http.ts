@@ -38,6 +38,8 @@ import { MAX_APP_CARD_ACTION_BODY_BYTES, MAX_CARD_ACTION_BODY_BYTES, MAX_CARD_VA
 import { answerApproval, answerCard, archiveAssistant, retirePluginCards, createFromDraft, dismissDraft, enableAssistantTopics, saveCardValues, updateAssistant } from "./actions.ts";
 import { answerLoginCapture } from "./login-capture.ts";
 import { iconUploadExt } from "./app-icon.ts";
+import { proxyFeedImage, validateProxyTarget } from "./feed-image-proxy.ts";
+import { LRUCache } from "./lru-cache.ts";
 import { AppMissingConfigError } from "./app-env.ts";
 import { AppSnapshotMismatchError, cachedAppSnapshotDigest, installMarketApp, rollbackMarketApp, updateMarketApp } from "./app-market.ts";
 import { startAppPublishJob } from "./app-publish.ts";
@@ -316,6 +318,8 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     return c.json({ error: sanitizeErrorSummary(error, { fallback: "操作失败，请稍后重试。" }) }, status as 400);
   };
   const app = new Hono();
+  // 动态卡片外链图的内存代理缓存：最多 200 张、单图超 2MB 不缓存（在 feed-image-proxy 里判断），重启即清，不写磁盘
+  const feedImageCache = new LRUCache<string, { body: Uint8Array; contentType?: string }>(200);
   app.use("*", async (c, next) => {
     await next();
     if (c.res.status < 400 || !c.res.headers.get("content-type")?.includes("application/json")) return;
@@ -439,6 +443,22 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
 
   // 首页动态：新的在前；标「不感兴趣」或撤销；看过（点「聊聊」时带 chat: true）
   app.get("/api/feed", (c) => c.json({ posts: runtime.feed.posts() }));
+  // 动态卡片外链图代理：浏览器直接拉微博/微信等源站图会被防盗链 403 或混合内容拦截，统一走这里
+  app.get("/api/feed/image", async (c) => {
+    const raw = c.req.query("url");
+    if (!raw) return c.json({ error: "缺 url 参数" }, 400);
+    const target = validateProxyTarget(raw);
+    if ("error" in target) return c.json({ error: target.error }, 400);
+    const result = await proxyFeedImage(target.url, feedImageCache);
+    if (!result.ok) {
+      if (result.status >= 400 && result.status < 500 && result.error.includes("内网")) return c.json({ error: result.error }, 400);
+      return c.json({ error: result.error }, result.status === 504 || result.status === 502 || result.status === 415 ? result.status as 502 : 502);
+    }
+    return c.body(result.body as unknown as ArrayBuffer, 200, {
+      ...(result.contentType ? { "content-type": result.contentType } : {}),
+      "cache-control": "private, max-age=86400",
+    });
+  });
   // 动态页与右栏「正在关注」：按助手分组列出、取消关注与撤销放回原位
   app.get("/api/feed/watch", (c) => c.json(runtime.feed.watchView()));
   app.delete("/api/feed/watch/:assistantId/:id", (c) => {
