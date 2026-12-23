@@ -38,7 +38,7 @@ import { MAX_APP_CARD_ACTION_BODY_BYTES, MAX_CARD_ACTION_BODY_BYTES, MAX_CARD_VA
 import { answerApproval, answerCard, archiveAssistant, retirePluginCards, createFromDraft, dismissDraft, enableAssistantTopics, saveCardValues, updateAssistant } from "./actions.ts";
 import { answerLoginCapture } from "./login-capture.ts";
 import { iconUploadExt } from "./app-icon.ts";
-import { proxyFeedImage, validateProxyTarget } from "./feed-image-proxy.ts";
+import { assertPublicUrl, proxyFeedImage } from "./feed-image-proxy.ts";
 import { LRUCache } from "./lru-cache.ts";
 import { AppMissingConfigError } from "./app-env.ts";
 import { AppSnapshotMismatchError, cachedAppSnapshotDigest, installMarketApp, rollbackMarketApp, updateMarketApp } from "./app-market.ts";
@@ -447,7 +447,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
   app.get("/api/feed/image", async (c) => {
     const raw = c.req.query("url");
     if (!raw) return c.json({ error: "缺 url 参数" }, 400);
-    const target = validateProxyTarget(raw);
+    const target = await assertPublicUrl(raw);
     if ("error" in target) return c.json({ error: target.error }, 400);
     const result = await proxyFeedImage(target.url, feedImageCache);
     if (!result.ok) {
