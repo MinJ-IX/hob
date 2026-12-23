@@ -93,6 +93,9 @@ export const RAW_ERRORS_HEADING = "## 原始报错摘录";
 export const RELEVANT_FILES_HEADING = "## 相关文件";
 export const VERBATIM_USER_HEADING = "## 最近用户原话";
 
+/** 摘要输出撞输出上限（stopReason=length）后最多续写次数，仍截断才交上游走确定性兜底（二开：截断续写）。 */
+export const MAX_SUMMARY_CONTINUATION_ATTEMPTS = 2;
+
 const THINK_TAG_RE = /<think>[\s\S]*?(?:<\/think>|$)/gi;
 const MIN_VALID_TIMESTAMP_MS = Date.UTC(2000, 0, 1);
 const DETERMINISTIC_HEADINGS = new Set([
@@ -706,7 +709,7 @@ export function buildSummarySystemPrompt(options: {
     "2. 完整保留具体事实与要求：用户提出的所有约束、规则与偏好（尤其是长说明中散落的逐条要求）、用户纠正过的地方（原样保留新口径并注明旧方案已作废）、关键决定与理由，以及未写入文件的具体数字、名称、型号、编号、日期、版本、单位、命令实测输出和配置值，都要准确留存，避免遗漏。",
     "3. 时间锚定：已经做完的事按记录里的时间写成带日期的过去式事实（如「2026-10-12 已创建定时任务 · 名称 · 已生效」），避免压缩后被误当成尚未执行；记录里没有时间或尚未发生的事不写日期，也不要猜日期。",
     "4. 区分事实与猜测：未经验证的怀疑、猜测或推断不要写成已确认的结论，单独写进「未证实判断」并注明依据。",
-    `5. 篇幅参考：把后面继续工作要用到的写全，同一件事只写一次；参考篇幅约 ${budgetTokens} token（约 ${approxChars} 字），只去掉真正的重复和已作废的过程草稿，没有内容的段落直接省略。`,
+    `5. 篇幅参考：把后面继续工作要用到的写全，同一件事只写一次；参考篇幅约 ${budgetTokens} token（约 ${approxChars} 字），只去掉真正的重复和已作废的过程草稿，没有内容的段落直接省略。写到接近参考篇幅时就必须收尾：宁可精简后面的段落也要让摘要完整结束，不要因篇幅不够被截断。`,
     ...(hasUserTurn
       ? []
       : ["6. 这段记录里没有真实用户发言，只按工具和助手活动整理客观进展，不要虚构用户要求。"]),
@@ -763,12 +766,12 @@ export function buildSummaryUserInstruction(options: {
         "请把上方新产生的对话记录合并进 <previous-summary>，改写成一份新的完整摘要（不要在旧摘要后面直接追加，也不要把同一件事在多个段落里重复写）：",
         "- 旧摘要里已确认的具体事实、数值、名称、型号、决定、约束、用户纠正、未落盘实测结果和文件路径继续保留；只去掉真正的重复内容、已落盘参考表的整表明细、中间试探过程和已被新决定覆盖的作废旧稿。",
         "- 新完成的动作和已答问题并入「已完成动作与已答问题」（按记录里的时间写成过去式，不知道时间就不写日期），把「当前状态与已取消事项」更新到最新情况；若用户喊停或取消了旧任务，明确标为已取消。",
-        `- 把后面继续工作要用到的写全，同一件事只写一次（参考篇幅约 ${budgetTokens} token / 约 ${approxChars} 字），只输出更新后的摘要正文。`,
+        `- 把后面继续工作要用到的写全，同一件事只写一次（参考篇幅约 ${budgetTokens} token / 约 ${approxChars} 字），写到接近参考篇幅就收尾，保证摘要完整结束，只输出更新后的摘要正文。`,
       ].join("\n"),
     );
   } else {
     parts.push(
-      `请按系统提示的结构整理上方对话，把后面继续工作要用到的写全，同一件事只写一次（参考篇幅约 ${budgetTokens} token / 约 ${approxChars} 字），只输出摘要正文。`,
+      `请按系统提示的结构整理上方对话，把后面继续工作要用到的写全，同一件事只写一次（参考篇幅约 ${budgetTokens} token / 约 ${approxChars} 字，写到接近参考篇幅就收尾，保证摘要完整结束），只输出摘要正文。`,
     );
   }
 
@@ -1149,7 +1152,75 @@ export async function generateHobCompactionResult(
       ? (await streamFn(model, context, requestOptions)).result()
       : completeSimple(model, context, requestOptions);
 
-  const response = await retryAssistantCall(produce, retry, signal);
+  let response = await retryAssistantCall(produce, retry, signal);
+  let accumulatedText = "";
+  // 续写会多次调用模型：把各次的 token/费用累加，只取最后一次会漏计
+  let totalUsage = response.usage ? { ...response.usage } : undefined;
+
+  // 截断续写（二开）：stopReason=length 时把已有部分带回上下文继续生成，最多 MAX_SUMMARY_CONTINUATION_ATTEMPTS 次；
+  // 仍截断才把拼接后的整体状态原样报错交上游走确定性兜底。
+  for (
+    let continuation = 0;
+    response.stopReason === "length" && continuation < MAX_SUMMARY_CONTINUATION_ATTEMPTS;
+    continuation++
+  ) {
+    const partialText = contentText(response.content);
+    if (!partialText.trim()) break;
+    accumulatedText = accumulatedText ? `${accumulatedText}\n${partialText}` : partialText;
+    if (signal.aborted) {
+      throw new Error("Compaction aborted");
+    }
+    const continuationMessages: Message[] = [
+      ...messages,
+      makeSyntheticAssistantMessage(accumulatedText, model, Date.now()),
+      {
+        role: "user",
+        content: [
+          {
+            type: "text",
+            text:
+              "上一份摘要写到一半因篇幅上限被截断。请在已有内容的基础上直接继续写下去（从被截断处接着写，不要重复已有内容，不要重新开头），" +
+              "并把后半部分写得更精炼一些，保证这次能完整收尾（所有段落写完后自然结束，不要再调用工具或输出其他内容）。",
+          },
+        ],
+        timestamp: Date.now(),
+      },
+    ];
+    const continuationContext = normalizeContext({
+      systemPrompt,
+      messages: continuationMessages,
+    });
+    const produceContinuation = async () =>
+      streamFn
+        ? (await streamFn(model, continuationContext, requestOptions)).result()
+        : completeSimple(model, continuationContext, requestOptions);
+    response = await retryAssistantCall(produceContinuation, retry, signal);
+    if (response.usage && totalUsage) {
+      totalUsage = {
+        ...totalUsage,
+        input: totalUsage.input + response.usage.input,
+        output: totalUsage.output + response.usage.output,
+        cacheRead: totalUsage.cacheRead + response.usage.cacheRead,
+        cacheWrite: totalUsage.cacheWrite + response.usage.cacheWrite,
+        totalTokens: totalUsage.totalTokens + response.usage.totalTokens,
+        cost: {
+          input: totalUsage.cost.input + response.usage.cost.input,
+          output: totalUsage.cost.output + response.usage.cost.output,
+          cacheRead: totalUsage.cost.cacheRead + response.usage.cost.cacheRead,
+          cacheWrite: totalUsage.cost.cacheWrite + response.usage.cost.cacheWrite,
+          total: totalUsage.cost.total + response.usage.cost.total,
+        },
+      };
+    } else if (response.usage) {
+      totalUsage = { ...response.usage };
+    }
+    if (response.stopReason === "aborted") {
+      throw new Error("Compaction aborted");
+    }
+    if (response.stopReason === "error") {
+      throw new Error(`Summarization failed: ${response.errorMessage || "Unknown error"}`);
+    }
+  }
 
   if (response.stopReason === "aborted") {
     throw new Error("Compaction aborted");
@@ -1158,13 +1229,22 @@ export async function generateHobCompactionResult(
     throw new Error(`Summarization failed: ${response.errorMessage || "Unknown error"}`);
   }
   if (response.stopReason === "length") {
-    throw new Error("Summarization failed: generation hit the token cap and the summary is incomplete");
+    // 续写次数用尽仍截断：报整体截断错，交上游 classifyCompactOutcome 走确定性兜底
+    throw new Error(
+      `Summarization failed: generation hit the token cap ${MAX_SUMMARY_CONTINUATION_ATTEMPTS + 1} times (including continuations) and the summary is incomplete`,
+    );
   }
   if (response.content.some((block) => block.type === "toolCall")) {
     throw new Error("Summarization attempted to call a tool");
   }
 
-  const rawText = contentText(response.content);
+  let rawText = contentText(response.content);
+  if (accumulatedText) {
+    const continuationText = contentText(response.content);
+    rawText = continuationText.trim()
+      ? `${accumulatedText}\n${continuationText}`
+      : accumulatedText;
+  }
 
   // 空输出或拒答直接原样返回，让 classifyCompactOutcome 统一判为 empty / refusal 并触发兜底摘要
   if (detectInvalidModelSummary(rawText)) {
@@ -1172,7 +1252,7 @@ export async function generateHobCompactionResult(
       summary: rawText,
       firstKeptEntryId: preparation.firstKeptEntryId,
       tokensBefore: preparation.tokensBefore,
-      usage: response.usage,
+      usage: totalUsage ?? response.usage,
       details: {
         readFiles: anchors.readFiles,
         modifiedFiles: anchors.modifiedFiles,
@@ -1208,7 +1288,7 @@ export async function generateHobCompactionResult(
     summary: assembled,
     firstKeptEntryId: preparation.firstKeptEntryId,
     tokensBefore: preparation.tokensBefore,
-    usage: response.usage,
+    usage: totalUsage ?? response.usage,
     details: {
       readFiles: anchors.readFiles,
       modifiedFiles: anchors.modifiedFiles,
