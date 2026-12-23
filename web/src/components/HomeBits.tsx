@@ -12,6 +12,7 @@ import { Avatar } from "../sprites.tsx";
 import { answer, jumpToApproval, openAddProvider, openAssistantMain, openAssistantTopic, openFeed, openJob, openJobs, select, selectGroup, useApp } from "../store.ts";
 import { fmtElapsed, fmtWhen } from "../util.ts";
 import { GroupCluster } from "./Groups.tsx";
+import { FeedLinkImage, LinkImageFallback } from "./FeedLinkImage.tsx";
 import { openJobRow } from "./HomeSections.tsx";
 import { activityParts } from "./Panel.tsx";
 
@@ -326,7 +327,11 @@ export function FeedPreviewCard({ item, now }: { item: HomeFeedPreviewItem; now:
         </span>
         {thumb ? (
           <span className="hs-feed-thumb" aria-hidden="true">
-            <img src={thumb} alt="" loading="lazy" />
+            {post.image ? (
+              <img src={appUrl(post.image)} alt="" loading="lazy" />
+            ) : (
+              <FeedLinkImage image={thumb} site={post.link?.site} />
+            )}
           </span>
         ) : null}
       </span>
