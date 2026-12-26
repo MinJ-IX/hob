@@ -1,5 +1,6 @@
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall, type ThinkingLevelMap } from "@earendil-works/pi-ai";
@@ -8,11 +9,12 @@ import type { AvatarSeries } from "../../shared/avatar-series.ts";
 import type { MemoryProvider, ModelSettings, ProviderSettings, SettingsPatch } from "../../shared/types.ts";
 import { applyEngineEnv } from "../src/boot.ts";
 import type { HobConfig } from "../src/config.ts";
+import { userDb } from "../src/db.ts";
 import type { PushDefer, PushSender } from "../src/push.ts";
 import { PiHost } from "../src/pi.ts";
 import type { CompactionGuardOptions } from "../src/compaction/index.ts";
 import { hashPassword } from "../src/password.ts";
-import { createRuntime, type HobRuntime } from "../src/runtime.ts";
+import { createRuntime, type CreateRuntimeOptions, type HobRuntime } from "../src/runtime.ts";
 import { stopLoginCaptures } from "../src/login-capture.ts";
 import { stopPasskeySessions } from "../src/passkey.ts";
 import { defaultSettings } from "../src/settings.ts";
@@ -74,8 +76,13 @@ export function seedPluginSource(home: string): void {
   mkdirSync(destination, { recursive: true });
   const source = new URL("./fixtures/hob-plugins/", import.meta.url);
   for (const path of ["index.json", "github", "gmail", "email"]) cpSync(new URL(path, source), join(destination, path), { recursive: true });
-  mkdirSync(join(home, "system"), { recursive: true });
-  writeFileSync(join(home, "system/plugin-sources.json"), JSON.stringify([{ id: "official", url: "https://github.com/FFatTiger/hob-plugins", name: "Hob 官方", updatedAt: new Date().toISOString() }]));
+  const entry = [{ id: "official", url: "https://github.com/FFatTiger/hob-plugins", name: "Hob 官方", updatedAt: new Date().toISOString() }];
+  if (existsSync(join(home, "system/hob.db"))) {
+    userDb(home).write("system/plugin-sources.json", entry);
+  } else {
+    mkdirSync(join(home, "system"), { recursive: true });
+    writeFileSync(join(home, "system/plugin-sources.json"), JSON.stringify(entry));
+  }
 }
 
 export interface TestHob {
@@ -115,6 +122,10 @@ export interface MakeHobOptions {
   allowedSubscriptionOAuth?: ReadonlySet<string>;
   /** 压缩策略与超时覆盖（供单测控制超时等边界条件） */
   compaction?: CompactionGuardOptions;
+  /** 假的聊天平台和时钟 */
+  channels?: CreateRuntimeOptions["channels"];
+  /** 假的 tailscale 命令执行器（默认 ENOENT，不碰宿主机 Tailscale） */
+  tailscale?: CreateRuntimeOptions["tailscale"];
 }
 
 /**
@@ -199,7 +210,18 @@ export function makeHob(overrides: Partial<HobConfig> = {}, options: MakeHobOpti
     ...(options.pushSender ? { pushSender: options.pushSender } : {}),
     ...(options.pushDefer ? { pushDefer: options.pushDefer } : {}),
     fetchImpl: options.fetchImpl ?? defaultTestFetch,
+    pluginFetchImpl: options.fetchImpl ?? defaultTestFetch,
+    officialFallbackUrl: "file:///missing-fallback",
     ...(options.env ? { env: options.env } : {}),
+    ...(options.channels ? { channels: options.channels } : {}),
+    tailscale: options.tailscale ?? {
+      inContainer: () => false,
+      exec: async (file) => {
+        const err = new Error(`spawn ${file} ENOENT`) as NodeJS.ErrnoException;
+        err.code = "ENOENT";
+        throw err;
+      },
+    },
   });
   runtime.assistantLook.autoWrite = options.assistantLook === true;
   return {
@@ -209,6 +231,7 @@ export function makeHob(overrides: Partial<HobConfig> = {}, options: MakeHobOpti
     close: () => {
       runtime.desktopEvents.stop();
       runtime.desktopControl.dispose();
+      runtime.tailscale.stop();
       stopLoginCaptures(runtime);
       stopPasskeySessions(runtime);
       runtime.cleanup.stop();
@@ -216,7 +239,8 @@ export function makeHob(overrides: Partial<HobConfig> = {}, options: MakeHobOpti
       runtime.router.disposeAll();
       void runtime.memory.close(100);
       void runtime.apps.close();
-      rmSync(home, { recursive: true, force: true });
+      // 上面几样还在收尾，可能正往里写最后几个文件
+      rmSync(home, { recursive: true, force: true, maxRetries: 5 });
     },
   };
 }

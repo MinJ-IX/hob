@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { assistantSkillsDir, groupSkillsDir, listSkills } from "../src/assistant-skills.ts";
@@ -8,6 +8,7 @@ import { SKILL_WRITING_GUIDANCE } from "../src/skill-guidance.ts";
 import { protectedFileTools, writablePath } from "../src/write-protection.ts";
 import { jobView } from "../src/job-view.ts";
 import { call, makeHob, text } from "./helpers.ts";
+import { existsSync, fileOf, readFileSync, writeFileSync } from "./stored-files.ts";
 
 function draft(cwd: string, name: string, body = "原来的步骤") {
   const dir = join(cwd, name);
@@ -199,7 +200,7 @@ describe("回顾", () => {
       expect(listSkills(assistantSkillsDir(hob.home, "hob"))).toHaveLength(2);
       expect(hob.runtime.store.job("t-review")?.sediment).toEqual({ status: "saved", name: "first-skill", title: "记录处理", version: 1, updated: false });
       expect(notify).not.toHaveBeenCalled();
-      expect(readFileSync(hob.runtime.store.workerFile("t-review"), "utf8")).toContain("改已有的还是新建、新建几份");
+      expect(readFileSync(fileOf(hob.runtime.store.workerLog("t-review")), "utf8")).toContain("改已有的还是新建、新建几份");
     } finally { hob.close(); }
   });
 

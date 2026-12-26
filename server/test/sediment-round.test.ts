@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
@@ -6,6 +6,7 @@ import type { Job } from "../../shared/types.ts";
 import { listAssistantSkills } from "../src/assistant-skills.ts";
 import { saveSkillDirectory } from "../src/save-skill.ts";
 import { call, makeHob, text, waitFor } from "./helpers.ts";
+import { existsSync, fileOf, readFileSync, writeFileSync } from "./stored-files.ts";
 
 function doneJob(cwd: string, overrides: Partial<Job> = {}): Job {
   return { id: "t-sed", assistantId: "hob", title: "整理", instruction: "整理记录", status: "done", createdAt: new Date().toISOString(), stats: { reads: 0, commands: 0, edits: 0 }, activity: [], model: "hob-faux/faux-1", thinking: "off", cwd, ...overrides };
@@ -53,7 +54,7 @@ describe("回顾是原任务的又一轮", () => {
       expect(saved).toMatchObject([{ name: "record-check", title: "记录整理", version: 1 }]);
       await hob.runtime.jobs.waitIdle();
       expect(listAssistantSkills(hob.home, "hob")).toMatchObject([{ name: "record-check", version: 1 }]);
-      expect(readFileSync(hob.runtime.store.workerFile("t-sed"), "utf8")).toContain("上一轮回顾停了，已存的技能：「记录整理」（record-check，第 1 版）。");
+      expect(readFileSync(fileOf(hob.runtime.store.workerLog("t-sed")), "utf8")).toContain("上一轮回顾停了，已存的技能：「记录整理」（record-check，第 1 版）。");
     } finally { hob.close(); }
   });
 
@@ -80,7 +81,7 @@ describe("回顾是原任务的又一轮", () => {
       await hob.runtime.jobs.waitIdle();
       expect(hob.runtime.store.job("t-sed")?.sediment).toEqual({ status: "empty", reason: "一次性的" });
       expect(notify).not.toHaveBeenCalled();
-      expect(readFileSync(hob.runtime.store.workerFile("t-sed"), "utf8").split("这一轮结束了，还没有提交结果")).toHaveLength(2);
+      expect(readFileSync(fileOf(hob.runtime.store.workerLog("t-sed")), "utf8").split("这一轮结束了，还没有提交结果")).toHaveLength(2);
     } finally { hob.close(); }
   });
 
@@ -123,8 +124,8 @@ describe("回顾是原任务的又一轮", () => {
       hob.faux.setResponses([call("save_skill", { name: "record-check", from: "record-check" }), call("report", { outcome: "done", result: "完成" }), text("好")]);
       hob.runtime.jobs.startSediment("t-sed");
       await hob.runtime.jobs.waitIdle();
-      expect(open.mock.calls.find(([options]) => options.file === hob.runtime.store.workerFile("t-sed"))?.[0].tools).toContain("save_skill");
-      expect(readFileSync(hob.runtime.store.workerFile("t-sed"), "utf8")).toContain("回顾刚才的过程");
+      expect(open.mock.calls.find(([options]) => options.log.path === hob.runtime.store.workerLog("t-sed").path)?.[0].tools).toContain("save_skill");
+      expect(readFileSync(fileOf(hob.runtime.store.workerLog("t-sed")), "utf8")).toContain("回顾刚才的过程");
       expect(existsSync(join(hob.home, "assistants", "hob", "jobs", "t-sed", "sediment-base"))).toBe(false);
     } finally { hob.close(); }
   });

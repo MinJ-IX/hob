@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { describe, expect, it, vi } from "vitest";
@@ -8,6 +8,7 @@ import { buildSystemPrompt, PROJECT_RECALL_LINE, TOPIC_OPEN_LINE, topicPromptLin
 import { buildRouterTools } from "../src/router-tools.ts";
 import { TOPIC_CLOSED } from "../src/groups.ts";
 import { call, makeHob, text, waitFor, type TestHob } from "./helpers.ts";
+import { existsSync, fileOf, readFileSync, writeFileSync } from "./stored-files.ts";
 
 const ISO = "2026-11-08T02:00:00.000Z";
 
@@ -32,7 +33,7 @@ function setup(): { hob: TestHob; group: Group } {
   return { hob, group };
 }
 
-const memberFile = (hob: TestHob, gid: string, assistantId: string) => hob.runtime.store.groupMemberFile(gid, assistantId);
+const memberFile = (hob: TestHob, gid: string, assistantId: string) => fileOf(hob.runtime.store.groupMemberLog(gid, assistantId));
 
 /** 会话文件里的用户消息正文（成员收到的输入就是它）。 */
 function userTexts(file: string): string[] {
@@ -281,10 +282,13 @@ describe("话题的接口", () => {
       const rawUnpinned = JSON.parse(readFileSync(join(hob.home, "groups", topic.id, "group.json"), "utf8")) as Record<string, unknown>;
       expect(rawUnpinned.pinnedAt).toBeUndefined();
 
-      // 非法参数与非话题群拒绝置顶
-      const badGroup = await patch(`/api/groups/${group.id}`, { pinned: true });
-      expect(badGroup.status).toBe(400);
-      expect(await badGroup.json()).toMatchObject({ error: "置顶仅适用于话题。" });
+      // 群也能置顶，另外记着在置顶区里的位置
+      const pinnedGroup = await patch(`/api/groups/${group.id}`, { pinned: true, pinOrder: 2 });
+      expect(pinnedGroup.status).toBe(200);
+      expect(await pinnedGroup.json()).toMatchObject({ pinnedAt: expect.any(String), pinOrder: 2 });
+      expect(((await (await patch(`/api/groups/${group.id}`, { pinned: false })).json()) as Group).pinnedAt).toBeUndefined();
+
+      // 非法参数拒绝置顶
 
       const badType = await patch(`/api/groups/${topic.id}`, { pinned: "yes" });
       expect(badType.status).toBe(400);

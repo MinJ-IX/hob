@@ -14,7 +14,7 @@ import { fileIcon } from "../file-icons.ts";
 import { Avatar } from "../sprites.tsx";
 import { useLeave } from "../motion.ts";
 import { jobDetailRounds, jobReason } from "../steps.ts";
-import { procRows } from "../run-steps.ts";
+import { procRows, usedDesktop } from "../run-steps.ts";
 import {
   closePanelPages,
   fetchFileMeta,
@@ -224,7 +224,7 @@ const JobDetail = memo(function JobDetail({
     return (
       <div className="jdbody">
         <PanelHead className="jdhead" title={<span className="t">{t("任务")}</span>} close />
-        <ErrorState size="compact" title={t("无法读取这个任务")} onRetry={() => void loadWorklog()} />
+        <ErrorState size="compact" title={t("无法读取此任务")} onRetry={() => void loadWorklog()} />
       </div>
     );
   }
@@ -263,12 +263,11 @@ const JobDetail = memo(function JobDetail({
       ended: namedDeleted,
     };
   })();
-  const hasDesktopStep = shownSteps?.some((step) => step.name?.startsWith("browser_") || step.name?.startsWith("desktop_"));
   const canOpenDesktop = jobDesktop?.mode === "ephemeral"
     ? Boolean(jobDesktop.screenId) && !ephemeralDestroyed
     : jobDesktop?.mode === "named"
       ? Boolean(jobDesktop.screenId) && !namedDeleted
-      : Boolean(hasDesktopStep);
+      : Boolean(shownSteps?.some(usedDesktop));
   const targetDesktopScreen = (jobDesktop?.mode === "ephemeral" || jobDesktop?.mode === "named") && jobDesktop.screenId
     ? jobDesktop.screenId
     : (desktop.profiles[job.assistantId] ?? job.assistantId);
@@ -507,7 +506,7 @@ function RunMenu({ job, info }: { job: Job; info: string[] }) {
   );
 }
 
-function ReplyBox({ job }: { job: Job }) {
+export function ReplyBox({ job }: { job: Job }) {
   const [text, setText] = useState("");
   const sendable = text.trim().length > 0;
   const submit = () => {
@@ -679,7 +678,7 @@ function WorklogPage() {
       ) : assistantId || status ? (
         <FilterEmpty size="compact" onReset={() => void loadWorklog({ assistantId: null, status: null })} />
       ) : (
-        <EmptyState size="compact" icon="tasks" title={t("还没有任务记录")} />
+        <EmptyState size="compact" icon="tasks" title={t("暂无任务记录")} />
       )}
 
       {log?.hasMore ? (

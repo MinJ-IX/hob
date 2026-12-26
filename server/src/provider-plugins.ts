@@ -2,8 +2,9 @@
 // 按账号缓存模型列表、思考档映射、内部代理端点和 pi 服务商注册。
 import { request as httpRequest } from "node:http";
 import { randomUUID } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import type { Duplex } from "node:stream";
 import type { ModelRuntime, ProviderConfig, ProviderModelConfig } from "@earendil-works/pi-coding-agent";
 import { t } from "../../shared/i18n.ts";
 import type {
@@ -26,11 +27,13 @@ import type {
   ThinkingLevel,
   ThinkingLevelMapSetting,
 } from "../../shared/types.ts";
+import { DEFAULT_CONTEXT, DEFAULT_MAX_TOKENS } from "../../shared/model-defaults.ts";
 import { THINKING_LEVELS, thinkingPlan } from "../../shared/thinking.ts";
 import { BunRuntime, resolveProviderPackageDir, type BunRuntimeOptions } from "./bun-runtime.ts";
 import type { Bus } from "./bus.ts";
-import { systemDir } from "./config.ts";
+import { userDb } from "./db.ts";
 import type { ProxyEnvironmentSettings } from "./network-proxy.ts";
+import { checkOAuthAdmission } from "./oauth-policy.ts";
 import { providerDeclarations } from "./plugin-config.ts";
 import type { PluginStore } from "./plugin-store.ts";
 import {
@@ -42,12 +45,14 @@ import {
   type HostPluginLoadSpec,
 } from "./provider-plugin-host.ts";
 import { computeUpstreamUrl, ProviderPluginProxy, type ProxyRequestDispatch } from "./provider-plugin-proxy.ts";
+import { ownKeysOf, requireOwnKeys } from "./quota.ts";
+import { openOwnPort } from "./sandbox/public-address.ts";
+import { sandboxFor } from "./sandbox/index.ts";
 import { readSecrets, writeSecret } from "./secrets.ts";
+import { isHostHome } from "./user-context.ts";
 
 const SIGNIN_TTL_MS = 10 * 60 * 1000;
 const PASTE_TIMEOUT_MS = 25_000;
-const DEFAULT_CONTEXT = 128_000;
-const DEFAULT_MAX_TOKENS = 8_192;
 
 const LOCAL_CLI_NOTE = "这是跑 Hob 的那台机器上的登录，不是你现在用的设备。";
 
@@ -92,6 +97,8 @@ interface StoredPluginState {
   error?: string;
   providers: Record<string, StoredProviderState>;
 }
+
+const PROVIDER_PLUGINS = "system/provider-plugins.json";
 
 interface ProviderPluginsDocument {
   plugins: Record<string, StoredPluginState>;
@@ -361,11 +368,13 @@ export function extractLoopbackPorts(rawUrl: string, depth = 2): string[] {
  * - 主机名必须是 localhost / 127.0.0.1 / [::1]
  * - 端口必须属于本次登录授权 URL 发出的 allowedPorts
  * - 直连 127.0.0.1，不走代理，不跟随任何跨主机重定向。
+ * - 服务器版监听在用户自己的容器里，用 connect 连进去；端口来自插件给的授权链接，绝不能拿去连 Hob 这边的本机端口。
  */
 export async function replayLoopbackCallback(
   allowedPorts: string[],
   rawUrl: string,
   signal?: AbortSignal,
+  connect?: (port: number) => Promise<Duplex>,
 ): Promise<{ status: number; nextUrl?: string }> {
   let parsed: URL;
   try {
@@ -393,6 +402,7 @@ export async function replayLoopbackCallback(
         path: pathWithQuery,
         method: "GET",
         timeout: PASTE_TIMEOUT_MS,
+        ...(connect ? { createConnection: (_options: unknown, done: (error: Error | null, socket: Duplex) => void) => { connect(Number(port)).then((socket) => done(null, socket), () => done(Object.assign(new Error("没有程序在听"), { code: "ECONNREFUSED" }), undefined as never)); return undefined; } } : {}),
         headers: {
           host: parsed.host,
           connection: "close",
@@ -475,6 +485,7 @@ export class ProviderPluginManager {
   readonly bun: BunRuntime;
   readonly host: ProviderPluginHost;
   readonly proxy: ProviderPluginProxy;
+  private releaseProxyPort?: () => void;
 
   private activeSignIns = new Map<string, ActiveSignInSession>();
   private refreshLocks = new Map<string, Promise<Record<string, unknown>>>();
@@ -510,31 +521,13 @@ export class ProviderPluginManager {
     this.proxy = new ProviderPluginProxy((dispatch) => this.handleProxyRequest(dispatch));
   }
 
-  private get statePath(): string {
-    return join(systemDir(this.options.home), "provider-plugins.json");
-  }
-
   private readDoc(): ProviderPluginsDocument {
-    if (!existsSync(this.statePath)) return { plugins: {} };
-    try {
-      const parsed = JSON.parse(readFileSync(this.statePath, "utf8")) as unknown;
-      if (!isObject(parsed) || !isObject(parsed.plugins)) return { plugins: {} };
-      return parsed as unknown as ProviderPluginsDocument;
-    } catch {
-      return { plugins: {} };
-    }
+    const stored = userDb(this.options.home).read<unknown>(PROVIDER_PLUGINS, undefined);
+    return isObject(stored) && isObject(stored.plugins) ? stored as unknown as ProviderPluginsDocument : { plugins: {} };
   }
 
   private writeDoc(doc: ProviderPluginsDocument): void {
-    mkdirSync(systemDir(this.options.home), { recursive: true });
-    const tmp = `${this.statePath}.${randomUUID()}.tmp`;
-    try {
-      writeFileSync(tmp, `${JSON.stringify(doc, null, 2)}\n`, { mode: 0o600 });
-      chmodSync(tmp, 0o600);
-      renameSync(tmp, this.statePath);
-    } finally {
-      rmSync(tmp, { force: true });
-    }
+    userDb(this.options.home).write(PROVIDER_PLUGINS, doc);
   }
 
   private readAccountAuth(pluginId: string, providerId: string, accountId: string): Record<string, unknown> | null {
@@ -1215,6 +1208,7 @@ export class ProviderPluginManager {
     inputs?: Record<string, string>;
     accountId?: string;
   }): Promise<{ account: StoredProviderAccount; models: PluginProviderModelView[]; modelsError?: string }> {
+    requireOwnKeys(this.options.home);
     await this.ensurePluginMetadata(params.pluginId, true);
     const result = await this.host.apiKey({
       pluginId: params.pluginId,
@@ -1255,6 +1249,9 @@ export class ProviderPluginManager {
     inputs?: Record<string, string>;
     accountId?: string;
   }): Promise<PluginSignInSessionView> {
+    requireOwnKeys(this.options.home);
+    // 登录的多半是订阅账号，插件自己不会说是不是；别人的服务器上要部署的人放行才行，和自带的那几家一个规矩
+    if (!isHostHome(this.options.home) && !checkOAuthAdmission(params.providerId, { isSubscriptionBuiltin: true }).allowed) throw new Error(t("此服务器未开放订阅账号登录，请改用 API Key。"));
     await this.ensurePluginMetadata(params.pluginId, true);
     const doc = this.readDoc();
     const prov = doc.plugins[params.pluginId]?.providers[params.providerId];
@@ -1473,7 +1470,8 @@ export class ProviderPluginManager {
     if (!session.loopbackPorts.length) {
       throw new Error("本次登录不接受本机回调地址粘贴。");
     }
-    const replayed = await replayLoopbackCallback(session.loopbackPorts, rawUrl, session.controller.signal);
+    const sandbox = sandboxFor(this.options.home);
+    const replayed = await replayLoopbackCallback(session.loopbackPorts, rawUrl, session.controller.signal, sandbox.kind === "container" ? (port) => sandbox.connect(port) : undefined);
     if (replayed.nextUrl) {
       session.view.url = replayed.nextUrl;
       this.options.bus.emit({
@@ -1699,7 +1697,8 @@ export class ProviderPluginManager {
 
     const toRegister: { hobProviderId: string; config: ProviderConfig }[] = [];
 
-    for (const installed of this.options.store.list()) {
+    // 插件带来的模型花的也是他自己的账号，和自己填 Key 一样看待
+    for (const installed of ownKeysOf(this.options.home) ? this.options.store.list() : []) {
       if (!installed.enabled || installed.needsApproval) continue;
       let manifest: Record<string, unknown>;
       try {
@@ -1713,7 +1712,7 @@ export class ProviderPluginManager {
         const active = view.accounts.find((a) => a.active);
         if (!active || !view.models.length) continue;
         // 只有真正要注册模型时才启动内部代理端点（仅监听 127.0.0.1 随机端口）
-        if (!this.proxy.port) await this.proxy.start();
+        if (!this.proxy.port) this.releaseProxyPort = openOwnPort(this.options.home, await this.proxy.start());
 
         const models: ProviderModelConfig[] = view.models.map((m) => {
           const ref = `${view.hobProviderId}/${m.id}`;
@@ -1779,6 +1778,7 @@ export class ProviderPluginManager {
       this.cancelSignInInternal(sid, "cancelled");
     }
     await this.host.close();
+    this.releaseProxyPort?.();
     await this.proxy.close();
   }
 }

@@ -1,9 +1,9 @@
-import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Type } from "typebox";
 import { describe, expect, it } from "vitest";
 import { toolFailureText } from "../src/pi.ts";
 import { call, makeHob, text, waitFor } from "./helpers.ts";
+import { existsSync, logAt, readFileSync } from "./stored-files.ts";
 
 /** 会话文件里模型看得到的工具结果（toolResult 那一行的文字和 isError）。 */
 function toolResults(file: string): { name: string; text: string; isError: boolean }[] {
@@ -91,7 +91,7 @@ describe("工具失败的说法", () => {
     const hob = makeHob({}, { memory: "off" });
     try {
       const { session } = await hob.runtime.pi.open({
-        file: join(hob.home, "boom.jsonl"), cwd: hob.home, model: "hob-faux/faux-1", thinking: "off", memory: "off",
+        log: logAt(join(hob.home, "boom.jsonl")), cwd: hob.home, model: "hob-faux/faux-1", thinking: "off", memory: "off",
         systemPrompt: () => "测试", tools: ["boom"], customTools: [{
           name: "boom", label: "boom", description: "测试", parameters: Type.Object({}),
           execute: async () => { throw new Error("磁盘满了"); },

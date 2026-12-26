@@ -1,16 +1,16 @@
 import { describe, expect, it, vi } from "vitest";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import type { UserMessage } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxText, fauxToolCall, type UserMessage } from "@earendil-works/pi-ai";
 import type { Delegation, Job } from "../../shared/types.ts";
 import { buildRouterTools } from "../src/router-tools.ts";
 import { buildSystemPrompt } from "../src/prompt.ts";
 import { answerApproval } from "../src/actions.ts";
 import { createApp } from "../src/http.ts";
-import { call, makeHob, text, waitFor } from "./helpers.ts";
+import { call, makeHob, text, waitFor, type MakeHobOptions } from "./helpers.ts";
 
-function setup() {
-  const hob = makeHob();
+function setup(options?: MakeHobOptions) {
+  const hob = makeHob({}, options);
   const primary = hob.runtime.store.assistant("hob")!;
   hob.runtime.store.saveAssistant({ ...primary, id: "ops", name: "服务器", primary: false });
   vi.spyOn(hob.runtime.router, "delegationResult").mockImplementation(async (id, _delegationId, message) => {
@@ -214,50 +214,118 @@ describe("交回 Hob", () => {
       expect(text).not.toContain("这个任务没带技能");
     } finally { hob.close(); }
   });
-  it("目标助手提问后用户直接发消息：先接手，再结束 Router 审批，任务审批不变", async () => {
+  /** 用户在接手助手那里说话：发起方收到的转交结果。 */
+  const results = (hob: ReturnType<typeof setup>) => vi.spyOn(hob.runtime.router, "event").mockResolvedValue(true);
+
+  it("转交进行中，用户在接手助手那里说两句不相干的话：结果照常交回，只交一次", async () => {
     const hob = setup();
     try {
-      const event = vi.spyOn(hob.runtime.router, "event").mockResolvedValue();
-      hob.faux.setResponses([call("ask_user", { title: "允许吗", options: [{ label: "允许" }, { label: "拒绝" }] })]);
-      const delegation = await hob.runtime.delegations.start("hob", "ops", "请执行");
-      await waitFor(() => hob.runtime.store.delegation(delegation.id)?.status === "waiting");
-      const approval = hob.runtime.store.approvals()[0];
-      const jobApproval = { ...approval, id: "job-question", source: "job" as const, jobId: "job-1" };
-      hob.runtime.store.saveApproval(jobApproval);
-      const changes: string[] = [];
-      hob.runtime.bus.subscribe((entry) => {
-        if (entry.type === "delegation" && entry.delegation.id === delegation.id) changes.push(entry.delegation.status);
-        if (entry.type === "approval" && entry.approval.id === approval.id) changes.push(entry.approval.status);
-      });
-      hob.faux.setResponses([text("收到")]);
-      await hob.runtime.router.send("ops", { text: "我自己来" });
+      const event = results(hob);
+      let finish = () => {};
+      const gate = new Promise<void>((done) => { finish = done; });
+      hob.faux.setResponses([async () => { await gate; return text("盘点完了，缺两箱"); }, text("今天周三"), text("不客气")]);
+      const { id } = await hob.runtime.delegations.start("hob", "ops", "盘点仓库");
+      await waitFor(() => hob.faux.state.callCount === 1);
+      await hob.runtime.router.send("ops", { text: "今天周几" });
+      await hob.runtime.router.send("ops", { text: "谢谢" });
+      expect(hob.runtime.store.delegation(id)?.status).toBe("running");
+      finish();
+      await waitFor(() => Boolean(hob.runtime.store.delegation(id)?.reportedAt));
       await hob.runtime.router.waitIdle("ops");
-      expect(changes.slice(0, 2)).toEqual(["takenOver", "expired"]);
-      expect(hob.runtime.store.delegation(delegation.id)).toMatchObject({ status: "takenOver", endedAt: expect.any(String), reportedAt: expect.any(String) });
-      expect(hob.runtime.store.approval(approval.id)?.status).toBe("expired");
-      expect(hob.runtime.store.approval(jobApproval.id)?.status).toBe("pending");
-      expect(event).toHaveBeenCalledTimes(1);
-      expect(event).toHaveBeenCalledWith("hob", "转交给「服务器」的事已被用户接手。交接说明：请执行");
+      expect(hob.runtime.store.delegation(id)?.status).toBe("done");
+      expect(event.mock.calls.map(([to, message]) => [to, message])).toEqual([["hob", expect.stringContaining("盘点完了，缺两箱")]]);
+      expect(event.mock.calls[0]![1]).not.toContain("今天周三");
     } finally { hob.close(); }
   });
 
-  it("没有提问时也接手，转交回合和关联任务结束不再回流", async () => {
+  it("转交派的任务还在跑，用户在接手助手那里说话：任务完了照常交回", async () => {
     const hob = setup();
     try {
-      const event = vi.spyOn(hob.runtime.router, "event").mockResolvedValue();
-      hob.runtime.store.saveDelegation({ ...record(), jobIds: ["a"] });
+      const event = results(hob);
+      hob.runtime.store.saveDelegation({ ...record(), jobIds: ["a"], turnFinished: true } as Delegation);
       hob.runtime.store.saveJob(job("a", "running"));
-      hob.faux.setResponses([text("收到")]);
-      await hob.runtime.router.send("ops", { text: "我接手" });
-      expect(hob.runtime.store.delegation("dg-test")?.status).toBe("takenOver");
-      expect(hob.runtime.delegations.resume("dg-test")).toBe(false);
-      hob.runtime.delegations.turnEnded("dg-test", "原回合结束");
+      hob.faux.setResponses([text("在的")]);
+      await hob.runtime.router.send("ops", { text: "在吗" });
+      await hob.runtime.router.waitIdle("ops");
+      expect(hob.runtime.store.delegation("dg-test")?.status).toBe("running");
       const finished = job("a", "done");
       hob.runtime.store.saveJob(finished);
       hob.runtime.bus.emit({ type: "job", job: finished });
-      expect(event).toHaveBeenCalledTimes(1);
-      expect(event.mock.calls[0][1]).toBe("转交给「服务器」的事已被用户接手。交接说明：检查");
+      await waitFor(() => Boolean(hob.runtime.store.delegation("dg-test")?.reportedAt));
+      expect(event.mock.calls.map(([to, message]) => [to, message])).toEqual([["hob", expect.stringContaining("任务「a」（a）已完成")]]);
+    } finally { hob.close(); }
+  });
+
+  // 卡片一发出来就打字：提问的那一轮还没收尾，也不能趁这个空当把没做完的交回去
+  it.each([["过一会儿", false], ["卡片刚发出来", true]])("接手助手在等用户选，用户直接打字回应（%s）：提问过期，这一轮算在转交里，做完才交回；任务的提问不受影响", async (_when, atOnce) => {
+    const hob = setup();
+    try {
+      const event = results(hob);
+      const say = () => hob.runtime.router.send("ops", { text: "都不要，按日期排" });
+      let said: Promise<unknown> | undefined;
+      if (atOnce) hob.runtime.bus.subscribe((entry) => { if (entry.type === "approval" && entry.approval.status === "pending") said ??= say(); });
+      let read = "";
+      hob.faux.setResponses([
+        call("ask_user", { title: "按什么排", options: [{ label: "名称" }, { label: "数量" }] }),
+        (context) => { read = JSON.stringify(context.messages.at(-1)); return text("按日期排好了"); },
+      ]);
+      const { id } = await hob.runtime.delegations.start("hob", "ops", "整理清单");
+      if (!atOnce) await waitFor(() => hob.runtime.store.delegation(id)?.status === "waiting");
+      else await waitFor(() => Boolean(said));
+      const [approval] = hob.runtime.store.approvals();
+      hob.runtime.store.saveApproval({ ...approval!, id: "job-question", status: "pending", source: "job", jobId: "job-1" });
+      await (said ?? say());
+      await waitFor(() => Boolean(hob.runtime.store.delegation(id)?.reportedAt));
       await hob.runtime.router.waitIdle("ops");
+      expect(read).toContain("都不要，按日期排");
+      expect(hob.runtime.store.delegation(id)?.status).toBe("done");
+      expect([hob.runtime.store.approval(approval!.id)?.status, hob.runtime.store.approval("job-question")?.status]).toEqual(["expired", "pending"]);
+      expect(event.mock.calls.map(([to, message]) => [to, message])).toEqual([["hob", expect.stringContaining("按日期排好了")]]);
+    } finally { hob.close(); }
+  });
+
+  it("用户打字回应了提问，可是没有能用的模型：转交按受阻交回，不会一直挂着", async () => {
+    const hob = setup();
+    try {
+      const event = results(hob);
+      hob.faux.setResponses([call("ask_user", { title: "按什么排", options: [{ label: "名称" }, { label: "数量" }] })]);
+      const { id } = await hob.runtime.delegations.start("hob", "ops", "整理清单");
+      await waitFor(() => hob.runtime.store.delegation(id)?.status === "waiting");
+      await hob.runtime.router.waitIdle("ops");
+      vi.spyOn(hob.runtime.router as unknown as { modelGap: () => Promise<string> }, "modelGap").mockResolvedValue("还没有可用的模型");
+      await hob.runtime.router.send("ops", { text: "按日期" });
+      await waitFor(() => Boolean(hob.runtime.store.delegation(id)?.reportedAt));
+      expect(hob.runtime.store.delegation(id)?.status).toBe("stuck");
+      expect(event.mock.calls[0]![1]).toContain("还没有可用的模型");
+    } finally { hob.close(); }
+  });
+
+  it("用户在接手助手那里停下的正是转交这一轮：告诉发起方是用户停的；停的是别的一轮，转交照办", async () => {
+    const hob = setup();
+    try {
+      const event = results(hob);
+      const until = (reply: string) => async (_context: unknown, options?: { signal?: AbortSignal }) => {
+        await new Promise<void>((done) => options?.signal?.addEventListener("abort", () => done()));
+        return text(reply);
+      };
+      hob.faux.setResponses([until("停在一半")]);
+      const { id } = await hob.runtime.delegations.start("hob", "ops", "盘点仓库");
+      await waitFor(() => hob.runtime.router.currentDelegation("ops") === id && hob.faux.state.callCount === 1);
+      await hob.runtime.router.stop("ops");
+      await waitFor(() => Boolean(hob.runtime.store.delegation(id)?.reportedAt));
+      expect(hob.runtime.store.delegation(id)?.status).toBe("interrupted");
+      expect(event.mock.calls.map(([to, message]) => [to, message])).toEqual([["hob", "用户停止了转交给「服务器」的事，不用再接着办，也不用重新转交。原请求：盘点仓库"]]);
+
+      await hob.runtime.router.waitIdle("ops");
+      event.mockClear();
+      hob.faux.setResponses([until("在讲别的"), text("盘点完了")]);
+      await hob.runtime.router.send("ops", { text: "讲个长故事" });
+      await waitFor(() => hob.faux.state.callCount === 2);
+      const next = await hob.runtime.delegations.start("hob", "ops", "再盘点一次");
+      await hob.runtime.router.stop("ops");
+      await waitFor(() => Boolean(hob.runtime.store.delegation(next.id)?.reportedAt));
+      expect(hob.runtime.store.delegation(next.id)?.status).toBe("done");
+      expect(event.mock.calls[0]![1]).toContain("盘点完了");
     } finally { hob.close(); }
   });
 
@@ -429,6 +497,31 @@ describe("交回 Hob", () => {
       const toHob = event.mock.calls.filter(([id]) => id === "hob");
       expect(toHob).toHaveLength(1);
       expect(toHob[0][1]).toContain("重载好了");
+    } finally { hob.close(); }
+  });
+
+  // 模型服务偶尔报一次错，引擎会自己重试：重试成了就接着办，重试也没成才算没办完
+  it.each([["重试成功", 1], ["重试也没成", 3]])("接手助手办到一半模型服务出错（%s）：做完才交回，没做完就写明原因", async (_how, errors) => {
+    const hob = setup({ retry: { maxRetries: 2, baseDelayMs: 1 } });
+    try {
+      const event = results(hob);
+      const seen: string[] = [];
+      hob.runtime.bus.subscribe((entry) => { if (entry.type === "delegation") seen.push(entry.delegation.status); });
+      hob.faux.setResponses([
+        fauxAssistantMessage([fauxText("先数一遍。"), fauxToolCall("show_assistant", { assistantId: "ops" })], { stopReason: "toolUse" }),
+        ...Array.from({ length: errors }, () => fauxAssistantMessage("", { stopReason: "error", errorMessage: "API error (503): service unavailable" })),
+        text("盘点完了，缺两箱"),
+      ]);
+      const { id } = await hob.runtime.delegations.start("hob", "ops", "盘点仓库");
+      await waitFor(() => Boolean(hob.runtime.store.delegation(id)?.reportedAt));
+      await hob.runtime.router.waitIdle("ops");
+      const done = errors === 1;
+      expect(hob.runtime.store.delegation(id)?.status).toBe(done ? "done" : "stuck");
+      expect(seen.includes("stuck")).toBe(!done);
+      expect(event).toHaveBeenCalledTimes(1);
+      const told = event.mock.calls[0]![1];
+      if (done) expect(told).toMatch(/的事已结束：[\s\S]*盘点完了，缺两箱/);
+      else expect(told).toMatch(/的事没有办完，中途出错停下了。\n[\s\S]*503[\s\S]*先数一遍。/);
     } finally { hob.close(); }
   });
 

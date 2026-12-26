@@ -1,5 +1,4 @@
-import { createReadStream, existsSync } from "node:fs";
-import { createInterface } from "node:readline";
+import type { SessionLog } from "./session-log.ts";
 import type { ConversationRef, GroupItem, HistoryMatch, HistorySearchResult } from "../../shared/types.ts";
 import { saysNoReply, stripNoReply } from "../../shared/no-reply.ts";
 import { redactWebhookSecrets } from "../../shared/redact.ts";
@@ -17,15 +16,8 @@ export function historySnippet(text: string, words: string[], context: number): 
   return `${start ? "…" : ""}${text.slice(start, end).replace(/\s+/g, " ")}${end < text.length ? "…" : ""}`;
 }
 
-async function* lines(file: string): AsyncGenerator<any> {
-  if (!existsSync(file)) return;
-  const input = createReadStream(file, { encoding: "utf8" });
-  const reader = createInterface({ input, crlfDelay: Infinity });
-  try {
-    for await (const line of reader) {
-      try { yield JSON.parse(line); } catch { /* 中断留下的半行 */ }
-    }
-  } finally { reader.close(); input.destroy(); }
+async function* lines(log: SessionLog): AsyncGenerator<any> {
+  for await (const batch of log.scan()) for (const line of batch) yield JSON.parse(line.data);
 }
 
 /** 逐行扫描所有可见对话。收藏筛选使用快照，原消息不在时仍能查到。 */
@@ -58,13 +50,13 @@ export async function searchHistory(store: Store, options: { query?: string; sta
     if (options.starred && !starred) return;
     found.push({ conversation: ref, conversationName: conversationName(ref), itemId: item.id, speaker: item.speaker, speakerName: item.speaker === "user" ? "用户" : names.get(item.speaker) ?? item.speaker, at: item.at, snippet: historySnippet(item.text, words, options.context ?? 60), starred });
   };
-  const scanRouterFile = async (file: string, ref: ConversationRef, assistantId: string) => {
+  const scanSession = async (log: SessionLog, ref: ConversationRef, assistantId: string) => {
     let assistantIndex = 0;
     let event = false;
     let proactiveSilent = false;
     let held: { id: string; speaker: string; at: string; text: string }[] = [];
     const flush = () => { if (held.length && !saysNoReply(held.at(-1)!.text)) held.forEach((item) => add(ref, { ...item, text: stripNoReply(item.text) })); held = []; };
-    for await (const entry of lines(file)) {
+    for await (const entry of lines(log)) {
       if (entry.type === "custom" && entry.customType === "hob.user") {
         if (typeof entry.data?.text === "string") add(ref, { id: entry.id, speaker: "user", at: entry.timestamp, text: entry.data.text });
       } else if (entry.type === "custom_message" && entry.customType === "hob.event") {
@@ -88,15 +80,15 @@ export async function searchHistory(store: Store, options: { query?: string; sta
   } else {
     // ponytail: 每次逐行扫全部历史，结果最多返回 50 条；记录变大后可换增量索引。
     for (const assistant of store.assistants()) {
-      await scanRouterFile(store.routerFile(assistant.id), { kind: "assistant", id: assistant.id }, assistant.id);
+      await scanSession(store.routerLog(assistant.id), { kind: "assistant", id: assistant.id }, assistant.id);
       for (const topic of store.assistantTopics(assistant.id)) {
-        await scanRouterFile(store.assistantTopicRouterFile(assistant.id, topic.id), { kind: "topic", id: topic.id }, assistant.id);
+        await scanSession(store.assistantTopicLog(assistant.id, topic.id), { kind: "topic", id: topic.id }, assistant.id);
       }
     }
     for (const group of groups) {
       const ref: ConversationRef = { kind: "group", id: group.id };
       const latest = new Map<string, GroupItem>();
-      for await (const item of lines(store.groupTimelineFile(group.id))) if (typeof item?.id === "string") latest.set(item.id, item);
+      for await (const item of lines(store.groupTimeline(group.id))) if (typeof item?.id === "string") latest.set(item.id, item);
       for (const item of latest.values()) if (item.kind === "user" || (item.kind === "assistant" && !item.streaming)) add(ref, item);
     }
   }

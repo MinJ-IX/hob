@@ -4,7 +4,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { createHash, createHmac, generateKeyPairSync, randomBytes } from "node:crypto";
 import { createServer as createHttpServer, request as httpRequest, type Server as HttpServer } from "node:http";
 import { createServer as createNetServer } from "node:net";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -16,6 +16,7 @@ import { readLoginAuto, saveLoginAuto } from "../src/login-auto.ts";
 import { passkeySessions } from "../src/passkey.ts";
 import { call, makeHob, text, waitFor, type TestHob } from "./helpers.ts";
 import { startFakeDesktopd } from "./fixtures/fake-desktopd.mjs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "./stored-files.ts";
 
 const chromePath = process.env.HOB_TEST_CHROME ?? [
   "/usr/bin/google-chrome",

@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import type { AssistantMessage, Model } from "@earendil-works/pi-ai";
@@ -7,6 +7,7 @@ import { checkModelsPatch, jobModel } from "../src/models.ts";
 import { buildRouterTools } from "../src/router-tools.ts";
 import { describeImages, formatVisionDescription, visionModelRef } from "../src/vision.ts";
 import { makeHob } from "./helpers.ts";
+import { readFileSync, writeFileSync } from "./stored-files.ts";
 
 function fakeCompleteMessage(model: Model<any>, content: string): AssistantMessage {
   return {

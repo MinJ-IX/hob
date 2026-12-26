@@ -1,0 +1,71 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`一问一答：正文用基本排版，表格和只看的卡片画成图，图后面的话跟在图下面；链接按钮也在图下面 1`] = `
+[
+  {
+    "files": [],
+    "link_preview_options": {
+      "is_disabled": true,
+    },
+    "method": "sendMessage",
+    "parse_mode": "HTML",
+    "text": "<b>结论</b>
+
+<b>周六</b>去，见<a href="https://a.example/w?a=1&#38;b=2">天气</a>，<i>别</i>用<code>&#60;b&#62;</code>，有事写信 a@a.example。
+
+3. 带伞
+   • 长柄的
+4. 带水
+
+<blockquote>早点出门
+真的</blockquote>
+
+<pre><code class="language-sh">ls &#60;a&#62;</code></pre>",
+  },
+  {
+    "caption": "<a href="https://a.example/2">二</a>",
+    "files": [
+      "image/png",
+    ],
+    "method": "sendPhoto",
+    "parse_mode": "HTML",
+    "photo": "attach://f0",
+  },
+  {
+    "caption": "周二最暖。",
+    "files": [
+      "image/png",
+    ],
+    "method": "sendPhoto",
+    "parse_mode": "HTML",
+    "photo": "attach://f0",
+  },
+  {
+    "caption": "",
+    "files": [
+      "image/png",
+    ],
+    "method": "sendPhoto",
+    "parse_mode": "HTML",
+    "photo": "attach://f0",
+    "reply_markup": {
+      "inline_keyboard": [
+        [
+          {
+            "text": "看平面图",
+            "url": "https://a.example/hall",
+          },
+        ],
+      ],
+    },
+  },
+]
+`;
+
+exports[`每张示例卡都放得下，不丢内容，表单只靠按钮就能填完 1`] = `
+{
+  "buttons": 77,
+  "none": 190,
+  "page": 19,
+}
+`;

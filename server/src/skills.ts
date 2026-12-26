@@ -9,6 +9,7 @@ import type { AssistantSkill, SkillImportResult, SkillImportSource, SkillImportV
 import { assistantSkillsDir, groupSkillsDir, isSkillName, skillHead, skillIndex, listSkills, saveAssistantSkillsIndex } from "./assistant-skills.ts";
 import { isDirectoryPath, isFilePath, listSubdirs } from "./fs-scan.ts";
 import { memoryRegistry } from "./memory/registry.ts";
+import { PLAYWRIGHT_DIR } from "./playwright-cli.ts";
 import type { HobRuntime } from "./runtime.ts";
 import type { Assistant, Group } from "../../shared/types.ts";
 
@@ -69,7 +70,7 @@ function tierSkills(dir: string): AssistantSkill[] {
 }
 
 export function bundledPlaywrightSkillDir(): string {
-  return fileURLToPath(new URL("../../node_modules/playwright-core/lib/tools/skills/playwright-cli", import.meta.url));
+  return join(PLAYWRIGHT_DIR, "lib/tools/skills/playwright-cli");
 }
 
 /** Hob 自己写的自带技能：随包发出，一个模块的详细做法写成一份（应用怎么做、卡片怎么写……），用到时才读。 */
@@ -98,7 +99,7 @@ function builtinSkill(dir: string, file: string): VisibleSkill[] {
 }
 
 /**
- * 自带技能：Hob 自己的那几份，加上云桌面开着且允许执行命令时的 playwright-cli。
+ * 自带技能：Hob 自己的那几份，其中 browser 只在云桌面开着且允许执行命令时有。
  * 技能讲的事要某项能力才做得了时，frontmatter 的 metadata.requires 写那项能力（exec、write、image，和助手设置里的一样）：
  * 助手没开这项能力，这份就不列。
  */
@@ -106,7 +107,7 @@ function builtinSkills(desktop: boolean, abilities: Partial<NonNullable<Assistan
   const out: VisibleSkill[] = [];
   const root = hobBuiltinSkillsDir();
   for (const name of listSubdirs(root).sort((a, b) => a.localeCompare(b))) {
-    if (name === "playwright-cli" && !(desktop && abilities.exec !== false)) continue;
+    if (name === "browser" && !(desktop && abilities.exec !== false)) continue;
     const file = join(root, name, "SKILL.md");
     if (!isFilePath(file)) continue;
     let requires: unknown;
@@ -114,8 +115,6 @@ function builtinSkills(desktop: boolean, abilities: Partial<NonNullable<Assistan
     if (typeof requires === "string" && abilities[requires as keyof typeof abilities] === false) continue;
     out.push(...builtinSkill(join(root, name), file));
   }
-  const playwright = bundledPlaywrightSkillDir();
-  if (desktop && abilities.exec !== false && isDirectoryPath(playwright) && !isDirectoryPath(join(root, "playwright-cli"))) out.push(...builtinSkill(playwright, join(playwright, "SKILL.md")));
   return out;
 }
 

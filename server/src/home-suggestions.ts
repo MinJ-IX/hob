@@ -1,14 +1,12 @@
 // 首页推荐：用户还没进任何对话时，输入框下面那排胶囊。照主动联系的做法，从手上正在发生的事里想，
 // 而不是按助手的职责拼一句话。材料是主动联系那张事实清单，加上各助手最近几句对话；清单和对话都没什么可说的
-// 就不调模型。后台隔一阵看一次，材料的指纹变了才重新生成；结果落在 HOB_HOME/system/home-suggestions.json，重启后还在。
+// 就不调模型。后台隔一阵看一次，材料的指纹变了才重新生成；结果存进数据库，重启后还在。
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
 import { Cron } from "croner";
 import type { AssistantMessage, Context, Model } from "@earendil-works/pi-ai";
-import type { Assistant, AssistantTopic, HomeSuggestion, Item, Place } from "../../shared/types.ts";
+import type { Assistant, AssistantTopic, HomeSuggestion, Item, Job, Place } from "../../shared/types.ts";
 import { HOME_SUGGESTIONS_MAX } from "../../shared/types.ts";
-import { systemDir } from "./config.ts";
+import { userDb } from "./db.ts";
 import type { ProactiveFact } from "./proactive.ts";
 import { intervalCron } from "./proactive.ts";
 import {
@@ -23,6 +21,7 @@ import { backgroundModelPick } from "./models.ts";
 import { backgroundSettings } from "../../shared/background.ts";
 import { completeWithUsage } from "./background-usage.ts";
 import type { HobRuntime } from "./runtime.ts";
+import { RECENT_TALK } from "./session-tail.ts";
 
 /** 后台多久看一次材料。和主动联系分开：首页推荐不看安静时段，也不占主动联系每天说几句话的名额。 */
 const INTERVAL_MINUTES = 30;
@@ -33,11 +32,13 @@ export const HOME_MAX_SUGGESTION_WIDTH = 34;
 /** 每条事实清单最多带多少条：清单平时不长，多了也挤掉最旧的。 */
 const MAX_FACTS = 30;
 /** 一个对话最多带最后几句；再早的和推荐的关系不大。 */
-const RECENT_TURNS = 6;
+const RECENT_TURNS = RECENT_TALK;
 /** 一句话最多带多少字，超出截掉。 */
 const TURN_CHARS = 240;
 /** 最近这么久没说过话的对话不带进来。 */
 const CONVERSATION_DAYS = 7;
+/** 刚加载完过这么久再看第一次：先让用户的请求走，这时显示的是上次存下的推荐。 */
+const FIRST_LOOK_MS = 20_000;
 /** 最多带几段对话：挑最近说过的，剩下的留给下一轮。 */
 const MAX_CONVERSATIONS = 8;
 /** 事实清单里定时检查命中只看最近这么久的。 */
@@ -60,19 +61,15 @@ function isSuggestion(value: unknown): value is HomeSuggestion {
   return Boolean(value) && typeof value === "object" && typeof (value as HomeSuggestion).assistantId === "string" && typeof (value as HomeSuggestion).text === "string";
 }
 
-function readState(file: string): HomeSuggestionsState {
-  try {
-    const raw = JSON.parse(readFileSync(file, "utf8")) as Partial<HomeSuggestionsState>;
-    return {
-      ...(typeof raw.fingerprint === "string" ? { fingerprint: raw.fingerprint } : {}),
-      ...(typeof raw.at === "string" ? { at: raw.at } : {}),
-      items: Array.isArray(raw.items) ? raw.items.filter(isSuggestion).map((item) => ({ assistantId: item.assistantId, text: item.text })) : [],
-    };
-  } catch (error) {
-    // 文件坏了：当作还没生成过，下一轮重新来，不拦住首页
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") console.error("读取首页推荐失败：", error);
-    return { items: [] };
-  }
+const STATE = "system/home-suggestions.json";
+
+function readState(home: string): HomeSuggestionsState {
+  const raw = userDb(home).read<Partial<HomeSuggestionsState> | null>(STATE, null);
+  return {
+    ...(typeof raw?.fingerprint === "string" ? { fingerprint: raw.fingerprint } : {}),
+    ...(typeof raw?.at === "string" ? { at: raw.at } : {}),
+    items: Array.isArray(raw?.items) ? raw.items.filter(isSuggestion).map((item) => ({ assistantId: item.assistantId, text: item.text })) : [],
+  };
 }
 
 /** 助手那边的一段对话（主对话或某个话题）里最后几句：只带这阵子还说过的，句子截短。 */
@@ -99,7 +96,7 @@ function recentConversations(runtime: HobRuntime, assistants: Assistant[], now: 
   const out: ConversationMaterial[] = [];
   const oldest = now.getTime() - CONVERSATION_DAYS * 24 * 60 * 60 * 1000;
   const collect = (assistant: Assistant, place: Place | undefined, topic?: AssistantTopic) => {
-    const items = runtime.router.allItems(assistant.id, place);
+    const items = runtime.router.recentItems(assistant.id, place, oldest);
     const last = items.at(-1);
     if (!last || !(Date.parse(last.at) > oldest)) return;
     const turns = assistantHistory(items, assistant.name)
@@ -145,8 +142,8 @@ function closingRequest(latestUser: string | undefined): string {
  * 材料：主动联系那张事实清单，加上各助手最近几句对话。
  * 清单空、对话也没有可说的，返回 undefined：不调模型，也不出推荐。
  */
-export function homeMaterial(runtime: HobRuntime, now: Date = new Date()): HomeMaterial | undefined {
-  const facts: ProactiveFact[] = runtime.proactive.collectFacts(now, { includeAssistantSteps: true });
+export function homeMaterial(runtime: HobRuntime, now: Date = new Date(), jobs?: Job[]): HomeMaterial | undefined {
+  const facts: ProactiveFact[] = runtime.proactive.collectFacts(now, { includeAssistantSteps: true, ...(jobs ? { jobs } : {}) });
   const conversations = recentConversations(runtime, runtime.store.assistants(), now);
   if (!facts.length && !conversations.length) return undefined;
   const assistantIds = [...new Set([...facts.map((fact) => fact.assistantId), ...conversations.map((conversation) => conversation.assistantId)])];
@@ -227,21 +224,18 @@ export async function generateHomeSuggestions(
 /** 首页推荐：后台生成、落盘、推给前端。 */
 export class HomeSuggestionsService {
   private cron?: Cron;
-  private running = false;
+  private first?: NodeJS.Timeout;
+  running = false;
   private loaded?: HomeSuggestionsState;
 
   constructor(private readonly runtime: HobRuntime) {}
 
-  private get file(): string {
-    return join(systemDir(this.runtime.home), "home-suggestions.json");
-  }
-
   private state(): HomeSuggestionsState {
-    this.loaded ??= readState(this.file);
+    this.loaded ??= readState(this.runtime.home);
     return this.loaded;
   }
 
-  /** 现在的推荐：关掉时不显示（旧结果还在文件里，重新打开后下一轮会按新材料重想），已经归档的助手提出的也不显示。 */
+  /** 现在的推荐：关掉时不显示（旧结果还留着，重新打开后下一轮会按新材料重想），已经归档的助手提出的也不显示。 */
   items(): HomeSuggestion[] {
     if (!this.enabled()) return [];
     return this.state().items.filter((item) => Boolean(this.runtime.store.assistant(item.assistantId)));
@@ -262,11 +256,7 @@ export class HomeSuggestionsService {
 
   private save(state: HomeSuggestionsState): void {
     this.loaded = state;
-    const path = this.file;
-    mkdirSync(dirname(path), { recursive: true });
-    const tmp = `${path}.${process.pid}.tmp`;
-    writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`);
-    renameSync(tmp, path);
+    userDb(this.runtime.home).write(STATE, state);
   }
 
   private publish(items: HomeSuggestion[], previous: HomeSuggestion[]): void {
@@ -275,20 +265,20 @@ export class HomeSuggestionsService {
   }
 
   start(): void {
-    this.reload();
+    this.reload(FIRST_LOOK_MS);
   }
 
   /** 开关变了：关掉就停排、清掉已有推荐；重新打开排上并立刻看一次（指纹没变就不会白调模型）。 */
-  reload(): void {
+  reload(delay = 0): void {
     this.stop();
     if (!this.enabled()) {
       this.clear();
       return;
     }
-    this.cron = new Cron(intervalCron(INTERVAL_MINUTES), { timezone: this.runtime.settings.settings.general.timezone }, () => {
-      void this.refresh().catch((error) => console.error("首页推荐这一轮失败：", error));
-    });
-    void this.refresh().catch((error) => console.error("首页推荐这一轮失败：", error));
+    const look = () => void this.refresh().catch((error) => console.error("首页推荐这一轮失败：", error));
+    this.cron = new Cron(intervalCron(INTERVAL_MINUTES), { timezone: this.runtime.settings.settings.general.timezone }, look);
+    this.first = setTimeout(look, delay);
+    this.first.unref();
   }
 
   private clear(): void {
@@ -300,6 +290,7 @@ export class HomeSuggestionsService {
   stop(): void {
     this.cron?.stop();
     this.cron = undefined;
+    clearTimeout(this.first);
   }
 
   /** 看一次材料：关掉直接清掉；指纹没变就不调模型；材料空了也把推荐清掉。 */
@@ -311,7 +302,8 @@ export class HomeSuggestionsService {
     if (this.running) return;
     this.running = true;
     try {
-      const material = homeMaterial(this.runtime, now);
+      await this.runtime.router.warmRecent(now.getTime() - CONVERSATION_DAYS * 24 * 60 * 60 * 1000);
+      const material = homeMaterial(this.runtime, now, await this.runtime.store.jobsGently());
       if (!material) {
         this.clear();
         return;

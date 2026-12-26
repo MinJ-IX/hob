@@ -1,13 +1,5 @@
 import { execFileSync } from "node:child_process";
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdirSync, mkdtempSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
@@ -41,6 +33,7 @@ import { ProviderPluginManager } from "../src/provider-plugins.ts";
 import { scrubSubprocessEnv } from "../src/subprocess-env.ts";
 import { userError } from "../src/user-facing.ts";
 import { call, makeHob, text, waitFor } from "./helpers.ts";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "./stored-files.ts";
 
 const tempDirs: string[] = [];
 function tempDir(prefix = "hob-audit-"): string {
@@ -108,6 +101,9 @@ describe("P0-1：子进程凭据统一剥离（routines / apps / plugin-host / s
       HOB_KIOKU_URL: "https://kioku.example",
       HOB_KIOKU_API_KEY: "kk_super_secret",
       HOB_KIOKU_API_KEY_FILE: "/run/secrets/kioku",
+      HOB_PASSWORD: "login-secret",
+      HOB_MASTER_KEY: "master-secret",
+      HOB_SOMETHING_ADDED_LATER: "unknown",
     });
     expect(clean.PATH).toBe("/usr/bin");
     expect(clean.CUSTOM_OK).toBe("1");
@@ -118,6 +114,9 @@ describe("P0-1：子进程凭据统一剥离（routines / apps / plugin-host / s
       "HOB_KIOKU_URL",
       "HOB_KIOKU_API_KEY",
       "HOB_KIOKU_API_KEY_FILE",
+      "HOB_PASSWORD",
+      "HOB_MASTER_KEY",
+      "HOB_SOMETHING_ADDED_LATER",
     ]) {
       expect(clean[secret], secret).toBeUndefined();
     }

@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdtempSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -20,6 +20,7 @@ import { buildWorkerPrompt } from "../src/prompt.ts";
 import { writeSecret } from "../src/secrets.ts";
 import { registerImageTool } from "../src/worker-tools.ts";
 import { call, makeHob, text, waitFor } from "./helpers.ts";
+import { existsSync, fileOf, rawDb, readFileSync, rmSync, writeFileSync } from "./stored-files.ts";
 
 /** 1×1 的 PNG：测试只看字节有没有原样落盘，不看图。 */
 const PNG = Buffer.from(
@@ -148,10 +149,11 @@ describe("生图配置校验", () => {
       });
       expect(saved.settings.revision).toBe(revision + 1);
 
-      // Key 落在 secrets.json（0600），接口只报配没配
+      // Key 加密落盘，接口只报配没配
       const secrets = join(hob.home, "system", "secrets.json");
       expect(readFileSync(secrets, "utf8")).toContain("sk-secret-value");
-      expect(statSync(secrets).mode & 0o777).toBe(0o600);
+      expect(rawDb(hob.home)).not.toContain("sk-secret-value");
+      expect(statSync(join(hob.home, "system", "hob.db")).mode & 0o777).toBe(0o600);
       const view = (await (await app.request("/api/image", { headers: { cookie } })).json()) as ImageKeyView;
       expect(view.keyConfigured).toBe(true);
       expect(JSON.stringify(view)).not.toContain("sk-secret-value");
@@ -531,7 +533,7 @@ describe("图片进对话", () => {
           .items("hob", { limit: 50 })
           .items.filter((item): item is Extract<Item, { kind: "file" }> => item.kind === "file");
       expect(files()).toHaveLength(0);
-      const routerLog = () => readFileSync(hob.runtime.store.routerFile("hob"), "utf8");
+      const routerLog = () => readFileSync(fileOf(hob.runtime.store.routerLog("hob")), "utf8");
       await waitFor(() => routerLog().includes(`任务交来的文件：${image}、${doc}。`));
     } finally {
       hob.close();

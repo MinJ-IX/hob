@@ -1,5 +1,5 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { createServer as createNetServer, type AddressInfo } from "node:net";
 import { once } from "node:events";
@@ -23,6 +23,7 @@ import { createApp } from "../src/http.ts";
 import { ensurePlaywrightCli } from "../src/playwright-cli.ts";
 import { writeSecret } from "../src/secrets.ts";
 import { call, makeHob, text, waitFor, type TestHob } from "./helpers.ts";
+import { existsSync, rmSync, writeFileSync } from "./stored-files.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -532,7 +533,7 @@ describe("动态 BrowserRelay、切屏路由与防串屏（票 426）", () => {
     const openedHooks: Array<(ctx: { command: string; cwd: string; env: NodeJS.ProcessEnv }) => { env: NodeJS.ProcessEnv }> = [];
     const origOpen = hob.runtime.pi.open.bind(hob.runtime.pi);
     vi.spyOn(hob.runtime.pi, "open").mockImplementation(async (options) => {
-      if (options.file.endsWith("router.jsonl") && options.bashSpawnHook) {
+      if (options.log.path.endsWith("router.jsonl") && options.bashSpawnHook) {
         openedHooks.push(options.bashSpawnHook as typeof openedHooks[number]);
       }
       return origOpen(options);
@@ -579,10 +580,11 @@ describe("动态 BrowserRelay、切屏路由与防串屏（票 426）", () => {
 
       // Router 空闲释放：销毁无登录卡的临时屏，保留有挂起登录卡的临时屏与 named 屏
       hob.runtime.router.releaseSession("hob");
-      await waitFor(() => !hob.runtime.desktopScreens.resolve(epDrop.id), 5_000);
+      // 屏幕先标成正在删除，删除请求随后才发出：等到请求发出
+      await waitFor(() => desktopd.requests.some((r) => r.method === "DELETE" && r.pathname === `/api/screens/${epDrop.id}`), 5_000);
+      expect(hob.runtime.desktopScreens.resolve(epDrop.id)).toBeUndefined();
       expect(hob.runtime.desktopScreens.resolve(epKeep.id)).toBeDefined();
       expect(hob.runtime.desktopScreens.resolve(scNamed.id)).toBeDefined();
-      expect(desktopd.requests.some((r) => r.method === "DELETE" && r.pathname === `/api/screens/${epDrop.id}`)).toBe(true);
       expect(desktopd.requests.some((r) => r.method === "DELETE" && r.pathname === `/api/screens/${epKeep.id}`)).toBe(false);
 
       // 登录卡了结后再次打开并释放：保留的会话临时屏被销毁；若 named 屏已删则重开回退主屏
@@ -609,7 +611,7 @@ describe("动态 BrowserRelay、切屏路由与防串屏（票 426）", () => {
     const seenPrompts: string[] = [];
     const origOpen = hob.runtime.pi.open.bind(hob.runtime.pi);
     vi.spyOn(hob.runtime.pi, "open").mockImplementation(async (options) => {
-      if (options.file.endsWith("worker.jsonl") && options.bashSpawnHook) {
+      if (options.log.path.endsWith("worker.jsonl") && options.bashSpawnHook) {
         workerHooks.push(options.bashSpawnHook as typeof workerHooks[number]);
       }
       return origOpen(options);

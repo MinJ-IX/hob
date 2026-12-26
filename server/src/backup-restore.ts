@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import {
   chmodSync,
   cpSync,
@@ -8,11 +7,14 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   renameSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
+import type { DatabaseSync } from "node:sqlite";
 import type { Readable } from "node:stream";
 import type { OAuthCredential } from "@earendil-works/pi-ai";
 import * as builtinProviderCatalog from "@earendil-works/pi-ai/providers/all";
@@ -45,7 +47,12 @@ import {
   isJobWorkSubpath,
   tryRealpath,
 } from "./backup-scope.ts";
+import { existingDb, loadSqlite } from "./db.ts";
+import { MAX_PASSWORDS_BYTES, parsePasswordsDocument } from "./passwords.ts";
+import { exportJsonFiles } from "./storage-files.ts";
+import { dataFilesOnDisk } from "./storage-map.ts";
 import { systemDir } from "./config.ts";
+import { forgetHome } from "./relocate.ts";
 import { hasRequiredOAuthRefreshFields, isValidOAuthCredential, normalizeOAuthCredentialForStorage } from "./imports.ts";
 import {
   BLOCKED_SUBSCRIPTION_OAUTH_PROVIDERS,
@@ -77,6 +84,7 @@ const SENSITIVE_RESTORE_FILES = new Set([
   "system/engine/auth.json",
   "system/engine/models.json",
   "system/secrets.json",
+  "system/passwords.json",
   "system/settings.json",
 ]);
 const SENSITIVE_RESTORE_DIRS = new Set(["system", "system/engine"]);
@@ -147,9 +155,11 @@ interface PreparedSettingsRestore {
   settingsContent?: string;
   authContent?: string;
   secretsContent?: string;
+  passwordsContent?: string;
   tightenEngineDir: boolean;
   tightenAuthMode: boolean;
   tightenSecretsMode: boolean;
+  tightenPasswordsMode: boolean;
 }
 
 /**
@@ -172,6 +182,7 @@ function prepareValidatedSettingsRestore(
   const destAuthPath = join(destEngDir, "auth.json");
   const destModelsPath = join(destEngDir, "models.json");
   const destSecretsPath = join(destSysDir, "secrets.json");
+  const destPasswordsPath = join(destSysDir, "passwords.json");
   const destSettingsPath = join(destSysDir, "settings.json");
 
   assertNotSymlink(destSysDir, "system 目录", { trustedBaseDir: destHome });
@@ -185,6 +196,7 @@ function prepareValidatedSettingsRestore(
   assertRegularFileOrMissing(destAuthPath, "引擎凭据文件（auth.json）", { trustedBaseDir: destHome });
   assertRegularFileOrMissing(destModelsPath, "引擎模型配置文件（models.json）", { trustedBaseDir: destHome });
   assertRegularFileOrMissing(destSecretsPath, "密钥文件（secrets.json）", { trustedBaseDir: destHome });
+  assertRegularFileOrMissing(destPasswordsPath, "密码库文件（passwords.json）", { trustedBaseDir: destHome });
   assertRegularFileOrMissing(destSettingsPath, "设置文件（settings.json）", { trustedBaseDir: destHome });
 
   // 2. 校验暂存区路径与排除标志一致性
@@ -196,6 +208,7 @@ function prepareValidatedSettingsRestore(
   const stagedSettingsPath = join(srcHome, "system", "settings.json");
   const stagedAuthPath = join(srcHome, "system", "engine", "auth.json");
   const stagedSecretsPath = join(srcHome, "system", "secrets.json");
+  const stagedPasswordsPath = join(srcHome, "system", "passwords.json");
 
   // 3. 校验 settings.json（暂存优先，其次本机）
   let effectiveProviders: ProviderSettings[] = [];
@@ -523,18 +536,45 @@ function prepareValidatedSettingsRestore(
     tightenSecretsMode = true;
   }
 
+  // 6. 校验密码库文件（system/passwords.json）：未加密排除凭据时不覆盖本机；加密恢复时校验大小与 JSON 结构
+  let passwordsContent: string | undefined;
+  let tightenPasswordsMode = false;
+  const restorePasswords = !options.credentialsExcluded && existsSync(stagedPasswordsPath);
+  if (restorePasswords) {
+    const passwordsRead = readRegularFileBounded(stagedPasswordsPath, MAX_PASSWORDS_BYTES, {
+      trustedBaseDir: srcHome,
+    });
+    if (passwordsRead.status === "error") {
+      throw new Error(`恢复校验失败：${passwordsRead.message}`);
+    }
+    if (passwordsRead.status === "ok") {
+      try {
+        parsePasswordsDocument(passwordsRead.content);
+      } catch (error) {
+        throw new Error(`恢复校验失败：system/passwords.json ${error instanceof Error ? error.message : "格式无效"}。`);
+      }
+      passwordsContent = passwordsRead.content;
+      tightenPasswordsMode = true;
+    }
+  } else if (existsSync(destPasswordsPath)) {
+    tightenPasswordsMode = true;
+  }
+
   return {
     ...(settingsContent !== undefined ? { settingsContent } : {}),
     ...(authContent !== undefined ? { authContent } : {}),
     ...(secretsContent !== undefined ? { secretsContent } : {}),
+    ...(passwordsContent !== undefined ? { passwordsContent } : {}),
     tightenEngineDir: restoreAuth || existsSync(destEngDir),
     tightenAuthMode,
     tightenSecretsMode,
+    tightenPasswordsMode,
   };
 }
 
 interface PendingRestorePlan extends BackupPendingRestore {
   includeAssistantWork?: boolean;
+  includeJobWork?: boolean;
   /** 实际解密路径是否为加密包（用于保守处理未加密旧包缺 credentialsExcluded 标志的情况） */
   encrypted?: boolean;
   credentialsExcluded?: boolean;
@@ -556,8 +596,9 @@ export class NewerBackupVersionError extends Error {
 interface HobLockPayload {
   pid?: number;
   port?: number;
-  token?: string;
   startedAt?: string;
+  /** 写这份的版本还拿着系统的锁，在不在运行看那把锁；没有这一项的是老版本，只能看进程号 */
+  held?: boolean;
 }
 
 export interface HobLockHandle {
@@ -596,80 +637,76 @@ export function formatHobRunningStartupError(home: string, running: { pid?: numb
   return `Hob 已在运行（数据目录 ${home}${pidPart}${portPart}）。请先停止现有进程，或通过 HOB_HOME 指定其他数据目录。`;
 }
 
-/** 原子抢占数据目录锁：阻止多个 Hob 进程同时写入同一 HOB_HOME，并自动清理已退出进程的陈旧锁文件。 */
+const LOCK_BUSY = 5;
+/** 拿着的锁要一直有人引用，被回收就松开了 */
+const heldLocks = new Set<DatabaseSync>();
+
+/**
+ * 系统替进程拿着的锁（SQLite 的文件锁）：进程一没就松开，断电、被强杀也一样。
+ * 只看进程号不行：容器被强杀以后重开，新的 Hob 往往还是同一个号，会以为已经有一个在运行，再也起不来。
+ * 别的进程正拿着就返回 undefined。
+ */
+function takeLock(home: string): DatabaseSync | undefined {
+  const { DatabaseSync } = loadSqlite();
+  const db = new DatabaseSync(`${hobLockPath(home)}.db`);
+  try {
+    // 查一下有没有在运行也要拿一瞬间，正好撞上就等一等
+    db.exec("PRAGMA busy_timeout = 300; BEGIN EXCLUSIVE");
+    return db;
+  } catch (error) {
+    db.close();
+    if ((error as { errcode?: number }).errcode === LOCK_BUSY) return undefined;
+    throw error;
+  }
+}
+
+/** 抢占数据目录：同一份数据只许一个 Hob 在用。hob.lock 写着是谁、在哪个端口，给别的命令看。 */
 export function claimHobLock(home: string, port: number): HobLockHandle {
   const path = hobLockPath(home);
   mkdirSync(dirname(path), { recursive: true });
-  const token = randomUUID();
-  const startedAt = new Date().toISOString();
-  const serialize = (currentPort: number) => `${JSON.stringify({ pid: process.pid, port: currentPort, token, startedAt })}\n`;
-
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    try {
-      writeFileSync(path, serialize(port), { flag: "wx", mode: 0o600 });
-      try { chmodSync(path, 0o600); } catch { /* Windows 等平台忽略 */ }
-      break;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      const running = checkHobRunning(home);
-      if (running.running) throw new Error(formatHobRunningStartupError(home, running));
-      if (attempt === 0) {
-        rmSync(path, { force: true });
-        continue;
-      }
-      throw new Error(formatHobRunningStartupError(home, checkHobRunning(home)));
-    }
+  const db = takeLock(home);
+  if (!db || oldVersionRunning(home)) {
+    db?.close();
+    throw new Error(formatHobRunningStartupError(home, readHobLock(home) ?? {}));
   }
+  heldLocks.add(db);
+  const startedAt = new Date().toISOString();
+  const write = (currentPort: number) =>
+    writeFileSync(path, `${JSON.stringify({ pid: process.pid, port: currentPort, startedAt, held: true })}\n`, { mode: 0o600 });
+  write(port);
 
-  let released = false;
   return {
-    updatePort: (actualPort: number) => {
-      if (released) return;
-      const current = readHobLock(home);
-      if (current?.pid !== process.pid || current.token !== token) return;
-      writeFileSync(path, serialize(actualPort), { mode: 0o600 });
-    },
+    updatePort: (actualPort) => { if (heldLocks.has(db)) write(actualPort); },
     release: () => {
-      if (released) return;
-      released = true;
-      try {
-        const current = readHobLock(home);
-        if (current?.pid === process.pid && (!current.token || current.token === token)) {
-          rmSync(path, { force: true });
-        }
-      } catch {
-        // 已被清理
-      }
+      if (!heldLocks.delete(db)) return;
+      rmSync(path, { force: true });
+      db.close();
     },
   };
 }
 
-export function acquireHobLock(home: string, port: number): () => void {
-  const path = hobLockPath(home);
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, `${JSON.stringify({ pid: process.pid, port, startedAt: new Date().toISOString() })}\n`, { mode: 0o600 });
-  return () => {
-    try {
-      const raw = readHobLock(home);
-      if (raw?.pid === process.pid) rmSync(path, { force: true });
-    } catch {
-      // 已被清理
-    }
-  };
+/** 老版本的 Hob 只写 hob.lock，不拿系统的锁。和自己同一个进程号的，一定是以前留下的。 */
+function oldVersionRunning(home: string): boolean {
+  const raw = readHobLock(home);
+  return !!raw && !raw.held && typeof raw.pid === "number" && raw.pid !== process.pid && isPidAlive(raw.pid);
 }
 
 export function checkHobRunning(home: string): { running: boolean; pid?: number; port?: number; reason?: string } {
-  const raw = readHobLock(home);
-  if (raw && typeof raw.pid === "number" && isPidAlive(raw.pid)) {
-    const port = typeof raw.port === "number" && raw.port > 0 ? raw.port : undefined;
-    return {
-      running: true,
-      pid: raw.pid,
-      ...(port ? { port } : {}),
-      reason: `Hob 正在运行（数据目录 ${home}，PID ${raw.pid}${port ? `，端口 ${port}` : ""}）。请先停止 Hob 再执行恢复。`,
-    };
+  if (!oldVersionRunning(home)) {
+    if (!existsSync(`${hobLockPath(home)}.db`)) return { running: false };
+    const db = takeLock(home);
+    db?.close();
+    if (db) return { running: false };
   }
-  return { running: false };
+  const raw = readHobLock(home);
+  const pid = raw?.pid;
+  const port = typeof raw?.port === "number" && raw.port > 0 ? raw.port : undefined;
+  return {
+    running: true,
+    ...(pid ? { pid } : {}),
+    ...(port ? { port } : {}),
+    reason: `Hob 正在运行（数据目录 ${home}${pid ? `，PID ${pid}` : ""}${port ? `，端口 ${port}` : ""}）。请先停止 Hob 再执行恢复。`,
+  };
 }
 
 function copyTree(src: string, dest: string): void {
@@ -810,6 +847,11 @@ export async function stageRestoreFromArchive(options: StageRestoreOptions): Pro
       settingsSelected: selected.has("settings"),
     });
 
+    // 备份可能是另一台机器做的：在它数据目录里的应用，恢复到现在的数据目录里
+    const apps = (manifest.apps ?? []).map((app) => {
+      const own = app.dir.indexOf(`/assistants/${app.assistantId}/`);
+      return own < 0 ? app : { ...app, dir: join(options.home, app.dir.slice(own)) };
+    });
     const stagedAt = new Date().toISOString();
     const plan: PendingRestorePlan = {
       archiveName: options.archiveName,
@@ -818,10 +860,11 @@ export async function stageRestoreFromArchive(options: StageRestoreOptions): Pro
       hobVersion: manifest.hobVersion,
       categories: validCategories,
       includeAssistantWork: Boolean(manifest.includeAssistantWork),
+      ...(manifest.includeJobWork ? { includeJobWork: true } : {}),
       encrypted: actualEncrypted,
       ...(effectiveCredentialsExcluded ? { credentialsExcluded: true } : {}),
-      apps: validCategories.includes("apps") ? (manifest.apps ?? []) : [],
-      allApps: manifest.apps ?? [],
+      apps: validCategories.includes("apps") ? apps : [],
+      allApps: apps,
       ...(manifest.deliverables ? { deliverables: manifest.deliverables } : {}),
     };
     writeFileSync(join(stagePending, "plan.json"), `${JSON.stringify(plan, null, 2)}\n`);
@@ -917,6 +960,7 @@ function syncHomeWithScope(
     if (deliverableSet.has(relPosix)) return true;
     if (isExcludedHomePath(relPosix, {
       includeAssistantWork,
+      includeJobWork: Boolean(plan.includeJobWork),
       ...(excludeRealDirs ? { excludeRealDirs, realPath: tryRealpath(fullPath) } : {}),
     })) return false;
     if (isProtectedAppPath(fullPath)) return false;
@@ -974,7 +1018,8 @@ function syncHomeWithScope(
 
   pruneDir(destHome, "");
 
-  // Pass 2：把 srcHome 里属于选中类别且在覆盖范围内的条目写入 destHome
+  // Pass 2：把 srcHome 里属于选中类别且在覆盖范围内的条目写入 destHome。
+  // 任务的工作目录：备份时勾了就都放回去；这台上已有、包里没有的不删（见 Pass 1）
   const applyDir = (srcDir: string, relDir: string): void => {
     if (!existsSync(srcDir)) return;
     for (const dirent of readdirSync(srcDir, { withFileTypes: true })) {
@@ -995,7 +1040,7 @@ function syncHomeWithScope(
 
       if (dirent.isDirectory()) {
         if (isJobWorkSubpath(relPosix)) {
-          if (hasDeliverableDescendant(relPosix)) {
+          if (plan.includeJobWork || hasDeliverableDescendant(relPosix)) {
             mkdirSync(destPath, { recursive: true });
             applyDir(srcPath, relPosix);
           }
@@ -1022,7 +1067,9 @@ function syncHomeWithScope(
         }
         mkdirSync(dirname(destPath), { recursive: true });
         rmSync(destPath, { force: true });
-        cpSync(srcPath, destPath, { verbatimSymlinks: true, force: true });
+        // cpSync 单独复制一个链接时会去看它指到的东西：指到目录或者已经失效的，直接报错
+        if (dirent.isSymbolicLink()) symlinkSync(readlinkSync(srcPath), destPath);
+        else cpSync(srcPath, destPath, { force: true });
       }
     }
   };
@@ -1068,8 +1115,12 @@ export function applyPendingRestore(
   const srcHome = join(dataRoot, "home");
   const selected = new Set<BackupCategory>(plan.categories);
   const displacedAppDirs: Array<{ from: string; to: string }> = [];
+  // 恢复按文件做：先把数据库写成原来的文件，换完再清空数据库，启动时那一次导入把换好的文件搬回去。
+  // 清空之前数据库一直是全的：中途失败就删掉写出来的这些，等于没动过
+  const db = existingDb(home);
 
   try {
+    if (db) exportJsonFiles(db, home);
     for (const cat of plan.categories) {
       if (cat !== "apps") options.beforeCategory?.(cat);
     }
@@ -1115,6 +1166,20 @@ export function applyPendingRestore(
       } else if (preparedSettings.tightenSecretsMode && existsSync(join(sysDir, "secrets.json"))) {
         try {
           chmodSync(join(sysDir, "secrets.json"), 0o600);
+        } catch (err) {
+          if (!isUnsupportedPosixPermError(err)) throw err;
+        }
+      }
+      if (preparedSettings.passwordsContent !== undefined) {
+        writePrivateFileAtomic(join(sysDir, "passwords.json"), preparedSettings.passwordsContent, {
+          label: "密码库文件（passwords.json）",
+          maxBytes: MAX_PASSWORDS_BYTES,
+          mode: 0o600,
+          trustedBaseDir: home,
+        });
+      } else if (preparedSettings.tightenPasswordsMode && existsSync(join(sysDir, "passwords.json"))) {
+        try {
+          chmodSync(join(sysDir, "passwords.json"), 0o600);
         } catch (err) {
           if (!isUnsupportedPosixPermError(err)) throw err;
         }
@@ -1174,10 +1239,13 @@ export function applyPendingRestore(
     mkdirSync(dirname(recordPath), { recursive: true });
     writeFileSync(recordPath, `${JSON.stringify(record, null, 2)}\n`);
 
+    forgetHome(home);
+    db?.clear();
     rmSync(pendingDir, { recursive: true, force: true });
     console.log(`已从备份 ${record.archiveName} 恢复类别：${record.categories.join(", ")}`);
     return record;
   } catch (error) {
+    if (db?.paths().length) for (const path of dataFilesOnDisk(home)) rmSync(join(home, path), { force: true });
     const msg = `恢复过程出错，已中止启动（待恢复目录保留在 ${pendingDir} 供排查）：${error instanceof Error ? error.message : String(error)}`;
     console.error(msg);
     throw new Error(msg, { cause: error });

@@ -1,3 +1,6 @@
+import { parseComputerPlace } from "../../shared/computers.ts";
+import { bringHere } from "./computers/session-tools.ts";
+import { localCwd } from "./workspace.ts";
 import { Type } from "typebox";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { ApprovalOption } from "../../shared/types.ts";
@@ -16,7 +19,7 @@ function ok(text: string) {
 }
 
 /** Worker 的收尾工具：必须调用一次提交结果。 */
-export function registerReportTool(runtime: HobRuntime, jobId: string, sediment = false, appPublish = false): ToolDefinition<any, any> {
+export function registerReportTool(runtime: HobRuntime, jobId: string, sediment = false, appPublish = false, desktop: () => DesktopToolSession | undefined = () => undefined): ToolDefinition<any, any> {
   return {
     name: "report",
     label: "提交结果",
@@ -46,10 +49,17 @@ export function registerReportTool(runtime: HobRuntime, jobId: string, sediment 
         if (outcome.ok) return ok(outcome.text);
         return { content: [{ type: "text" as const, text: outcome.text }], details: undefined, isError: true };
       }
+      const job = runtime.store.job(jobId);
+      let files: string[] = Array.isArray(params.files) ? params.files.map(String) : [];
+      if (job && files.length) {
+        const bound = parseComputerPlace(job.cwd ?? ""), group = job.groupId ? runtime.store.group(job.groupId) : undefined;
+        try { files = await Promise.all(files.map((file) => bringHere(runtime, job.assistantId, file, { cwd: localCwd(job.cwd) ?? runtime.store.workDir(jobId), ...(bound ? { bound } : {}), ...(desktop() ? { desktop: desktop() } : {}), ...(group ? { group } : {}) }))); }
+        catch (error) { return { content: [{ type: "text" as const, text: error instanceof Error ? error.message : String(error) }], details: undefined, isError: true }; }
+      }
       runtime.jobs.reportFromTool(jobId, {
         outcome: params.outcome,
         result: String(params.result ?? ""),
-        ...(Array.isArray(params.files) && params.files.length ? { files: params.files as string[] } : {}),
+        ...(files.length ? { files } : {}),
         ...(typeof params.url === "string" && params.url.trim() ? { url: params.url.trim() } : {}),
       });
       return ok("结果已记录。");
@@ -307,7 +317,7 @@ export function registerImageTool(runtime: HobRuntime, jobId: string): ToolDefin
         const path = await generateImage(
           {
             home: runtime.home,
-            dir: job.cwd ?? runtime.store.workDir(jobId),
+            dir: localCwd(job.cwd) ?? runtime.store.workDir(jobId),
             config: runtime.settings.settings.image,
             signal,
           },

@@ -291,7 +291,7 @@ export function ProcessSection({ rows, elapsedMs, cwd, process, live, loading }:
   const cut = live ? Math.max(0, rows.length - RECENT_ROWS) : rows.length;
   const earlier = rows.slice(0, cut);
   const recent = rows.slice(cut);
-  const tail = loading ? <DelayedSkeleton kind="list" compact count={3} /> : recent.length ? <ProcessList rows={recent} elapsedMs={elapsedMs} cwd={cwd} process={process} /> : live ? <div className="run-empty">{t("还没有执行步骤")}</div> : null;
+  const tail = loading ? <DelayedSkeleton kind="list" compact count={3} /> : recent.length ? <ProcessList rows={recent} elapsedMs={elapsedMs} cwd={cwd} process={process} /> : live ? <div className="run-empty">{t("暂无执行步骤")}</div> : null;
   return (
     <div className={`run-proc${tail ? " has-tail" : ""}${live && rows.some((row) => row.running) ? " dim" : ""}`}>
       <Disclosure
@@ -315,7 +315,7 @@ export function ProcessList({ rows, elapsedMs, cwd, process }: {
   cwd?: string;
   process: ReturnType<typeof useProcess>;
 }) {
-  if (!rows.length) return <div className="run-empty">{t("还没有执行步骤")}</div>;
+  if (!rows.length) return <div className="run-empty">{t("暂无执行步骤")}</div>;
   return <ProcRows rows={rows} elapsedMs={elapsedMs} cwd={cwd} process={process} />;
 }
 
@@ -339,6 +339,8 @@ function ProcLine({ row, elapsedMs, open, onToggle, cwd }: { row: Exclude<ProcRo
   const body = row.type === "tool" ? <ToolBody step={row.step} cwd={cwd} /> : row.type === "think" ? <div className="run-think">{row.text}</div> : <Markdown className="run-say md" text={row.text} />;
   const canOpen = row.type !== "tool" || hasBody(row.step);
   const obj = row.label.obj;
+  const computer = row.type === "tool" ? row.step.computer : undefined;
+  const place = computer?.id === "desktop" ? t("云桌面") : computer?.name;
   return (
     <>
       <span className={`run-t${row.running ? " live" : ""}`}>{fmtClock(row.offsetMs)}</span>
@@ -353,6 +355,7 @@ function ProcLine({ row, elapsedMs, open, onToggle, cwd }: { row: Exclude<ProcRo
         <span className="run-ic">{row.running ? <Icon name="spin" size={14} className="spin" /> : <Icon name={row.label.icon} size={14} />}</span>
         <span className="run-v">{row.label.verb}</span>
         <span className={`run-o${row.label.mono ? " mono" : ""}${row.type === "think" ? " think" : ""}`} title={obj}>{obj}</span>
+        {place ? <span className="run-at" title={place}><span className="sr-only">{t("在 {name} 上", { name: place })}</span><span aria-hidden="true">{place}</span></span> : null}
       </button>
       <span className={`run-d${row.running ? " live" : ""}`} title={row.type === "tool" ? stepSplit(row.step) : undefined}>{fmtStepDur(ms)}</span>
       {open && canOpen ? <div className="run-x">{body}</div> : null}
@@ -382,7 +385,7 @@ function ToolBody({ step, cwd }: { step: JobStep; cwd?: string }) {
   const pairs = editPairs(step);
   const path = String(args.path ?? "");
   const abs = path.startsWith("/") ? path : cwd && path ? `${cwd.replace(/\/+$/, "")}/${path}` : "";
-  const command = step.name === "bash" ? String(args.command ?? "") : "";
+  const command = step.name === "bash" || step.name === "browser" ? String(args.command ?? args.code ?? "") : "";
   const text = step.output ?? (command ? "" : step.name === "write" ? "" : JSON.stringify(args, null, 2));
   return (
     <div className="run-body">

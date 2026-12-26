@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
@@ -8,6 +8,7 @@ import { buildRouterTools } from "../src/router-tools.ts";
 import { releaseIdleTodos, releaseIdleTodosAtStartup, TODO_REMINDER_ROUNDS } from "../src/todos.ts";
 import { registerReportTool } from "../src/worker-tools.ts";
 import { call, makeHob, text, waitFor, type TestHob } from "./helpers.ts";
+import { existsSync, fileOf, readFileSync, writeFileSync } from "./stored-files.ts";
 
 function addAssistant(hob: TestHob, id: string, name: string, duty: string): Assistant {
   const base = hob.runtime.store.assistant("hob")!;
@@ -291,7 +292,7 @@ describe("转交时待办跟着走", () => {
 });
 
 describe("好几轮没更新的待办", () => {
-  const lastPrompt = (hob: TestHob) => userPrompts(hob.runtime.store.routerFile("hob")).at(-1)!;
+  const lastPrompt = (hob: TestHob) => userPrompts(fileOf(hob.runtime.store.routerLog("hob"))).at(-1)!;
   const send = async (hob: TestHob, said: string) => {
     hob.faux.setResponses([text(`好：${said}`)]);
     await hob.runtime.router.send("hob", { text: said });
@@ -371,12 +372,12 @@ describe("每轮带上手上的待办", () => {
       // 系统提示词每轮都一样，待办不进提示词
       expect(state.session!.systemPrompt).not.toContain("手上的待办");
       // 这一轮调工具时待办才建出来
-      expect(userPrompts(hob.runtime.store.routerFile("hob")).at(-1)).not.toContain("手上的待办");
+      expect(userPrompts(fileOf(hob.runtime.store.routerLog("hob"))).at(-1)).not.toContain("手上的待办");
 
       hob.faux.setResponses([text("接着做")]);
       await hob.runtime.router.send("hob", { text: "继续" });
       await hob.runtime.router.waitIdle("hob");
-      const prompt = userPrompts(hob.runtime.store.routerFile("hob")).at(-1)!;
+      const prompt = userPrompts(fileOf(hob.runtime.store.routerLog("hob"))).at(-1)!;
       expect(prompt).toContain("手上的待办 1/2，刚刚更新：\n✓ 查日志\n→ 改配置");
       expect(prompt.indexOf("手上的待办")).toBeGreaterThan(prompt.indexOf("【现在】"));
 
@@ -385,7 +386,7 @@ describe("每轮带上手上的待办", () => {
       hob.faux.setResponses([text("好")]);
       await hob.runtime.router.send("hob", { text: "换一件事" });
       await hob.runtime.router.waitIdle("hob");
-      expect(userPrompts(hob.runtime.store.routerFile("hob")).at(-1)).not.toContain("手上的待办");
+      expect(userPrompts(fileOf(hob.runtime.store.routerLog("hob"))).at(-1)).not.toContain("手上的待办");
     } finally { hob.close(); }
   });
 
@@ -398,7 +399,7 @@ describe("每轮带上手上的待办", () => {
       await hob.runtime.groups.appendItem(topic.id, "user", { kind: "user", text: "装好了吗" });
       await hob.runtime.groups.deliverEvent(topic.id, "hob", "用户问了一句");
       await hob.runtime.router.waitIdle("hob", 15_000, { groupId: topic.id });
-      const prompt = userPrompts(hob.runtime.store.groupMemberFile(topic.id, "hob")).at(-1)!;
+      const prompt = userPrompts(fileOf(hob.runtime.store.groupMemberLog(topic.id, "hob"))).at(-1)!;
       expect(prompt).toContain("手上的待办 1/2，刚刚更新：\n✓ 拆旧盘\n→ 装新盘");
     } finally { hob.close(); }
   });
@@ -414,7 +415,7 @@ describe("每轮带上手上的待办", () => {
       await hob.runtime.jobs.reply(job.id, "再查一遍");
       await hob.runtime.jobs.waitIdle();
       await hob.runtime.router.waitIdle("hob");
-      const prompt = userPrompts(hob.runtime.store.workerFile(job.id)).at(-1)!;
+      const prompt = userPrompts(fileOf(hob.runtime.store.workerLog(job.id))).at(-1)!;
       expect(prompt).toContain("再查一遍");
       expect(prompt).not.toContain("手上的待办");
     } finally { hob.close(); }
@@ -483,13 +484,13 @@ describe("一份待办有头有尾", () => {
   });
 });
 
-describe("一轮结束时手上没活就收", () => {
+describe("一轮结束时过时了就收", () => {
   const todosOf = (hob: TestHob) => hob.runtime.router.summary(hob.runtime.store.assistant("hob")!).todos ?? [];
 
   it("没有活：这一轮说完就收起，不进时间线，下一轮不再带", async () => {
     const hob = makeHob({}, { memory: "off" });
     try {
-      putTodos(todosFile(hob), [["盘一下日志", "done"], ["改成按天切", "todo"]]);
+      putTodos(todosFile(hob), [["盘一下日志", "done"], ["改成按天切", "doing"]]);
       hob.faux.setResponses([text("弄好了")]);
       await hob.runtime.router.send("hob", { text: "怎么样" });
       await hob.runtime.router.waitIdle("hob");
@@ -501,14 +502,37 @@ describe("一轮结束时手上没活就收", () => {
       hob.faux.setResponses([text("换一件事")]);
       await hob.runtime.router.send("hob", { text: "再帮个忙" });
       await hob.runtime.router.waitIdle("hob");
-      expect(userPrompts(hob.runtime.store.routerFile("hob")).at(-1)).not.toContain("手上的待办");
+      expect(userPrompts(fileOf(hob.runtime.store.routerLog("hob"))).at(-1)).not.toContain("手上的待办");
+    } finally { hob.close(); }
+  });
+
+  it("刚列好、还没往下做的留着：用户又说了话、做了别的事也留着；接着做了却没更新的收起", async () => {
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const say = async (question: string, ...replies: Parameters<TestHob["faux"]["setResponses"]>[0]) => {
+        hob.faux.setResponses(replies);
+        await hob.runtime.router.send("hob", { text: question });
+        await hob.runtime.router.waitIdle("hob");
+      };
+      const list = items(["订场地", "doing"], ["发通知", "todo"]);
+      await say("记两件待办", call("update_todos", { items: list }), text("记下了"));
+      expect(todosOf(hob)).toEqual(list);
+      await say("这里有什么文件", call("bash", { command: "true" }), text("没有"));
+      expect(todosOf(hob)).toEqual(list);
+      releaseIdleTodosAtStartup(hob.runtime);
+      expect(todosOf(hob)).toEqual(list);
+      await say("开始吧", call("update_todos", { items: list }), call("bash", { command: "true" }), text("都办好了"));
+      expect(todosOf(hob)).toEqual([]);
+      // 只差回复本身那一步
+      await say("比一比两个方案", call("update_todos", { items: items(["查资料", "done"], ["写结论", "doing"]) }), text("选第一个"));
+      expect(todosOf(hob)).toEqual([]);
     } finally { hob.close(); }
   });
 
   it("事件那一轮也一样：事件说完手上没活就收", async () => {
     const hob = makeHob({}, { memory: "off" });
     try {
-      putTodos(todosFile(hob), [["等对方回话", "doing"]]);
+      putTodos(todosFile(hob), [["等对方回话", "doing"], ["汇总", "todo"]]);
       hob.faux.setResponses([text("知道了")]);
       await hob.runtime.router.event("hob", "任务「整理单据」做完了");
       await waitFor(() => todosOf(hob).length === 0);
@@ -518,12 +542,12 @@ describe("一轮结束时手上没活就收", () => {
   it("出错结束的那一轮不清，下一轮正常结束才收", async () => {
     const hob = makeHob({}, { memory: "off", retry: { maxRetries: 2, baseDelayMs: 1 } });
     try {
-      putTodos(todosFile(hob), [["盘一下日志", "done"], ["改成按天切", "todo"]]);
+      putTodos(todosFile(hob), [["盘一下日志", "done"], ["改成按天切", "doing"]]);
       hob.faux.setResponses([0, 1, 2, 3].map(() => fauxAssistantMessage("", { stopReason: "error", errorMessage: "上游 502" })));
       await hob.runtime.router.send("hob", { text: "在吗" });
       // 留了那行说明，就说明这一轮已经收尾了
       await waitFor(() => hob.runtime.router.items("hob").items.some((item) => item.kind === "note" && item.text.includes("未能回复")));
-      expect(todosOf(hob)).toEqual(items(["盘一下日志", "done"], ["改成按天切", "todo"]));
+      expect(todosOf(hob)).toEqual(items(["盘一下日志", "done"], ["改成按天切", "doing"]));
       hob.faux.setResponses([text("弄好了")]);
       await hob.runtime.router.send("hob", { text: "再试一次" });
       await hob.runtime.router.waitIdle("hob");
@@ -544,15 +568,15 @@ describe("手上还有活就留着", () => {
       hob.runtime.store.saveJob(job);
       for (const status of ["running", "queued", "waiting"] as const) {
         hob.runtime.store.saveJob({ ...job, status });
-        putTodos(todosFile(hob), [["改成按天切", "doing"]]);
+        putTodos(todosFile(hob), [["先前的", "done"], ["改成按天切", "doing"]]);
         releaseIdleTodos(hob.runtime, "hob");
-        expect(todosOf(hob), status).toEqual(items(["改成按天切", "doing"]));
+        expect(todosOf(hob), status).toEqual(items(["先前的", "done"], ["改成按天切", "doing"]));
       }
       hob.runtime.store.saveJob({ ...job, status: "done", endedAt: at });
       releaseIdleTodos(hob.runtime, "hob");
       expect(todosOf(hob)).toEqual([]);
       // 别的助手单聊里的任务不是这个会话的
-      putTodos(todosFile(hob), [["改成按天切", "doing"]]);
+      putTodos(todosFile(hob), [["先前的", "done"], ["改成按天切", "doing"]]);
       hob.runtime.store.saveJob({ ...job, id: "t-other", assistantId: "ops", status: "running" });
       releaseIdleTodos(hob.runtime, "hob");
       expect(todosOf(hob)).toEqual([]);
@@ -565,9 +589,9 @@ describe("手上还有活就留着", () => {
       for (const status of ["running", "waiting"] as const) {
         const record: Delegation = { id: `dg-${status}`, from: "hob", to: "ops", text: "整理单据", createdAt: at, status, jobIds: [] };
         hob.runtime.store.saveDelegation(record);
-        putTodos(todosFile(hob), [["等对方回话", "doing"]]);
+        putTodos(todosFile(hob), [["先前的", "done"], ["等对方回话", "doing"]]);
         releaseIdleTodos(hob.runtime, "hob");
-        expect(todosOf(hob), status).toEqual(items(["等对方回话", "doing"]));
+        expect(todosOf(hob), status).toEqual(items(["先前的", "done"], ["等对方回话", "doing"]));
         hob.runtime.store.saveDelegation({ ...record, status: "done", endedAt: at, reportedAt: at });
         releaseIdleTodos(hob.runtime, "hob");
         expect(todosOf(hob), status).toEqual([]);
@@ -579,9 +603,9 @@ describe("手上还有活就留着", () => {
     const { hob, group } = setup();
     try {
       const { topic } = hob.runtime.groups.handOver(group.id, "对账出错", "hob", { text: "对账出错", files: [] });
-      putTodos(todosFile(hob), [["等群的结论", "doing"]]);
+      putTodos(todosFile(hob), [["先前的", "done"], ["等群的结论", "doing"]]);
       releaseIdleTodos(hob.runtime, "hob");
-      expect(todosOf(hob)).toEqual(items(["等群的结论", "doing"]));
+      expect(todosOf(hob)).toEqual(items(["先前的", "done"], ["等群的结论", "doing"]));
       hob.runtime.groups.closeByOwner(topic.id, "对上了");
       releaseIdleTodos(hob.runtime, "hob");
       expect(todosOf(hob)).toEqual([]);
@@ -593,14 +617,14 @@ describe("手上还有活就留着", () => {
     try {
       const approval: Approval = { id: "ap-1", assistantId: "hob", title: "发不发", options: [{ key: "A", label: "发" }, { key: "B", label: "不发" }], status: "pending", source: "router", createdAt: at };
       hob.runtime.store.saveApproval(approval);
-      putTodos(todosFile(hob), [["等用户选", "doing"]]);
+      putTodos(todosFile(hob), [["先前的", "done"], ["等用户选", "doing"]]);
       releaseIdleTodos(hob.runtime, "hob");
-      expect(todosOf(hob)).toEqual(items(["等用户选", "doing"]));
+      expect(todosOf(hob)).toEqual(items(["先前的", "done"], ["等用户选", "doing"]));
       hob.runtime.store.saveApproval({ ...approval, status: "answered", chosen: "A", answeredAt: at });
       releaseIdleTodos(hob.runtime, "hob");
       expect(todosOf(hob)).toEqual([]);
       // 别的助手单聊里的提问卡不是这个会话的
-      putTodos(todosFile(hob), [["等用户选", "doing"]]);
+      putTodos(todosFile(hob), [["先前的", "done"], ["等用户选", "doing"]]);
       hob.runtime.store.saveApproval({ ...approval, id: "ap-2", assistantId: "ops", status: "pending" });
       releaseIdleTodos(hob.runtime, "hob");
       expect(todosOf(hob)).toEqual([]);
@@ -611,7 +635,7 @@ describe("手上还有活就留着", () => {
     const { hob, group } = setup();
     try {
       const topic = hob.runtime.groups.createTopic(group.id, "换硬盘", "user");
-      putTodos(join(hob.home, "groups", topic.id, "todos.json"), [["装新盘", "doing"]]);
+      putTodos(join(hob.home, "groups", topic.id, "todos.json"), [["先前的", "done"], ["装新盘", "doing"]]);
       // 另一个成员这一轮还没说完
       let release!: () => void;
       const gate = new Promise<void>((resolve) => { release = resolve; });
@@ -619,7 +643,7 @@ describe("手上还有活就留着", () => {
       const running = hob.runtime.groups.deliverEvent(topic.id, "ops", "用户问了一句");
       await waitFor(() => hob.runtime.router.busyMembers(topic.id).includes("ops"));
       releaseIdleTodos(hob.runtime, "hob", { groupId: topic.id });
-      expect(topicTodos(hob, topic.id)).toEqual(items(["装新盘", "doing"]));
+      expect(topicTodos(hob, topic.id)).toEqual(items(["先前的", "done"], ["装新盘", "doing"]));
       release();
       await running;
       releaseIdleTodos(hob.runtime, "ops", { groupId: topic.id });
@@ -633,17 +657,17 @@ describe("启动时", () => {
     const { hob, group } = setup();
     try {
       const topic = hob.runtime.groups.createTopic(group.id, "换硬盘", "user");
-      putTodos(todosFile(hob), [["盘一下日志", "done"], ["改成按天切", "todo"]]);
-      putTodos(join(hob.home, "groups", topic.id, "todos.json"), [["拆旧盘", "doing"]]);
+      putTodos(todosFile(hob), [["盘一下日志", "done"], ["改成按天切", "doing"]]);
+      putTodos(join(hob.home, "groups", topic.id, "todos.json"), [["先前的", "done"], ["拆旧盘", "doing"]]);
       releaseIdleTodosAtStartup(hob.runtime);
       expect(hob.runtime.router.summary(hob.runtime.store.assistant("hob")!).todos ?? []).toEqual([]);
       expect(hob.runtime.groups.summary(topic).todos ?? []).toEqual([]);
       // 还在等对方回话的那份留着
-      putTodos(todosFile(hob), [["等对方回话", "doing"]]);
+      putTodos(todosFile(hob), [["先前的", "done"], ["等对方回话", "doing"]]);
       hob.runtime.store.saveDelegation({ id: "dg-1", from: "hob", to: "ops", text: "整理单据", createdAt: new Date().toISOString(), status: "running", jobIds: [] });
-      putTodos(join(hob.home, "groups", topic.id, "todos.json"), [["拆旧盘", "doing"]]);
+      putTodos(join(hob.home, "groups", topic.id, "todos.json"), [["先前的", "done"], ["拆旧盘", "doing"]]);
       releaseIdleTodosAtStartup(hob.runtime);
-      expect(hob.runtime.router.summary(hob.runtime.store.assistant("hob")!).todos ?? []).toEqual(items(["等对方回话", "doing"]));
+      expect(hob.runtime.router.summary(hob.runtime.store.assistant("hob")!).todos ?? []).toEqual(items(["先前的", "done"], ["等对方回话", "doing"]));
       // 单聊里发出的转交不按住群会话那份
       expect(hob.runtime.groups.summary(topic).todos ?? []).toEqual([]);
     } finally { hob.close(); }
@@ -659,7 +683,7 @@ describe("老数据", () => {
       hob.faux.setResponses([text("接着切")]);
       await hob.runtime.router.send("hob", { text: "继续" });
       await hob.runtime.router.waitIdle("hob");
-      expect(userPrompts(hob.runtime.store.routerFile("hob")).at(-1)).toContain("手上的待办 1/2");
+      expect(userPrompts(fileOf(hob.runtime.store.routerLog("hob"))).at(-1)).toContain("手上的待办 1/2");
     } finally { hob.close(); }
   });
 });

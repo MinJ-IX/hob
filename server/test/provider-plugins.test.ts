@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,6 +15,7 @@ import {
   sha256Hex,
   sha512Integrity,
 } from "../src/bun-runtime.ts";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "./stored-files.ts";
 import { loadConfig } from "../src/config.ts";
 import { createApp } from "../src/http.ts";
 import { PiHost } from "../src/pi.ts";

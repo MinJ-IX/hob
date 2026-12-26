@@ -234,7 +234,7 @@ describe("持久化用户工具目录（user-tools.ts）", () => {
     expect(scrubbedParts.indexOf(cargoBin)).toBeLessThan(scrubbedParts.indexOf("/usr/local/bin"));
 
     // 外层经 ScriptToolCredentials.environment / prependPath 拼接 engine/bin 与插件 bin 后优先级严格领先
-    const scriptTools = new ScriptToolCredentials();
+    const scriptTools = new ScriptToolCredentials(tmpdir());
     const finalEnv = scriptTools.environment(scrubbed, "tok-1", [engineBin, pluginBin]);
     const finalParts = (finalEnv.PATH ?? "").split(delimiter);
     expect(finalParts.slice(0, 4)).toEqual([engineBin, pluginBin, toolsBin, cargoBin]);
@@ -442,6 +442,13 @@ describe("备份排除、恢复保护与存储分类（backup-scope / backup-arc
     expect(storageCategoryForHomePath("cache/tools/uv/archive")).toBe("cache");
     expect(storageCategoryForHomePath("local/bin/mytool")).toBe("other");
     expect(storageCategoryForHomePath("local/lib/node_modules/x/index.js")).toBe("other");
+  });
+
+  it("下载来的运行环境不进备份，也不算设置；旁边的设置照旧", () => {
+    for (const path of ["system/runtime", "system/runtime/bun/1.4.2/bun"]) expect(isExcludedHomePath(path, { includeAssistantWork: true, includeJobWork: true })).toBe(true);
+    expect(storageCategoryForHomePath("system/runtime/bun/1.4.2/bun")).toBe("other");
+    expect(isExcludedHomePath("system/runtime.json", { includeAssistantWork: true })).toBe(false);
+    expect(storageCategoryForHomePath("system/settings.json")).toBe("settings");
   });
 
   it("createBackupStream 排除 local/、cache/tools/ 及 HOB_HOME 内自定义工具目录，且恢复不删除它们", async () => {

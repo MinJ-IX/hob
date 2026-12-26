@@ -74,7 +74,7 @@ vi.mock("../store.ts", () => ({
   selectGroup: vi.fn(),
   openGroupHome: vi.fn(),
   openTopic: vi.fn(),
-  pinTopic: vi.fn(),
+  pinGroup: vi.fn(),
   select: vi.fn(),
   goHome: vi.fn(),
   leaveChat: vi.fn(),
@@ -188,14 +188,28 @@ describe("Thinking 单聊进行中状态行", () => {
     expect(html).not.toContain("没有新动作");
   });
 
-  it("单聊思考中保留思考摘要与实时耗时，没有活动或 startedAt 时回退轮换说法且不显示耗时", () => {
+  it("说完一句接着用工具（那条还没收尾）也照实显示在做什么；还在说话时不显示", () => {
+    const { items } = state;
+    const key = Object.keys(items)[0]!;
+    try {
+      state.items = { ...items, [key]: [...(items[key] ?? []), { kind: "assistant", id: "a-live", at: "2026-11-27T09:01:00.000Z", text: "好，我来写", streaming: true }] };
+      state.assistants[0]!.activity = { state: "tool", label: "正在写入：index.html", startedAt: "2026-11-27T09:00:00.000Z" };
+      expect(renderToStaticMarkup(<Chat />)).toContain("正在写入：index.html");
+      state.assistants[0]!.activity = null;
+      expect(renderToStaticMarkup(<Chat />)).not.toContain("activity-btn");
+    } finally {
+      state.items = items;
+    }
+  });
+
+  it("单聊里具体的说法原样显示、带实时耗时，没有活动或 startedAt 时回退轮换说法且不显示耗时", () => {
     state.assistants[0]!.activity = {
       state: "thinking",
-      label: "正在核对目录结构",
+      label: "模型没有响应，正在重试",
       startedAt: "2026-11-27T09:00:00.000Z",
     };
     let html = renderToStaticMarkup(<Chat />);
-    expect(html).toContain("正在核对目录结构");
+    expect(html).toContain("模型没有响应，正在重试");
     expect(html).toContain("1:19");
     expect(html).toContain("av-think");
 

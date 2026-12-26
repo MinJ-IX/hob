@@ -19,9 +19,9 @@ const EMPTY_ORDER: Record<string, string[]> = {};
 function watchStatusText(item: FeedWatchItem): string {
   if (item.paused) return t("已暂停 · 两次不感兴趣");
   if (item.error) return `${watchErrorText(item.error)}${item.failedAt ? ` · ${fmtWhen(item.failedAt)}` : ""}`;
-  if (item.foundAt) return t("最近查到新东西：{time}", { time: fmtWhen(item.foundAt) });
-  if (item.checkedAt) return t("一直没查到新东西");
-  return t("还没查过");
+  if (item.foundAt) return t("最近查到新内容：{time}", { time: fmtWhen(item.foundAt) });
+  if (item.checkedAt) return t("尚未查到新内容");
+  return t("尚未查询");
 }
 
 type MergedWatchRow =
@@ -69,9 +69,9 @@ const TRANSIENT_WATCH_ERROR =
 
 /** 给用户看的关注项失败说明（原始报错留在 item.error 里给助手看）。 */
 export function watchErrorText(error: string): string {
-  if (TRANSIENT_WATCH_ERROR.test(error)) return t("连不上，可能是网络一时不稳，下次会再试");
-  if (/\b404\b/.test(error)) return t("地址找不到，可能写错了或者已经删了，可以在对话里让助手改");
-  return t("没查到：{error}", { error });
+  if (TRANSIENT_WATCH_ERROR.test(error)) return t("无法连接，可能是网络暂时不稳定，下次将重试");
+  if (/\b404\b/.test(error)) return t("地址不存在，可能填写有误或已删除，可在对话中要求助手修改");
+  return t("查询失败：{error}", { error });
 }
 
 function kindText(kind: FeedWatchItem["kind"]): string {
@@ -239,7 +239,7 @@ export function FeedWatchList({
     return (
       <EmptyState
         icon="eye"
-        title={emptyText ?? t("还没有关注清单")}
+        title={emptyText ?? t("暂无关注清单")}
         action={onEmptyAction ? { label: t("去和 Hob 聊聊"), onClick: onEmptyAction } : undefined}
       />
     );

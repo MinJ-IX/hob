@@ -8,7 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Assistant, ModelSettings } from "../../shared/types.ts";
 import { applyEngineEnv } from "../src/boot.ts";
 import { sha512Integrity } from "../src/bun-runtime.ts";
-import { groupTodosPath, loadConfig } from "../src/config.ts";
+import { groupTodos, loadConfig } from "../src/config.ts";
 import { PiHost } from "../src/pi.ts";
 import { PROJECT_RECALL_LINE } from "../src/prompt.ts";
 import { createRuntime, type HobRuntime } from "../src/runtime.ts";
@@ -481,7 +481,7 @@ describe("供应商插件缓存键稳定性（票 262）", () => {
       at: new Date(Date.now() + 120_000).toISOString(),
       text: "补充记录一条新进展",
     });
-    writeTodos(groupTodosPath(home, topic.id), [
+    writeTodos(groupTodos(home, topic.id), [
       { text: "查看挂载点", status: "done" },
       { text: "清理旧日志", status: "doing" },
     ]);
@@ -524,6 +524,8 @@ describe("供应商插件缓存键稳定性（票 262）", () => {
   }, 30_000);
 
   it("本地记忆存在每日日志与 >2KB MEMORY.md 时，多轮不同查询下动态召回仅注入用户上下文，body.system 保持字节稳定", async () => {
+    // 记忆插件按 UTC 存每日日志、按本地日期找「昨天」，两个日子不同时对不上；这里只管缓存，不测日期
+    process.env.TZ = "UTC";
     const memDir = join(home, "system", "memory");
     const formatDate = (d: Date) =>
       `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;

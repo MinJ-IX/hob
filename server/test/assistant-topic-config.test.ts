@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -13,6 +13,7 @@ import { buildRouterTools } from "../src/router-tools.ts";
 import type { HobRuntime } from "../src/runtime.ts";
 import { deleteTopicRule, resetTopicRule, setTopicRule } from "../src/topic-config.ts";
 import { call, makeHob, text, waitFor, type TestHob } from "./helpers.ts";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "./stored-files.ts";
 
 const extraDirs: string[] = [];
 
@@ -124,8 +125,8 @@ describe("助手话题规则覆盖层与存储", () => {
 
       // 损坏的 rule-overrides.json 抛错而不静默当空
       writeFileSync(assistantTopicRuleOverridesPath(hob.home, aid, topic.id), "[]");
-      expect(() => store.assistantTopicRuleOverrides(aid, topic.id)).toThrow("话题规则覆盖文件格式无效");
-      writeFileSync(assistantTopicRuleOverridesPath(hob.home, aid, topic.id), "{bad json");
+      expect(() => store.assistantTopicRuleOverrides(aid, topic.id)).toThrow("话题规则覆盖的数据格式无效");
+      writeFileSync(assistantTopicRuleOverridesPath(hob.home, aid, topic.id), '"不是一份规则"');
       expect(() => store.assistantTopicRuleOverrides(aid, topic.id)).toThrow();
     } finally {
       hob.close();
@@ -847,7 +848,7 @@ describe("助手话题配置与规则 HTTP 接口", () => {
       expect(await enBadWork.json()).toEqual({ error: "Model hob-faux/other isn't in this assistant's allowed models." });
 
       // rule-overrides.json 损坏时 DELETE /rules/:rid 和 POST .../reset 一样返回 400 而非误回 404
-      writeFileSync(assistantTopicRuleOverridesPath(hob.home, a1.id, topic.id), "{broken-json");
+      writeFileSync(assistantTopicRuleOverridesPath(hob.home, a1.id, topic.id), '"不是一份规则"');
       expect((await del(`/api/assistants/${a1.id}/topics/${topic.id}/rules/p-1`)).status).toBe(400);
       expect((await post(`/api/assistants/${a1.id}/topics/${topic.id}/rules/p-1/reset`)).status).toBe(400);
     } finally {

@@ -1,5 +1,5 @@
 import { createServer } from "node:http";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
@@ -11,6 +11,7 @@ import { registerAskTool, registerReportTool } from "../src/worker-tools.ts";
 import { makeHob } from "./helpers.ts";
 import { createApp } from "../src/http.ts";
 import { DEFAULT_NO_PROXY } from "../src/network-proxy.ts";
+import { existsSync, readFileSync } from "./stored-files.ts";
 
 const outText = (res: { content: Array<{ type: string; text?: string }> }) => res.content.map((c) => c.text ?? "").join("\n");
 

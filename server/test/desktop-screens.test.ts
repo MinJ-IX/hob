@@ -1,12 +1,13 @@
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { statSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { once } from "node:events";
 import { WebSocket, WebSocketServer } from "ws";
 import { describe, expect, it, vi } from "vitest";
 import type { Approval, DesktopScreen, Job } from "../../shared/types.ts";
+import { join } from "node:path";
+import { dbFile } from "../src/db.ts";
 import { archiveAssistant } from "../src/actions.ts";
-import { desktopScreensPath } from "../src/config.ts";
 import { DesktopControl } from "../src/desktop-control.ts";
 import {
   DesktopScreenManager,
@@ -25,6 +26,7 @@ import { createApp } from "../src/http.ts";
 import { attachWebSockets } from "../src/main.ts";
 import { writeSecret } from "../src/secrets.ts";
 import { makeHob, type TestHob } from "./helpers.ts";
+import { existsSync, readFileSync } from "./stored-files.ts";
 
 interface FakeDesktopdScreen extends DesktopScreen {
   title?: string;
@@ -269,7 +271,7 @@ describe("DesktopScreenManager 注册表与生命周期（票 425）", () => {
       const mgr = hob.runtime.desktopScreens;
 
       // 单屏初始状态不落盘冗余文件，主屏隐式派生
-      expect(existsSync(desktopScreensPath(hob.home))).toBe(false);
+      expect(existsSync(join(hob.home, "system", "desktop-screens.json"))).toBe(false);
       expect(mgr.primaryScreenId("hob")).toBe(desktopProfile("hob"));
       expect(mgr.resolve("hob")).toEqual({ id: "hob", assistantId: "hob", kind: "primary", loginIsolation: "shared", proxySource: "direct" });
       expect(mgr.listForAssistant("hob")).toEqual([{ id: "hob", assistantId: "hob", kind: "primary", loginIsolation: "shared", proxySource: "direct" }]);
@@ -336,8 +338,8 @@ describe("DesktopScreenManager 注册表与生命周期（票 425）", () => {
       expect(mgr.listForAssistant("hob").map((m) => m.id)).toEqual(["hob", named1.id, named2.id, ep1.id, ep2.id]);
 
       // 落盘权限 0600，且不含主屏冗余记录
-      const file = desktopScreensPath(hob.home);
-      expect(statSync(file).mode & 0o777).toBe(0o600);
+      const file = join(hob.home, "system", "desktop-screens.json");
+      expect(statSync(dbFile(hob.home)).mode & 0o777).toBe(0o600);
       const raw = JSON.parse(readFileSync(file, "utf8")) as { version: number; screens: { id: string }[] };
       expect(raw.version).toBe(1);
       expect(raw.screens.some((s) => s.id === "hob")).toBe(false);

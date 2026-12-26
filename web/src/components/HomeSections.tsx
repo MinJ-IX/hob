@@ -3,6 +3,7 @@
 // 两边的头部（我的 / 搜索框 / 新建）各自保留。
 import { memo, useMemo, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { activityParts } from "../../../shared/activity-text.ts";
 import { t } from "../../../shared/i18n.ts";
 import type { AssistantSummary, AssistantTopicSummary, GroupSummary, Job } from "../../../shared/types.ts";
 import { plainText } from "../../../shared/plain-text.ts";
@@ -10,6 +11,7 @@ import { isFollowUpRoutine } from "../../../shared/proactive.ts";
 import { assistantEndedMark, homeGroups, placeText, type AssistantRowData, type ConversationEntry } from "../home.ts";
 import { assistantStatus } from "../sidebar-data.ts";
 import { Icon } from "../icons.tsx";
+import { ChannelBadge } from "../channel-icons.tsx";
 import { Avatar, type AvatarMark } from "../sprites.tsx";
 import { useRows } from "../motion.ts";
 import { assistantSessionKey, closePanelPages, getState, openAssistant, openAssistantTopic, openJob, openJobs, openRoutine, select, selectGroup, setHomeFilter, setHomeOrder, shallow, useAppSelect, type State } from "../store.ts";
@@ -18,8 +20,7 @@ import { useAssistantMenu } from "./AssistantMenu.tsx";
 import { useRowToPin, type PinDragTarget } from "./PinDrag.ts";
 import { JOB_STATUS, StatusTag, jobStatusMeta } from "./status-meta.tsx";
 import { EmptyState } from "./EmptyState.tsx";
-import { activityParts } from "./Panel.tsx";
-import { GroupRow } from "./Groups.tsx";
+import { GroupRow, UnreadCount } from "./Groups.tsx";
 
 /** 行里的状态只看这几份数据：切页、打开别的对话都不牵动首页这些行。 */
 type StatusSource = Pick<State, "assistants" | "jobs" | "approvals" | "delegations"> & Partial<Pick<State, "assistantTopics">>;
@@ -33,12 +34,11 @@ const pickStatus = (s: State): StatusSource => ({
 const pickJobs = (s: State) => ({ jobs: s.jobs });
 
 /** 首页那一份：分组要的数据。桌面上才关心当前选中谁（高亮用），手机上不带，切页就不重画。 */
-type HomeSlice = Pick<State, "assistants" | "assistantTopics" | "groups" | "groupPrefs" | "jobs" | "approvals" | "delegations" | "routines" | "query" | "tick" | "homeFilter" | "homeOrder" | "sel" | "gsel">;
+type HomeSlice = Pick<State, "assistants" | "assistantTopics" | "groups" | "jobs" | "approvals" | "delegations" | "routines" | "query" | "tick" | "homeFilter" | "homeOrder" | "sel" | "gsel">;
 const homeSlice = (s: State, marks: boolean): HomeSlice => ({
   assistants: s.assistants,
   assistantTopics: s.assistantTopics,
   groups: s.groups,
-  groupPrefs: s.groupPrefs,
   jobs: s.jobs,
   approvals: s.approvals,
   delegations: s.delegations,
@@ -118,7 +118,11 @@ export function Pin({
       }}
     >
       {drag ? <Icon name="grip" size={14} className="grip" /> : null}
-      <Avatar assistantId={a.id} sprite={a.sprite} size={size} motion={busy && !sel ? "peek" : undefined} slot={slot} mark={mark} />
+      <span className="pin-face">
+        {/* 数字已经说明有新消息没看，同一个头像上不再挂做完的对勾 */}
+        <Avatar assistantId={a.id} sprite={a.sprite} size={size} motion={busy && !sel ? "peek" : undefined} slot={slot} mark={mark === "done" && a.unread ? undefined : mark} />
+        <UnreadCount n={a.unread} />
+      </span>
       <div className="nm">{a.name}</div>
       <div className="sub">{a.duty}</div>
     </button>
@@ -171,10 +175,16 @@ export function AssistantRow({
       <Avatar assistantId={a.id} sprite={a.sprite} size={size} motion={busy && !sel ? "peek" : undefined} slot={slot} mark={mark} />
       <div className="main">
         <div className="l1">
-          <span className="nm">{a.name}</span>
+          <span className="nm-wrap">
+            <span className="nm">{a.name}</span>
+            {a.channel ? <ChannelBadge platform={a.channel.platform} /> : null}
+          </span>
           <span className="tm">{fmtList(a.last?.at)}</span>
         </div>
-        <div className="pv">{a.last ? `${where}${plainText(a.last.text)}` : a.duty}</div>
+        <div className="l2">
+          <div className="pv">{a.last ? `${where}${plainText(a.last.text)}` : a.duty}</div>
+          <UnreadCount n={a.unread} />
+        </div>
       </div>
       {allowPin && !a.pinned ? <Icon name="grip" size={14} className="grip" /> : null}
       {toPin.ghost ? createPortal(
@@ -316,7 +326,7 @@ export const HomeSections = memo(function HomeSections({ size = 42, markSel = fa
   const [editing, setEditing] = useState(false);
   const g = useMemo(
     () => homeGroups(s),
-    [s.assistants, s.assistantTopics, s.groups, s.groupPrefs, s.jobs, s.approvals, s.delegations, s.routines, s.query, s.tick, s.homeFilter, s.homeOrder],
+    [s.assistants, s.assistantTopics, s.groups, s.jobs, s.approvals, s.delegations, s.routines, s.query, s.tick, s.homeFilter, s.homeOrder],
   );
   const filter = g.searching ? "all" : s.homeFilter ?? "all";
   const order = s.homeOrder ?? "recent";

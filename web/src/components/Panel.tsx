@@ -13,7 +13,7 @@ import { createPortal } from "react-dom";
 import { useMenu } from "./use-menu.ts";
 import { skillUsage } from "../skill-usage.ts";
 import { skillOriginText } from "../skill-origin.ts";
-import { commandSummary } from "../../../shared/command.ts";
+import { activityParts } from "../../../shared/activity-text.ts";
 import type { PluginView, ActivityLine, Assistant, AssistantTopicSummary, EffectiveRule, Face, GroupProfile, GroupSummary, LookPatch, ModelInfo, ModelsView, Routine, Rule, ThinkingLevel, TopicConfigView } from "../../../shared/types.ts";
 import { readGroupDefaultModel } from "../../../shared/group-models.ts";
 import { Icon } from "../icons.tsx";
@@ -21,7 +21,7 @@ import { BrandIcon, brandForRef } from "../brand-icons.tsx";
 import { assistantStatus, followingModel, formatNext, nextRoutine, sidebarJobs } from "../sidebar-data.ts";
 import { PanelRootDetails } from "./PanelRootDetails.tsx";
 import { PluginIcon } from "./Plugins.tsx";
-import { fitThinking, rosterOptions } from "../model-list.ts";
+import { fitThinking, modelName, rosterOptions, usableRoster } from "../model-list.ts";
 import { COLOR_IDS, COLORS, parseSprite } from "../../../shared/sprites.ts";
 import { PRESET_FACES, faceSprite } from "../../../shared/faces.ts";
 import { lookOf } from "../../../shared/look.ts";
@@ -103,6 +103,7 @@ import { AttrAction, AttrEditor, AttrRow, AttrText, AttrToggle, PickRow, firstLi
 import { DesktopWakeTracker } from "../desktop-wake.ts";
 import { DELEGATION_STATUS, JOB_STATUS, StatusTag, jobStatusIcon } from "./status-meta.tsx";
 import { GroupCluster, membersOf } from "./Groups.tsx";
+import { ChannelRow } from "./ChannelRow.tsx";
 import { FeedWatchList } from "./FeedWatchList.tsx";
 import { PlaceJobs, TopicClose } from "./Topics.tsx";
 import { topicsOf } from "../topics.ts";
@@ -113,16 +114,6 @@ const DesktopMini = lazy(() => import("./DesktopView.tsx").then((m) => ({ defaul
 const DesktopScreen = lazy(() => import("./DesktopView.tsx").then((m) => ({ default: m.DesktopView })));
 
 const desktopWakeTracker = new DesktopWakeTracker();
-
-function verbLabel(verb: string): string {
-  const labels: Record<string, string> = { 读: t("读取"), 跑: t("运行"), 改: t("修改"), 写: t("写入"), 搜: t("搜索") };
-  return labels[verb] ?? verb;
-}
-
-/** 活动行的动词和正文；命令去掉 cd/timeout/ssh 外壳。 */
-export function activityParts(line: ActivityLine): [string, string] {
-  return [verbLabel(line.verb), line.verb === "跑" ? commandSummary(line.text) : line.text];
-}
 
 /** 长文本编辑页的标题。 */
 function assistantFieldTitle(field: AssistantField): string {
@@ -186,7 +177,7 @@ export const Panel = memo(function Panel({ mobile = false, page }: { mobile?: bo
           group.parentId ? <><GroupPanel mobile={mobile} g={s.groups.find((g) => g.id === group.parentId) ?? group} topic={group} /><TopicClose topic={group} /></> : <GroupPanel mobile={mobile} g={group} />
         ) : (
           <>
-            <PanelNow mobile={mobile} focus={focus} topic={assistantTopic}>{(desktopRow) => <>{!focus && member && s.gsel ? <GroupMemberModels aid={panelAssistant(s.panelStack, s.sel)} groupId={s.gsel} /> : null}{!focus ? <PanelRootDetails topicId={assistantTopic?.id} desktopRow={desktopRow} modelsRow={assistantTopic ? <TopicModelsRow assistantId={assistantTopic.assistantId} topic={assistantTopic} /> : undefined} exportable={!member} /> : null}</>}</PanelNow>
+            <PanelNow mobile={mobile} focus={focus} topic={assistantTopic}>{(desktopRow) => <>{!focus && member && s.gsel ? <GroupMemberModels aid={panelAssistant(s.panelStack, s.sel)} groupId={s.gsel} /> : null}{!focus ? <PanelRootDetails topicId={assistantTopic?.id} desktopRow={desktopRow} modelsRow={assistantTopic ? <TopicModelsRow assistantId={assistantTopic.assistantId} topic={assistantTopic} /> : undefined} channelRow={!member ? <ChannelRow node={assistantTopic ? { kind: "assistantTopic", assistantId: assistantTopic.assistantId, topicId: assistantTopic.id } : { kind: "assistant", assistantId: panelAssistant(s.panelStack, s.sel) }} /> : undefined} exportable={!member} /> : null}</>}</PanelNow>
             {!focus && assistantTopic ? <TopicClose topic={assistantTopic} /> : null}
           </>
         )}
@@ -246,7 +237,7 @@ function GroupPanel({ g, topic, mobile }: { g: GroupSummary; topic?: GroupSummar
   const picked = menu.menu ? s.assistants.find((a) => a.id === menu.menu!.id) : undefined;
   const resolved = s.groupProfiles[target.id];
   const settings = s.settings.settings.models;
-  const modelNameOf = (ref: string) => view?.models.find((model) => model.ref === ref)?.name ?? ref;
+  const modelNameOf = (ref: string) => modelName(ref, view?.models);
   const replyMode = target.replyMode ?? "owner";
   const replyIsTopic = Boolean(topic && (resolved?.value?.replyMode ? resolved.value.replyMode.source === "topic" : topic.overrides?.replyMode !== undefined));
   const replyLabel = replyMode === "all" ? t("全员回应") : t("群主回应");
@@ -322,6 +313,7 @@ function GroupPanel({ g, topic, mobile }: { g: GroupSummary; topic?: GroupSummar
                 <b>›</b>
               </button>
             ) : undefined}
+            channelRow={<ChannelRow node={topic ? { kind: "groupTopic", topicId: topic.id } : { kind: "group", groupId: g.id }} />}
             replyModeRow={(
               <button
                 type="button"
@@ -330,7 +322,7 @@ function GroupPanel({ g, topic, mobile }: { g: GroupSummary; topic?: GroupSummar
                 onClick={(event) => replyMenu.toggle("replyMode", event.currentTarget)}
               >
                 <Icon name="reply" size={15} />
-                <span>{t("没点名时")}</span>
+                <span>{t("未点名时")}</span>
                 <small>{topic ? (replyIsTopic ? t("本话题 · {mode}", { mode: replyLabel }) : t("跟随群 · {mode}", { mode: replyLabel })) : replyLabel}</small>
                 <b>›</b>
               </button>
@@ -402,7 +394,7 @@ function GroupPanel({ g, topic, mobile }: { g: GroupSummary; topic?: GroupSummar
                     label: follow?.option ?? t("跟随"),
                     icon: <BrandIcon size={20} brand={brandForRef(inherited?.pick.ref ?? "", view?.models, s.settings.settings.providers)} />,
                   },
-                  ...rosterOptions(settings.roster, isOwnOverride ? effective?.pick.ref : undefined, modelNameOf).map((option) => ({
+                  ...rosterOptions(settings.roster, isOwnOverride ? effective?.pick.ref : undefined, view?.models).map((option) => ({
                     ...option,
                     icon: <BrandIcon size={20} brand={brandForRef(option.value, view?.models, s.settings.settings.providers)} />,
                   })),
@@ -553,7 +545,8 @@ function PanelNow({ mobile, focus, deskOnly = false, topic, children }: { mobile
   const scopedDelegations = topic ? [] : Object.values(s.delegations);
   const { running: job, last } = sidebarJobs(scopedJobs, aid);
   const status = assistant
-    ? assistantStatus(topic ? { id: aid, busy: topic.busy } : assistant, scopedJobs, scopedApprovals, scopedDelegations)
+    // 忙不忙看实时的那份：档案是打开时拉的，可能比「开始忙了」的消息晚到，会一直停在空闲
+    ? assistantStatus({ id: aid, busy: (topic ?? s.assistants.find((a) => a.id === aid) ?? assistant).busy }, scopedJobs, scopedApprovals, scopedDelegations)
     : "空闲";
   const next = nextRoutine(
     s.routines.filter((r) => r.assistantId === aid && !r.groupId && (!topic || r.topicId === topic.id)),
@@ -846,13 +839,14 @@ function GroupSettings({ id }: { id: string }) {
   const [view, setView] = useState<ModelsView | null>(null);
   const [error, setError] = useState("");
   useEffect(() => { void loadModels().then(setView); }, []);
-  if (!group) return <Empty>{t("这个群已不存在")}</Empty>;
+  if (!group) return <Empty>{t("该群已不存在")}</Empty>;
   const save = async (patch: Parameters<typeof patchGroup>[1]) => { const failure = await patchGroup(id, patch); setError(failure ?? ""); return !failure; };
   const settings = s.settings.settings.models;
   return <>
     <div className="pgroup"><div className="bigav"><GroupCluster g={group} assistants={s.assistants} size={64} /></div>
       <div className="sech"><span>{t("基本信息")}</span></div><div className="group-card sidebar-card-group">
       {([ ["name", t("群名")], ["purpose", t("职责")] ] as const).map(([key, label]) => <div key={key}><div className="lbl">{label}</div><PanelText value={group[key] ?? ""} multiline={key === "purpose"} save={(value) => save({ [key]: value })} /></div>)}
+      <AttrToggle label={t("放在顶部")} on={Boolean(group.pinnedAt)} onToggle={() => void save({ pinned: !group.pinnedAt })} />
       {group.cwd ? (
         <>
           <div className="lbl">{t("工作目录")}</div>
@@ -864,7 +858,7 @@ function GroupSettings({ id }: { id: string }) {
     <div className="pgroup"><div className="sech"><span>{t("模型")}</span></div>
     <div className="group-card sidebar-card-group">{(() => {
       const current = readGroupDefaultModel(group.models);
-      const nameOf = (ref: string) => view?.models.find((item) => item.ref === ref)?.name ?? ref;
+      const nameOf = (ref: string) => modelName(ref, view?.models);
       return <div>
         <div className="lbl">{t("成员默认模型")}</div>
         <Select
@@ -879,7 +873,7 @@ function GroupSettings({ id }: { id: string }) {
           }}
           options={[
             { value: "", label: t("跟随各成员") },
-            ...rosterOptions(settings.roster, current?.ref, nameOf).map((option) => ({
+            ...rosterOptions(settings.roster, current?.ref, view?.models).map((option) => ({
               ...option,
               icon: <BrandIcon size={20} brand={brandForRef(option.value, view?.models, s.settings.settings.providers)} />,
             })),
@@ -905,7 +899,7 @@ function GroupMemberModels({ aid, groupId }: { aid: string; groupId: string }) {
   if (!group || !target || !assistant) return null;
   const resolved = s.groupProfiles[target.id];
   const settings = s.settings.settings.models;
-  const name = (ref: string) => view?.models.find((model) => model.ref === ref)?.name ?? ref;
+  const name = (ref: string) => modelName(ref, view?.models);
   const effective = resolved?.value?.memberModels[aid];
   const inherited = effective?.inherited;
   const follow = inherited ? followingModel(inherited.source, name(inherited.pick.ref)) : undefined;
@@ -918,7 +912,7 @@ function GroupMemberModels({ aid, groupId }: { aid: string; groupId: string }) {
       <Select aria-label={label} value={pick?.ref ?? ""} onChange={(ref) => {
         const thinking = fitThinking(view?.models.find((model) => model.ref === ref), settings.roster.find((entry) => entry.ref === ref)?.thinking ?? inherited?.pick.thinking ?? settings.conversation.thinking);
         void patchGroupMemberModels(target.id, aid, { model: ref ? { ref, thinking } : null }).then((failure) => { setError(failure ?? ""); if (!failure) void loadGroupProfile(target.id); });
-      }} options={[{ value: "", label: follow?.option ?? t("跟随"), icon: <BrandIcon size={20} brand={brandForRef(inherited?.pick.ref ?? "", view?.models, s.settings.settings.providers)} /> }, ...rosterOptions(settings.roster, pick?.ref, name).map((option) => ({ ...option, icon: <BrandIcon size={20} brand={brandForRef(option.value, view?.models, s.settings.settings.providers)} /> }))]} />
+      }} options={[{ value: "", label: follow?.option ?? t("跟随"), icon: <BrandIcon size={20} brand={brandForRef(inherited?.pick.ref ?? "", view?.models, s.settings.settings.providers)} /> }, ...rosterOptions(settings.roster, pick?.ref, view?.models).map((option) => ({ ...option, icon: <BrandIcon size={20} brand={brandForRef(option.value, view?.models, s.settings.settings.providers)} /> }))]} />
     </label>
     {error ? <div className="badline">{t("保存失败：{error}", { error })}</div> : null}
   </div>;
@@ -964,8 +958,8 @@ function AssistantRules({ aid, group = false }: { aid: string; group?: boolean }
   useEffect(() => { if (group) void loadGroupProfile(aid); }, [aid, group]);
   if (group && s.groupProfiles[aid]?.error) return <ErrorState size="compact" title={t("规则加载失败")} error={s.groupProfiles[aid].error} onRetry={() => void loadGroupProfile(aid)} />;
   return <>
-    <div className="note">{t("每条写清要怎么做、什么情况下先向你确认。")}{group ? ` ${t("本群默认，没单独改过的话题都会用。")}` : ""}</div>
-    {!rules.length ? <EmptyState size="compact" icon="rule" title={t("还没有规则")} /> : null}
+    <div className="note">{t("每条写明处理方式，以及需要事先确认的情况。")}{group ? ` ${t("本群默认，没单独改过的话题都会用。")}` : ""}</div>
+    {!rules.length ? <EmptyState size="compact" icon="rule" title={t("暂无规则")} /> : null}
     <div className="group-card sidebar-card-group card-rows">{rules.map((rule) => <RuleRow key={rule.id} aid={aid} rule={rule} />)}<RuleCreator aid={aid} /></div>
   </>;
 }
@@ -991,8 +985,8 @@ function TopicRules({ groupId, assistantId, topicId }: { groupId?: string; assis
   const onAdd = isGroup ? undefined : (text: string) => addAssistantTopicRule(assistantId!, topicId!, text);
   const onResetRule = (id: string) => isGroup ? void resetGroupRule(groupId!, id) : void resetAssistantTopicRule(assistantId!, topicId!, id);
   return <>
-    <div className="note">{t("每条写清要怎么做、什么情况下先向你确认。")} {t("只在本话题生效")}</div>
-    {!rules.length ? <EmptyState size="compact" icon="rule" title={t("还没有规则")} /> : null}
+    <div className="note">{t("每条写明处理方式，以及需要事先确认的情况。")} {t("只在本话题生效")}</div>
+    {!rules.length ? <EmptyState size="compact" icon="rule" title={t("暂无规则")} /> : null}
     <div className="group-card sidebar-card-group card-rows">
       {rules.map((rule) => (
         <RuleRow
@@ -1043,13 +1037,13 @@ function TopicModels({ groupId, assistantId, topicId }: { groupId?: string; assi
     if (groupId) void loadGroupProfile(groupId);
     else if (assistantId && topicId) void loadAssistantTopicConfig(assistantId, topicId);
   }, [groupId, assistantId, topicId]);
-  if (isGroup ? (!groupTopic || !parent) : (!assistant || !assistantTopic)) return <Empty>{t("这个话题已不存在")}</Empty>;
+  if (isGroup ? (!groupTopic || !parent) : (!assistant || !assistantTopic)) return <Empty>{t("该话题已不存在")}</Empty>;
   const resolved = isGroup ? s.groupProfiles[groupId!] : s.assistantTopicConfigs?.[configKey];
   if (resolved?.error) return <ErrorState size="compact" title={t("加载失败")} error={resolved.error} onRetry={() => void (isGroup ? loadGroupProfile(groupId!) : loadAssistantTopicConfig(assistantId!, topicId!))} />;
   if (!resolved?.value) return <SidebarLoading />;
   const profile = resolved.value;
   const settings = s.settings.settings.models;
-  const nameOf = (ref: string) => view?.models.find((model) => model.ref === ref)?.name ?? ref;
+  const nameOf = (ref: string) => modelName(ref, view?.models);
   const members = isGroup && parent ? membersOf(parent, s.assistants) : [];
 
   if (isGroup) {
@@ -1098,7 +1092,7 @@ function TopicModels({ groupId, assistantId, topicId }: { groupId?: string; assi
               onChange={(ref) => saveGroupDefault(ref || null)}
               options={[
                 { value: "", label: followOption, icon: <BrandIcon size={20} brand={brandForRef(inherited?.pick.ref ?? "", view?.models, s.settings.settings.providers)} /> },
-                ...rosterOptions(settings.roster, isTopicSet ? def.pick.ref : undefined, nameOf).map((option) => ({
+                ...rosterOptions(settings.roster, isTopicSet ? def.pick.ref : undefined, view?.models).map((option) => ({
                   ...option,
                   icon: <BrandIcon size={20} brand={brandForRef(option.value, view?.models, s.settings.settings.providers)} />,
                 })),
@@ -1132,7 +1126,7 @@ function TopicModels({ groupId, assistantId, topicId }: { groupId?: string; assi
                   onChange={(ref) => saveMember(m.id, ref || null)}
                   options={[
                     { value: "", label: follow?.option ?? t("跟随"), icon: <BrandIcon size={20} brand={brandForRef(inheritedMember?.pick.ref ?? "", view?.models, s.settings.settings.providers)} /> },
-                    ...rosterOptions(settings.roster, isTopicMember ? effective?.pick.ref : undefined, nameOf).map((option) => ({
+                    ...rosterOptions(settings.roster, isTopicMember ? effective?.pick.ref : undefined, view?.models).map((option) => ({
                       ...option,
                       icon: <BrandIcon size={20} brand={brandForRef(option.value, view?.models, s.settings.settings.providers)} />,
                     })),
@@ -1196,7 +1190,7 @@ function TopicModels({ groupId, assistantId, topicId }: { groupId?: string; assi
                 onChange={(ref) => saveDefault(key, ref || null)}
                 options={[
                   { value: "", label: followOption, icon: <BrandIcon size={20} brand={brandForRef(inherited?.pick.ref ?? "", view?.models, s.settings.settings.providers)} /> },
-                  ...rosterOptions(roster, isTopicSet ? effective?.pick.ref : undefined, nameOf).map((option) => ({
+                  ...rosterOptions(roster, isTopicSet ? effective?.pick.ref : undefined, view?.models).map((option) => ({
                     ...option,
                     icon: <BrandIcon size={20} brand={brandForRef(option.value, view?.models, s.settings.settings.providers)} />,
                   })),
@@ -1394,7 +1388,7 @@ function RoutineEditor({ id }: { id: string }) {
       </label>
 
       <div className="lbl">{t("类型")}</div>
-      {r.check ? <Select aria-label={t("类型")} value={r.check.then} onChange={(then) => void saveRoutine(r.id, { check: { ...r.check!, then: then === "notify" ? "notify" : "job" } })} options={[{ value: "job", label: r.groupId ? t("先检查，有输出交给群主处理") : t("先检查，有输出交给助手处理") }, { value: "notify", label: t("先检查，有输出只提醒") }]} />
+      {r.check ? <Select aria-label={t("类型")} value={r.check.then} onChange={(then) => void saveRoutine(r.id, { check: { ...r.check!, then: then === "notify" ? "notify" : "job" } })} options={[{ value: "job", label: r.groupId ? t("先检查，有输出交给群主处理") : t("先检查，有输出交给助手处理") }, { value: "notify", label: t("先运行检查，有输出时仅提醒") }]} />
         : <div className="field ro">{r.groupId ? t("到点交给群主处理") : t("到点交给助手处理")}</div>}
       {r.check?.then === "notify" ? <div className="rt-when-note">{t("有输出时原样发到对话，下面的任务内容不会执行。")}</div> : null}
 
@@ -1446,6 +1440,8 @@ function RoutineEditor({ id }: { id: string }) {
             <div className="rt-check-line">
               {t("检查 {total} 次 · 触发 {hits} 次", { total: r.checks?.total ?? 0, hits: r.checks?.hits ?? 0 })}{r.checks?.lastAt ? ` · ${t("上次")} ${fmtWhen(r.checks.lastAt)}` : ""}
             </div>
+            {r.check.computer ? <div className="rt-check-line">{t("在电脑 {name} 上运行", { name: s.computers?.find((item) => item.id === r.check!.computer)?.name ?? r.check.computer })}</div> : null}
+            {r.checks?.away ? <div className="rt-check-line badline">{r.checks.away}</div> : null}
             {r.checks?.failing ? <div className="rt-check-line badline">{t("失败原因：{error}", { error: r.checks.failing })}</div> : null}
             {r.checks?.history?.filter(check => check.outcome !== "quiet").map((check, index) => <div className={`rt-check-line${check.outcome === "failed" ? " badline" : ""}`} key={`${check.at}-${index}`}>{fmtWhen(check.at)} · {check.outcome === "failed" ? t("检查失败") : r.check?.then === "notify" ? t("有输出，已发到对话") : r.groupId ? t("有输出，已交给群主") : t("有输出，已交给助手")}</div>)}
           </div>
@@ -1476,7 +1472,7 @@ function RoutineEditor({ id }: { id: string }) {
           );
         })
       ) : (
-        <Empty>{t("还没有运行记录")}</Empty>
+        <Empty>{t("暂无运行记录")}</Empty>
       )}
       </div>
 
@@ -1562,7 +1558,7 @@ function AssistantLookRows({ aid }: { aid: string }) {
         <AttrText
           label={t("标志物")}
           value={writing ? t("正在写…") : look.emblem ?? ""}
-          placeholder={t("还没写")}
+          placeholder={t("尚未填写")}
           disabled={writing}
           action={{
             label: writing ? t("正在写…") : look.emblem ? t("重新写") : t("让模型写"),
@@ -1600,7 +1596,7 @@ function AssistantFieldPage({ field }: { field: AssistantField }) {
         value={(field === "dutyLong" ? a.dutyLong : a.instructions) ?? ""}
         placeholder={
           field === "dutyLong"
-            ? t("具体管哪些事，什么情况下找它。")
+            ? t("说明负责的事项和适用场景。")
             : t("写给这个助手的话：性格、说话方式、工作方法、格式要求……都可以。会原样接进它的提示词。")
         }
         onSave={save}
@@ -1628,7 +1624,7 @@ function AssistantPickPage({ field }: { field: AssistantPick }) {
   const models = a.models ?? {};
   const globals = s.settings.settings.models;
   const roster = globals.roster;
-  const nameOf = (ref: string) => view?.models.find((model) => model.ref === ref)?.name ?? ref;
+  const nameOf = (ref: string) => modelName(ref, view?.models);
   const brandOf = (ref: string) => <BrandIcon size={20} brand={brandForRef(ref, view?.models, s.settings.settings.providers)} />;
   // 选完就回来；保存失败留在这一页，原因在下面的提示里
   const pickThenBack = async (patch: Partial<Assistant>) => {
@@ -1673,7 +1669,7 @@ function AssistantPickPage({ field }: { field: AssistantPick }) {
       <>
         <div className="group-card card-rows" role="group" aria-label={t("可分派的模型")}>
           <PickRow role="checkbox" label={t("全部")} checked={!allowed.length} onClick={() => void save([])} />
-          {roster.map((entry) => (
+          {usableRoster(roster, view?.models).map((entry) => (
             <PickRow
               key={entry.ref}
               role="checkbox"
@@ -1693,7 +1689,7 @@ function AssistantPickPage({ field }: { field: AssistantPick }) {
   const fallback = globals[key].thinking;
   const options = [
     { ref: "", label: t("跟随全局（{name}）", { name: nameOf(globals[key].ref) }), icon: brandOf(globals[key].ref) },
-    ...roster.map((entry) => ({ ref: entry.ref, label: nameOf(entry.ref), icon: brandOf(entry.ref) })),
+    ...rosterOptions(roster, models[key]?.ref, view?.models).map(({ value, label }) => ({ ref: value, label, icon: brandOf(value) })),
   ];
   const pick = (ref: string) => {
     const next = { ...models };
@@ -1734,7 +1730,7 @@ function AssistantModelRows({ aid }: { aid: string }) {
   if (!profile) return null;
   const models = profile.assistant.models ?? {};
   const globals = s.settings.settings.models;
-  const nameOf = (ref: string) => view?.models.find((model) => model.ref === ref)?.name ?? ref;
+  const nameOf = (ref: string) => modelName(ref, view?.models);
   const allowed = models.allowed ?? [];
   const roleRow = (label: string, key: "conversation" | "work") => (
     <AttrRow
@@ -1792,7 +1788,7 @@ function AssistantKnowledge({ aid }: { aid: string }) {
   const ids = (s.profiles[aid]?.assistant.knowledge ?? []).filter((id) => s.knowledge.collections.some((collection) => collection.id === id));
   return <><PanelSaveStatus message={feedback.message} />
     {s.knowledge.error ? <ErrorState size="compact" title={t("加载失败")} error={s.knowledge.error} onRetry={() => void loadKnowledge()} /> : null}
-    {!s.knowledge.collectionsLoaded ? s.knowledge.error ? null : <SidebarLoading /> : s.knowledge.collections.length ? <div className="group-card sidebar-card-group card-rows">{s.knowledge.collections.map((collection) => <div className="ctl" key={collection.id}><span>{collection.name}</span><span className="sp" /><button className={`tog${ids.includes(collection.id) ? "" : " off"}`} aria-label={collection.name} aria-pressed={ids.includes(collection.id)} disabled={feedback.busy} onClick={() => void feedback.save({ knowledge: ids.includes(collection.id) ? ids.filter((id) => id !== collection.id) : [...ids, collection.id] })} /></div>)}</div> : <EmptyState size="compact" icon="archive" title={t("还没有知识库")} action={{ label: t("去知识库"), onClick: openKnowledge }} />}
+    {!s.knowledge.collectionsLoaded ? s.knowledge.error ? null : <SidebarLoading /> : s.knowledge.collections.length ? <div className="group-card sidebar-card-group card-rows">{s.knowledge.collections.map((collection) => <div className="ctl" key={collection.id}><span>{collection.name}</span><span className="sp" /><button className={`tog${ids.includes(collection.id) ? "" : " off"}`} aria-label={collection.name} aria-pressed={ids.includes(collection.id)} disabled={feedback.busy} onClick={() => void feedback.save({ knowledge: ids.includes(collection.id) ? ids.filter((id) => id !== collection.id) : [...ids, collection.id] })} /></div>)}</div> : <EmptyState size="compact" icon="archive" title={t("暂无知识库")} action={{ label: t("去知识库"), onClick: openKnowledge }} />}
   </>;
 }
 
@@ -1807,7 +1803,7 @@ function AssistantSkills({ aid }: { aid: string }) {
       <button className="assistant-skill-info" onClick={() => openFilePreview(skill.path)} title={`${skill.description} · ${skillUsage(skill)}`}><strong>{skill.title}</strong><span>{skill.description} · {skillUsage(skill)}{skillOriginText(skill, app) ? ` · ${skillOriginText(skill, app)}` : ""}</span></button>
       <button className={`tog${skill.enabled ? "" : " off"}`} aria-label={skill.title} aria-pressed={skill.enabled} onClick={() => void changeAssistantSkill(aid, skill.name, skill.enabled ? "disable" : "enable")} />
       <button className="knowledge-dots" aria-label={t("{name}的操作", { name: skill.title })} onClick={(e) => menu.toggle(skill.name, e.currentTarget)}><Icon name="more" size={18} /></button>
-    </div>)}</div> : <EmptyState size="compact" icon="book" title={t("还没有技能")} action={{ label: t("查看技能设置"), onClick: () => openSettingsSection("skills") }} />}
+    </div>)}</div> : <EmptyState size="compact" icon="book" title={t("暂无技能")} action={{ label: t("查看技能设置"), onClick: () => openSettingsSection("skills") }} />}
     {selected && menu.menu && createPortal(<div className="amenu knowledge-popup" ref={menu.box}>
       <button onClick={() => { menu.close(); openFilePreview(selected.path); }}>{t("查看")}</button>
       {selected.version > 1 ? <button onClick={() => { menu.close(); void changeAssistantSkill(aid, selected.name, "rollback"); }}>{t("回退到上一版")}</button> : null}
@@ -1880,7 +1876,7 @@ export function SpritePicker({ aid, sprite, series: seriesOverride, onDone }: { 
           </div>
         ))}
         {canGenerate ? (
-          <button type="button" className="sprite-face sprite-new" title={t("新做一个头像")} aria-label={t("新做一个头像")} disabled={busy} onClick={() => void addFace()}>
+          <button type="button" className="sprite-face sprite-new" title={t("新建头像")} aria-label={t("新建头像")} disabled={busy} onClick={() => void addFace()}>
             <span className="series-pending"><Icon name="plus" size={20} /></span>
           </button>
         ) : null}

@@ -1,23 +1,13 @@
-import {
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  symlinkSync,
-  truncateSync,
-  utimesSync,
-  writeFileSync,
-} from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, symlinkSync, truncateSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { Job } from "../../shared/types.ts";
 import { DEFAULT_CLEANUP, cleanupSettings } from "../../shared/cleanup.ts";
-import { CleanupService, type DiskStats } from "../src/cleanup.ts";
+import { CleanupService, measureEntry, type DiskStats } from "../src/cleanup.ts";
 import { createApp } from "../src/http.ts";
 import { call, makeHob, text, waitFor } from "./helpers.ts";
+import { existsSync, fileOf, readFileSync, rmSync, writeFileSync } from "./stored-files.ts";
 
 const DAY_MS = 86_400_000;
 const GB = 1024 * 1024 * 1024;
@@ -46,7 +36,7 @@ function makeEndedJob(
   };
   hob.runtime.store.saveJob(job);
   const reportPath = hob.runtime.store.writeReport(id, "# 报告\n\n结果在这里");
-  writeFileSync(hob.runtime.store.workerFile(id), '{"type":"session"}\n');
+  writeFileSync(fileOf(hob.runtime.store.workerLog(id)), '{"type":"session"}\n');
   hob.runtime.store.writeStepOutput(id, "s-1", "步骤完整输出");
   const withReport: Job = { ...job, reportPath };
   hob.runtime.store.saveJob(withReport);
@@ -69,6 +59,20 @@ function writeSparseFile(path: string, bytes: number): void {
 }
 
 describe("定期清理与存储空间", () => {
+  it("量目录大小时按时间让出主线程：盘慢的时候翻几个文件就让一次", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hob-measure-"));
+    for (let i = 0; i < 5; i += 1) { mkdirSync(join(dir, `d${i}`)); writeFileSync(join(dir, `d${i}`, "f"), "x".repeat(10)); }
+    // 每看一次钟都过了 30 毫秒：每一步都算慢
+    let clock = 0, turns = 0, measuring = true;
+    const now = vi.spyOn(performance, "now").mockImplementation(() => (clock += 30));
+    const others = () => { turns += 1; if (measuring) setImmediate(others); };
+    setImmediate(others);
+    try {
+      expect((await measureEntry(dir)).bytes).toBe(50);
+      expect(turns).toBeGreaterThanOrEqual(10);
+    } finally { measuring = false; now.mockRestore(); rmSync(dir, { recursive: true, force: true }); }
+  });
+
   it("到期的已结束任务删除工作目录中间产物，保留记录、报告、会话和交付文件", async () => {
     const hob = makeHob();
     try {
@@ -113,7 +117,7 @@ describe("定期清理与存储空间", () => {
         bytes: 2048 + "TEMP_LOG_123456".length,
       });
       expect(existsSync(updated.reportPath!)).toBe(true);
-      expect(existsSync(hob.runtime.store.workerFile(job.id))).toBe(true);
+      expect(existsSync(fileOf(hob.runtime.store.workerLog(job.id)))).toBe(true);
       expect(existsSync(join(hob.runtime.store.jobDir(job.id), "steps", "s-1.txt"))).toBe(true);
       expect(logs.some((line) => line.includes("t-expired") && line.includes("到期"))).toBe(true);
     } finally {
@@ -364,7 +368,7 @@ describe("定期清理与存储空间", () => {
       await waitFor(() => hob.runtime.store.job(first.id)?.status === "done");
 
       // worker 收到的消息里写明了清理日期与事实
-      const workerTranscript = readFileSync(hob.runtime.store.workerFile(first.id), "utf8");
+      const workerTranscript = readFileSync(fileOf(hob.runtime.store.workerLog(first.id)), "utf8");
       expect(workerTranscript).toContain("这个任务的工作目录在 12月9日 清理过，之前下载、解包、编译的中间文件已经没了，交付文件还在。需要的东西重新获取。");
     } finally {
       hob.close();
@@ -584,6 +588,7 @@ describe("定期清理与存储空间", () => {
         "settings",
         "assistantWork",
         "jobWork",
+        "desktop",
         "cache",
         "backups",
         "other",

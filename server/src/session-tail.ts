@@ -1,10 +1,11 @@
-import { closeSync, openSync, readSync, statSync } from "node:fs";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { t } from "../../shared/i18n.ts";
 import type { GroupItem, Iso, Item } from "../../shared/types.ts";
 import { saysNoReply, stripNoReply } from "../../shared/no-reply.ts";
 import { replyPlainText } from "simple-intelligent-ui";
 import { redactDeep, redactWebhookSecrets } from "../../shared/redact.ts";
+import type { SessionLog } from "./session-log.ts";
 import { textOfContent } from "./transcript.ts";
 
 export const ITEM_TYPE = "hob.item";
@@ -15,8 +16,7 @@ export const EVENT_TYPE = "hob.event";
 export const TAIL_CHUNK_BYTES = 64 * 1024;
 export const MAX_RECENT_ASSISTANT_TIMES = 100;
 
-const ASSISTANT_NEEDLE = Buffer.from('"assistant"');
-const COUNT_CHUNK_BYTES = 256 * 1024;
+const ASSISTANT_NEEDLE = '"assistant"';
 
 export interface RoutineTag {
   id: string;
@@ -39,13 +39,20 @@ export interface AssistantCardsUpdate {
   text?: string;
 }
 
-export type ItemUpdatePatch = Partial<Omit<ImageUpdateData, "id">> &
-  Partial<Omit<AssistantCardsUpdate, "id">>;
+/** 渠道标记更新：条目发到 IM 后追加平台 id。 */
+export interface ItemViaUpdate {
+  id: string;
+  via: string;
+}
 
-export type ItemUpdateData = ImageUpdateData | AssistantCardsUpdate;
+export type ItemUpdatePatch = Partial<Omit<ImageUpdateData, "id">> &
+  Partial<Omit<AssistantCardsUpdate, "id">> &
+  Partial<Omit<ItemViaUpdate, "id">>;
+
+export type ItemUpdateData = ImageUpdateData | AssistantCardsUpdate | ItemViaUpdate;
 
 export interface SessionHeadInfo {
-  fileSize: number;
+  size: number;
   mtimeMs: number;
   last?: { text: string; at: Iso };
   assistantCount?: number;
@@ -53,7 +60,7 @@ export interface SessionHeadInfo {
 }
 
 export interface GroupHeadInfo {
-  fileSize: number;
+  size: number;
   mtimeMs: number;
   last?: { at: Iso; speaker?: string; text: string };
   recentAssistantTimes: Iso[];
@@ -104,7 +111,7 @@ function previewLast(item: Item & { text: string }): { text: string; at: Iso } {
   return { text: item.kind === "assistant" ? replyPlainText(item.text) : item.text, at: item.at };
 }
 
-/** 条目更新（图片画完、失败；回复里的卡片记录建好了）：同一个 id 再写一行，读的时候合并覆盖。 */
+/** 条目更新（图片画完、失败；回复里的卡片记录建好了；发到 IM 标了 via）：同一个 id 再写一行，读的时候合并覆盖。 */
 function applyItemUpdate(items: Item[], update: { id: string } & ItemUpdatePatch): void {
   const index = items.findIndex((item) => item.id === update.id);
   if (index === -1) return;
@@ -123,6 +130,9 @@ function applyItemUpdate(items: Item[], update: { id: string } & ItemUpdatePatch
       cards: update.cards,
       ...(update.text !== undefined ? { text: update.text } : {}),
     };
+  }
+  if (typeof update.via === "string" && update.via) {
+    next = { ...next, via: update.via };
   }
   items[index] = next;
 }
@@ -183,93 +193,123 @@ function parseEntryLine(line: string): SessionEntry | undefined {
   return undefined;
 }
 
-/**
- * 按块从文件末尾往前读完整行，保持跨块 UTF-8 多字节字符不被截断。
- * onChunk 收到的 lines 按文件内从旧到新排列；返回 false 停止继续往前读。
- */
-export function forEachFileChunkBackward(
-  file: string,
-  fileSize: number,
-  chunkBytes: number,
-  onChunk: (lines: string[], startOffset: number) => boolean | void,
-): void {
-  if (fileSize <= 0) return;
-  const fd = openSync(file, "r");
-  try {
-    let offset = fileSize;
-    let carry: Buffer<ArrayBufferLike> = Buffer.alloc(0);
-    while (offset > 0) {
-      const start = Math.max(0, offset - chunkBytes);
-      const len = offset - start;
-      const buf = Buffer.allocUnsafe(len);
-      let readTotal = 0;
-      while (readTotal < len) {
-        const n = readSync(fd, buf, readTotal, len - readTotal, start + readTotal);
-        if (n <= 0) break;
-        readTotal += n;
-      }
-      const actualBuf = readTotal === len ? buf : buf.subarray(0, readTotal);
-      const combined = carry.length ? Buffer.concat([actualBuf, carry]) : actualBuf;
-      let slice: Buffer<ArrayBufferLike>;
-      if (start > 0) {
-        const nl = combined.indexOf(0x0a);
-        if (nl === -1) {
-          carry = combined;
-          offset = start;
-          continue;
-        }
-        carry = Buffer.from(combined.subarray(0, nl));
-        slice = combined.subarray(nl + 1);
-      } else {
-        carry = Buffer.alloc(0);
-        slice = combined;
-      }
-      offset = start;
-      const lines = slice.toString("utf8").split("\n");
-      if (onChunk(lines, start) === false) break;
-    }
-  } finally {
-    closeSync(fd);
+/** pi 写出来的消息行开头都是这几样：只看开头就知道是谁的、什么时候的，不用解析后面几 MB 的图片和工具输出。 */
+const MESSAGE_HEAD = /^\{"type":"message","id":"([^"\\]*)","parentId":(?:"[^"\\]*"|null),"timestamp":"([^"\\]*)","message":\{"role":"(user|assistant|toolResult)"/;
+
+/** 推导对话条目用的一行：工具结果用不着，用户消息只要知道有这一条（显示的文字在 hob.user 里）。 */
+function parseItemLine(line: string): SessionEntry | undefined {
+  const [, id, timestamp, role] = MESSAGE_HEAD.exec(line) ?? [];
+  if (role === "toolResult") return undefined;
+  if (role === "user") return { type: "message", id, parentId: null, timestamp, message: { role, content: [] } } as unknown as SessionEntry;
+  return parseEntryLine(line);
+}
+
+function assistantsIn(lines: readonly string[]): number {
+  return lines.reduce((count, line) => {
+    const role = MESSAGE_HEAD.exec(line)?.[3];
+    if (role) return count + (role === "assistant" ? 1 : 0);
+    const entry = line.includes(ASSISTANT_NEEDLE) ? parseEntryLine(line) : undefined;
+    return count + (entry && isAssistantEntry(entry) ? 1 : 0);
+  }, 0);
+}
+
+/** 会话里（或第 after 行以后）role === "assistant" 的条目数；一段一段数，不把整份装进内存。 */
+export function countAssistantMessages(log: SessionLog, after = 0): number {
+  let count = 0;
+  for (const lines of log.chunks(after)) count += assistantsIn(lines);
+  return count;
+}
+
+/** 同上，段和段之间让别的请求先跑；数到一半 stopped 了就不数了。 */
+export async function countAssistantMessagesGently(log: SessionLog, stopped: () => boolean): Promise<number | undefined> {
+  let count = 0;
+  for (const lines of log.chunks()) {
+    count += assistantsIn(lines);
+    await nextTurn();
+    if (stopped()) return undefined;
+  }
+  return count;
+}
+
+interface ReadBack {
+  /** 从停下的那一条到末尾；读到开头就是全部 */
+  entries: SessionEntry[];
+  reachedStart: boolean;
+  /** 停下的那一刻，对话处在什么状态 */
+  boundary: BoundaryState;
+}
+
+/** 一步一步读的，一口气走完。 */
+function finish<T>(steps: Generator<undefined, T>): T {
+  for (;;) {
+    const step = steps.next();
+    if (step.done) return step.value;
   }
 }
 
-/** 仅统计整份会话文件里 role === "assistant" 的条目总数，不保留整文件对象。 */
-export function countAssistantMessagesInFile(file: string): number {
-  const stat = statSync(file, { throwIfNoEntry: false });
-  if (!stat || stat.size === 0) return 0;
-  const fd = openSync(file, "r");
-  let count = 0;
-  try {
-    let offset = 0;
-    let carry: Buffer<ArrayBufferLike> = Buffer.alloc(0);
-    const buf = Buffer.allocUnsafe(COUNT_CHUNK_BYTES);
-    while (offset < stat.size) {
-      const n = readSync(fd, buf, 0, COUNT_CHUNK_BYTES, offset);
-      if (n <= 0) break;
-      offset += n;
-      const chunk = buf.subarray(0, n);
-      const combined = carry.length ? Buffer.concat([carry, chunk]) : chunk;
-      let lineStart = 0;
-      while (true) {
-        const nl = combined.indexOf(0x0a, lineStart);
-        if (nl === -1) break;
-        const lineBuf = combined.subarray(lineStart, nl);
-        if (lineBuf.includes(ASSISTANT_NEEDLE)) {
-          const entry = parseEntryLine(lineBuf.toString("utf8"));
-          if (entry && isAssistantEntry(entry)) count += 1;
-        }
-        lineStart = nl + 1;
-      }
-      carry = lineStart < combined.length ? Buffer.from(combined.subarray(lineStart)) : Buffer.alloc(0);
+/** 从末尾一段一段往回读，enough 对哪一条说够了就从那一条起给出来（还要再往前读一点，弄清当时的状态）。每读一段停一下。 */
+function* readBackSteps(log: SessionLog, enough: (entry: SessionEntry) => boolean): Generator<undefined, ReadBack> {
+  const read: SessionEntry[][] = [];
+  let kept: number | undefined;
+  let seen = 0;
+  for (const { lines, atStart } of log.backward(TAIL_CHUNK_BYTES)) {
+    const parsed = lines.map(parseItemLine).filter((entry) => entry !== undefined);
+    read.push(parsed);
+    for (let i = parsed.length - 1; kept === undefined && i >= 0; i -= 1) {
+      seen += 1;
+      if (enough(parsed[i]!)) kept = seen;
     }
-    if (carry.length && carry.includes(ASSISTANT_NEEDLE)) {
-      const entry = parseEntryLine(carry.toString("utf8"));
-      if (entry && isAssistantEntry(entry)) count += 1;
+    if (atStart) break;
+    if (kept !== undefined) {
+      const all = read.slice().reverse().flat(), from = all.length - kept;
+      const boundary = resolveBoundaryState(all, from, false);
+      if (boundary) return { entries: all.slice(from), reachedStart: false, boundary };
     }
-  } finally {
-    closeSync(fd);
+    yield;
   }
-  return count;
+  return { entries: read.reverse().flat(), reachedStart: true, boundary: { inEvent: false, lead: false, routine: undefined } };
+}
+
+const readBack = (log: SessionLog, enough: (entry: SessionEntry) => boolean): ReadBack => finish(readBackSteps(log, enough));
+
+/** 界面上看得见的一条：用户说的、助手回的，或者一条提示、图片之类。 */
+function isVisibleEntry(entry: SessionEntry): boolean {
+  return isAssistantEntry(entry) ? isDefinitelyVisibleAssistant(entry) : isHobUserEntry(entry) || (isHobItemEntry(entry) && !isRelayItem(entry));
+}
+
+const isTalk = (item: { kind: string }): boolean => item.kind === "user" || item.kind === "assistant";
+
+/** 接下来那一条是不是事件那一轮的开头（界面上要和前面隔开）。 */
+export function readLead(log: SessionLog): boolean {
+  const { entries, boundary } = readBack(log, isVisibleEntry);
+  return walkSessionEntries(entries, { assistantIndex: 0, ...boundary }).lead;
+}
+
+/** 看近况时，很久没说话的对话也至少带上最后这么几句。 */
+export const RECENT_TALK = 6;
+
+/** 近况：since（毫秒）以后的条目；再早的只往回找到最后几句话为止。每读一段停一下，好让别的请求先跑。 */
+export function* recentItemsSteps(log: SessionLog, since: number, totalAssistantCount: number): Generator<undefined, Item[]> {
+  for (let want = RECENT_TALK; ; want *= 4) {
+    let said = 0;
+    const { entries, reachedStart, boundary } = yield* readBackSteps(log, (entry) => {
+      if (isVisibleEntry(entry) && !isHobItemEntry(entry)) said += 1;
+      return said >= want && Date.parse(entry.timestamp) < since;
+    });
+    const { items } = walkSessionEntries(entries, { assistantIndex: totalAssistantCount - entries.filter(isAssistantEntry).length, ...boundary });
+    // 有的回复最后不显示（安静的一轮），数少了就再往前找
+    if (reachedStart || items.filter(isTalk).length >= RECENT_TALK) return items;
+  }
+}
+
+export const readRecentItems = (log: SessionLog, since: number, totalAssistantCount: number): Item[] => finish(recentItemsSteps(log, since, totalAssistantCount));
+
+/** 同上，群的时间线。 */
+export function readRecentGroupItems(log: SessionLog, since: number): GroupItem[] {
+  for (let limit = 50; ; limit *= 4) {
+    const { items, hasMore } = readGroupWindowFromLog(log, { limit });
+    if (!hasMore || (Date.parse(items[0]!.at) < since && items.filter(isTalk).length >= RECENT_TALK)) return items;
+  }
 }
 
 /**
@@ -340,6 +380,7 @@ export function walkSessionEntries(
         files?: string[];
         from?: { assistantId: string; name: string; delegationId: string };
         forwardedFrom?: { assistantId: string; itemId?: string };
+        via?: string;
       };
       items.push({
         kind: "user",
@@ -350,6 +391,7 @@ export function walkSessionEntries(
         ...(data.files?.length ? { files: data.files } : {}),
         ...(data.from ? { from: data.from } : {}),
         ...(data.forwardedFrom ? { forwardedFrom: data.forwardedFrom } : {}),
+        ...(typeof data.via === "string" && data.via ? { via: data.via } : {}),
       });
       lead = false;
       continue;
@@ -492,7 +534,7 @@ function resolveBoundaryState(
 
 function summarizeHeadFromEntries(
   entries: readonly SessionEntry[],
-  fileSize: number,
+  size: number,
   mtimeMs: number,
   assistantCount: number | undefined,
   initial: WalkInitialState,
@@ -508,7 +550,7 @@ function summarizeHeadFromEntries(
   }
   times.sort();
   return {
-    fileSize,
+    size,
     mtimeMs,
     ...(last ? { last } : {}),
     ...(assistantCount !== undefined ? { assistantCount } : {}),
@@ -517,81 +559,39 @@ function summarizeHeadFromEntries(
 }
 
 /**
- * 从文件末尾往回读，补全 state.json 用的侧栏摘要（last、最近 100 条助手回复时间）。
- * 若到底部还没到文件头且 needAssistantCount 为 true，额外扫一次助手总条数。
+ * 从记录末尾往回读，补全 state.json 用的侧栏摘要（last、最近 100 条助手回复时间）。
+ * 助手总条数：读到开头就有；没读到时接着上次数到的（before）只数后面新加的，没有上次的，needAssistantCount 才整份数一遍。
  */
-export function readSessionHeadFromTail(file: string, needAssistantCount = false): SessionHeadInfo {
-  const stat = statSync(file, { throwIfNoEntry: false });
-  if (!stat || stat.size === 0) {
+export function readSessionHeadFromTail(log: SessionLog, needAssistantCount = false, before?: SessionHeadInfo): SessionHeadInfo {
+  const stat = log.stat();
+  if (!stat) {
     return {
-      fileSize: stat?.size ?? 0,
-      mtimeMs: stat?.mtimeMs ?? 0,
+      size: 0,
+      mtimeMs: 0,
       assistantCount: 0,
       recentAssistantTimes: [],
     };
   }
 
-  const chunkList: SessionEntry[][] = [];
-  let reachedStart = false;
-  let visibleAssistantSeen = 0;
-  let sawLastTextItem = false;
-  let chunkAssistantTotal = 0;
-  let resolvedInitial: BoundaryState | undefined;
-
-  forEachFileChunkBackward(file, stat.size, TAIL_CHUNK_BYTES, (lines, startOffset) => {
-    const parsed: SessionEntry[] = [];
-    for (const line of lines) {
-      const entry = parseEntryLine(line);
-      if (entry) parsed.push(entry);
-    }
-    chunkList.push(parsed);
-    for (let i = parsed.length - 1; i >= 0; i -= 1) {
-      const entry = parsed[i]!;
-      if (isAssistantEntry(entry)) {
-        chunkAssistantTotal += 1;
-        if (isDefinitelyVisibleAssistant(entry)) {
-          visibleAssistantSeen += 1;
-          sawLastTextItem = true;
-        }
-      } else if (entry.type === "custom" && entry.customType === USER_TYPE) {
-        sawLastTextItem = true;
-      } else if (entry.type === "custom" && entry.customType === ITEM_TYPE && !isRelayItem(entry)) {
-        const kind = (entry.data as { kind?: string } | undefined)?.kind;
-        if (kind === "note") sawLastTextItem = true;
-      }
-    }
-    if (startOffset === 0) reachedStart = true;
-
-    const enoughData = reachedStart || (visibleAssistantSeen >= MAX_RECENT_ASSISTANT_TIMES && sawLastTextItem);
-    if (!enoughData) return true;
-
-    const combined = chunkList.slice().reverse().flat();
-    const boundary = resolveBoundaryState(combined, 0, reachedStart);
-    if (boundary) {
-      resolvedInitial = boundary;
-      return false;
-    }
-    return true;
+  let assistants = 0;
+  let sawLast = false;
+  const { entries, reachedStart, boundary } = readBack(log, (entry) => {
+    if (isVisibleEntry(entry) && (!isHobItemEntry(entry) || (entry.data as { kind?: string } | undefined)?.kind === "note")) sawLast = true;
+    if (isAssistantEntry(entry) && isDefinitelyVisibleAssistant(entry)) assistants += 1;
+    return sawLast && assistants >= MAX_RECENT_ASSISTANT_TIMES;
   });
-
-  const combined = chunkList.reverse().flat();
-  const initialState = resolvedInitial ?? resolveBoundaryState(combined, 0, reachedStart) ?? { inEvent: false, lead: false, routine: undefined };
-  let assistantCount: number | undefined;
-  if (reachedStart) {
-    assistantCount = chunkAssistantTotal;
-  } else if (needAssistantCount) {
-    assistantCount = countAssistantMessagesInFile(file);
-  }
-  return summarizeHeadFromEntries(combined, stat.size, stat.mtimeMs, assistantCount, {
-    assistantIndex: assistantCount !== undefined ? assistantCount - chunkAssistantTotal : 0,
-    ...initialState,
-  });
+  const read = entries.filter(isAssistantEntry).length;
+  const known = before?.assistantCount !== undefined && before.size <= stat.size ? before.assistantCount : undefined;
+  const assistantCount = reachedStart ? read
+    : known !== undefined ? known + countAssistantMessages(log, before!.size)
+      : needAssistantCount ? countAssistantMessages(log) : undefined;
+  return summarizeHeadFromEntries(entries, stat.size, stat.mtimeMs, assistantCount, { assistantIndex: (assistantCount ?? read) - read, ...boundary });
 }
 
 /** 从已加载的 SessionEntry 数组尾部推导侧栏摘要，不整数组跑 walk。 */
 export function summarizeHeadFromEntryList(
   entries: readonly SessionEntry[],
-  fileSize: number,
+  size: number,
   mtimeMs: number,
   assistantCount: number,
 ): SessionHeadInfo {
@@ -616,7 +616,7 @@ export function summarizeHeadFromEntryList(
     if (visibleAssistantSeen >= MAX_RECENT_ASSISTANT_TIMES && sawLastTextItem) {
       const boundary = resolveBoundaryState(entries, i, i === 0);
       if (boundary) {
-        return summarizeHeadFromEntries(entries.slice(i), fileSize, mtimeMs, assistantCount, {
+        return summarizeHeadFromEntries(entries.slice(i), size, mtimeMs, assistantCount, {
           assistantIndex: assistantCount - tailAssistantCount,
           ...boundary,
         });
@@ -624,7 +624,7 @@ export function summarizeHeadFromEntryList(
     }
   }
 
-  return summarizeHeadFromEntries(entries, fileSize, mtimeMs, assistantCount, {
+  return summarizeHeadFromEntries(entries, size, mtimeMs, assistantCount, {
     assistantIndex: 0,
     inEvent: false,
     lead: false,
@@ -642,82 +642,27 @@ export interface TailCacheSlice {
 
 /**
  * 读取会话尾部最多 maxItems 条推导条目（用于填充有界 LRU 缓存），
- * 只从文件末尾往前读必要的块。
+ * 只从末尾往前读必要的块。
  */
-export function readSessionTailSliceFromFile(
-  file: string,
+export function readSessionTailSliceFromLog(
+  log: SessionLog,
   maxItems: number,
   totalAssistantCount: number,
 ): TailCacheSlice {
-  const stat = statSync(file, { throwIfNoEntry: false });
-  if (!stat || stat.size === 0) {
+  const stat = log.stat();
+  if (!stat) {
     return { items: [], hasMoreBefore: false, lead: false, assistantTimes: [] };
   }
 
-  const chunkList: SessionEntry[][] = [];
-  let reachedStart = false;
-  let visibleCount = 0;
-  let pivotInCombined = 0;
-  let resolvedBoundary: BoundaryState | undefined;
-
-  forEachFileChunkBackward(file, stat.size, TAIL_CHUNK_BYTES, (lines, startOffset) => {
-    const parsed: SessionEntry[] = [];
-    for (const line of lines) {
-      const entry = parseEntryLine(line);
-      if (entry) parsed.push(entry);
-    }
-    chunkList.push(parsed);
-    for (let i = parsed.length - 1; i >= 0; i -= 1) {
-      const entry = parsed[i]!;
-      if (isAssistantEntry(entry)) {
-        if (isDefinitelyVisibleAssistant(entry)) visibleCount += 1;
-      } else if (isHobUserEntry(entry)) {
-        visibleCount += 1;
-      } else if (isHobItemEntry(entry) && !isRelayItem(entry)) {
-        visibleCount += 1;
-      }
-    }
-    if (startOffset === 0) reachedStart = true;
-
-    const neededVisible = Math.max(maxItems, MAX_RECENT_ASSISTANT_TIMES) + 1;
-    if (!reachedStart && visibleCount < neededVisible) return true;
-
-    const combined = chunkList.slice().reverse().flat();
-    let count = 0;
-    let pivot = 0;
-    if (!reachedStart) {
-      for (let i = combined.length - 1; i >= 0; i -= 1) {
-        const entry = combined[i]!;
-        if (
-          (isAssistantEntry(entry) && isDefinitelyVisibleAssistant(entry)) ||
-          isHobUserEntry(entry) ||
-          (isHobItemEntry(entry) && !isRelayItem(entry))
-        ) {
-          count += 1;
-          if (count >= neededVisible) {
-            pivot = i;
-            break;
-          }
-        }
-      }
-    }
-    const boundary = resolveBoundaryState(combined, pivot, reachedStart);
-    if (boundary) {
-      pivotInCombined = pivot;
-      resolvedBoundary = boundary;
-      return false;
-    }
-    return true;
+  const wanted = Math.max(maxItems, MAX_RECENT_ASSISTANT_TIMES) + 1;
+  let visible = 0;
+  const { entries, reachedStart, boundary } = readBack(log, (entry) => {
+    if (isVisibleEntry(entry)) visible += 1;
+    return visible >= wanted;
   });
-
-  const combined = chunkList.reverse().flat();
-  const sliceEntries = combined.slice(pivotInCombined);
-  let sliceAssistantCount = 0;
-  for (const entry of sliceEntries) if (isAssistantEntry(entry)) sliceAssistantCount += 1;
-  const initialState = resolvedBoundary ?? { inEvent: false, lead: false, routine: undefined };
-  const walked = walkSessionEntries(sliceEntries, {
-    assistantIndex: Math.max(0, totalAssistantCount - sliceAssistantCount),
-    ...initialState,
+  const walked = walkSessionEntries(entries, {
+    assistantIndex: Math.max(0, totalAssistantCount - entries.filter(isAssistantEntry).length),
+    ...boundary,
   });
 
   const hasMoreBefore = walked.items.length > maxItems || !reachedStart;
@@ -841,18 +786,18 @@ function collectImageUpdates(entries: readonly SessionEntry[], into: Map<string,
     if (typeof data?.id === "string") {
       const { id: _id, ...rest } = data;
       const existing = into.get(data.id);
-      // 倒序遍历：后写（更新）的字段优先，但保留更早更新里的不同字段
+      // 倒序遍历：后写（更新）的字段优先，但保留更早更新里的不同字段（例如先写 cards、后写 via）
       into.set(data.id, existing ? { ...rest, ...existing } : rest);
     }
   }
 }
 
 /**
- * 从会话文件按块往回读一页（支持 latest、before=<id>、around=<id>）。
+ * 从会话记录按块往回读一页（支持 latest、before=<id>、around=<id>）。
  * 不在缓存内或需要跨出尾部缓存时调用，返回与全量 walk() 完全一致的 id、内容和顺序。
  */
-export function readSessionWindowFromFile(
-  file: string,
+export function readSessionWindowFromLog(
+  log: SessionLog,
   options: { before?: string; around?: string; limit: number },
   totalAssistantCount: number,
 ): WindowPageResult {
@@ -862,12 +807,12 @@ export function readSessionWindowFromFile(
   const targetAssistantNum = targetId ? parseAssistantTargetId(targetId) : undefined;
 
   if (targetId && targetAssistantNum !== undefined && (targetAssistantNum < 1 || targetAssistantNum > totalAssistantCount)) {
-    const latest = readSessionTailSliceFromFile(file, limit, totalAssistantCount);
+    const latest = readSessionTailSliceFromLog(log, limit, totalAssistantCount);
     return { items: latest.items, hasMore: latest.hasMoreBefore, hasMoreAfter: false, foundTarget: false };
   }
 
-  const stat = statSync(file, { throwIfNoEntry: false });
-  if (!stat || stat.size === 0) {
+  const stat = log.stat();
+  if (!stat) {
     return { items: [], hasMore: false, hasMoreAfter: false, foundTarget: false };
   }
 
@@ -883,13 +828,13 @@ export function readSessionWindowFromFile(
   let resolvedBoundary: BoundaryState | undefined;
   let walkPivotInCombined = 0;
 
-  forEachFileChunkBackward(file, stat.size, TAIL_CHUNK_BYTES, (lines, startOffset) => {
+  log.chunksBackward(TAIL_CHUNK_BYTES, (lines, atStart) => {
     const parsed: SessionEntry[] = [];
     for (const line of lines) {
       const entry = parseEntryLine(line);
       if (entry) parsed.push(entry);
     }
-    if (startOffset === 0) reachedStart = true;
+    if (atStart) reachedStart = true;
 
     let chunkAssistants = 0;
     for (const entry of parsed) if (isAssistantEntry(entry)) chunkAssistants += 1;
@@ -1014,7 +959,7 @@ export function readSessionWindowFromFile(
   });
 
   if (!foundTarget) {
-    const latest = readSessionTailSliceFromFile(file, limit, totalAssistantCount);
+    const latest = readSessionTailSliceFromLog(log, limit, totalAssistantCount);
     return { items: latest.items, hasMore: latest.hasMoreBefore, hasMoreAfter: false, foundTarget: false };
   }
 
@@ -1041,7 +986,7 @@ export function readSessionWindowFromFile(
 
   const idx = walked.items.findIndex((item) => item.id === targetId);
   if (idx === -1) {
-    const latest = readSessionTailSliceFromFile(file, limit, totalAssistantCount);
+    const latest = readSessionTailSliceFromLog(log, limit, totalAssistantCount);
     return { items: latest.items, hasMore: latest.hasMoreBefore, hasMoreAfter: false, foundTarget: false };
   }
 
@@ -1069,7 +1014,7 @@ export function readSessionWindowFromFile(
 }
 
 /**
- * 从内存 SessionEntry[] 读一页（当会话已打开且有界尾部缓存不够用时），行为与 readSessionWindowFromFile 完全一致。
+ * 从内存 SessionEntry[] 读一页（当会话已打开且有界尾部缓存不够用时），行为与 readSessionWindowFromLog 完全一致。
  */
 export function readSessionWindowFromEntries(
   entries: readonly SessionEntry[],
@@ -1220,7 +1165,7 @@ export function readSessionWindowFromEntries(
 }
 
 // ============================================================================
-// 群时间线（timeline.jsonl）尾部读与分页
+// 群时间线尾部读与分页
 // ============================================================================
 
 function parseGroupItemLine(line: string): GroupItem | undefined {
@@ -1245,15 +1190,15 @@ function isVisibleGroupItem(item: GroupItem): boolean {
 }
 
 /**
- * 从群 timeline.jsonl 末尾往回读，得出侧栏摘要、maxSeq 和是否有未收尾的 streaming 条目。
+ * 从群时间线 末尾往回读，得出侧栏摘要、maxSeq 和是否有未收尾的 streaming 条目。
  */
 export function readGroupHeadFromTail(
-  file: string,
+  log: SessionLog,
   delegationPreview?: (delegationId: string) => string | undefined,
 ): GroupHeadInfo {
-  const stat = statSync(file, { throwIfNoEntry: false });
-  if (!stat || stat.size === 0) {
-    return { fileSize: stat?.size ?? 0, mtimeMs: stat?.mtimeMs ?? 0, recentAssistantTimes: [], maxSeq: 0, hasStreaming: false };
+  const stat = log.stat();
+  if (!stat) {
+    return { size: 0, mtimeMs: 0, recentAssistantTimes: [], maxSeq: 0, hasStreaming: false };
   }
 
   const latestById = new Map<string, GroupItem>();
@@ -1262,7 +1207,7 @@ export function readGroupHeadFromTail(
   let visibleAssistants = 0;
   let hasLast = false;
 
-  forEachFileChunkBackward(file, stat.size, TAIL_CHUNK_BYTES, (lines, startOffset) => {
+  log.chunksBackward(TAIL_CHUNK_BYTES, (lines, atStart) => {
     const parsed: GroupItem[] = [];
     for (const line of lines) {
       const item = parseGroupItemLine(line);
@@ -1282,7 +1227,7 @@ export function readGroupHeadFromTail(
         hasLast = true;
       }
     }
-    if (startOffset === 0) return false;
+    if (atStart) return false;
     if (hasLast && visibleAssistants >= MAX_RECENT_ASSISTANT_TIMES) return false;
     return true;
   });
@@ -1305,7 +1250,7 @@ export function readGroupHeadFromTail(
   }
   times.sort();
   return {
-    fileSize: stat.size,
+    size: stat.size,
     mtimeMs: stat.mtimeMs,
     ...(last ? { last } : {}),
     recentAssistantTimes: times.slice(-MAX_RECENT_ASSISTANT_TIMES),
@@ -1314,13 +1259,13 @@ export function readGroupHeadFromTail(
   };
 }
 
-/** 仅检查群 timeline.jsonl 末尾是否有未收尾的 streaming 条目（老数据无 head 时使用）。 */
-export function readGroupStreamingTail(file: string): GroupItem[] {
-  const stat = statSync(file, { throwIfNoEntry: false });
-  if (!stat || stat.size === 0) return [];
+/** 仅检查群时间线 末尾是否有未收尾的 streaming 条目（老数据无 head 时使用）。 */
+export function readGroupStreamingTail(log: SessionLog): GroupItem[] {
+  const stat = log.stat();
+  if (!stat) return [];
   const latestById = new Map<string, GroupItem>();
   let chunksRead = 0;
-  forEachFileChunkBackward(file, stat.size, TAIL_CHUNK_BYTES, (lines, startOffset) => {
+  log.chunksBackward(TAIL_CHUNK_BYTES, (lines, atStart) => {
     chunksRead += 1;
     const parsed: GroupItem[] = [];
     for (const line of lines) {
@@ -1331,7 +1276,7 @@ export function readGroupStreamingTail(file: string): GroupItem[] {
       const item = parsed[i]!;
       if (!latestById.has(item.id)) latestById.set(item.id, item);
     }
-    if (startOffset === 0 || chunksRead >= 1) return false;
+    if (atStart || chunksRead >= 1) return false;
     return true;
   });
   const out: GroupItem[] = [];
@@ -1349,15 +1294,15 @@ export interface GroupWindowPageResult {
 }
 
 /**
- * 按块从群 timeline.jsonl 末尾往回读一页（支持 latest、before=、around=）。
+ * 按块从群时间线 末尾往回读一页（支持 latest、before=、around=）。
  * 语义与 store.groupItems() + groups.timeline() 一致：同 id 取最后一条的值，位置按第一次出现。
  */
-export function readGroupWindowFromFile(
-  file: string,
+export function readGroupWindowFromLog(
+  log: SessionLog,
   options: { before?: string; around?: string; limit: number },
 ): GroupWindowPageResult {
-  const stat = statSync(file, { throwIfNoEntry: false });
-  if (!stat || stat.size === 0) {
+  const stat = log.stat();
+  if (!stat) {
     return { items: [], hasMore: false, hasMoreAfter: false, foundTarget: false };
   }
 
@@ -1375,13 +1320,13 @@ export function readGroupWindowFromFile(
   let safetyChunksAfterFound = 0;
   let seenVisibleBeforeTarget = 0;
 
-  forEachFileChunkBackward(file, stat.size, TAIL_CHUNK_BYTES, (lines, startOffset) => {
+  log.chunksBackward(TAIL_CHUNK_BYTES, (lines, atStart) => {
     const parsed: GroupItem[] = [];
     for (const line of lines) {
       const item = parseGroupItemLine(line);
       if (item) parsed.push(item);
     }
-    if (startOffset === 0) reachedStart = true;
+    if (atStart) reachedStart = true;
 
     for (let i = parsed.length - 1; i >= 0; i -= 1) {
       const item = parsed[i]!;
@@ -1464,7 +1409,7 @@ export function readGroupWindowFromFile(
   });
 
   if (!foundTarget) {
-    return readGroupWindowFromFile(file, { limit });
+    return readGroupWindowFromLog(log, { limit });
   }
 
   const orderedMap = new Map<string, GroupItem>();
@@ -1498,7 +1443,7 @@ export function readGroupWindowFromFile(
 
   const idx = targetId ? timeline.findIndex((item) => item.id === targetId) : -1;
   if (idx === -1) {
-    return readGroupWindowFromFile(file, { limit });
+    return readGroupWindowFromLog(log, { limit });
   }
 
   if (targetMode === "before") {
@@ -1525,25 +1470,23 @@ export function readGroupWindowFromFile(
 }
 
 /**
- * 启动 recover() 预检：仅读文件末尾一小段（128 KB），判断是否存在未收尾的回合或悬空工具调用。
- * 明确正常收尾的会话返回 false，免得为老文件调用全量 SessionManager.open()。
+ * 启动 recover() 预检：仅读末尾一小段（128 KB），判断是否存在未收尾的回合或悬空工具调用。
+ * 明确正常收尾的会话返回 false，免得把老会话整份打开。
  */
 export function hasPossibleInterruptionFromTail(
-  file: string,
-  fileSize: number,
+  log: SessionLog,
   terminatingTools: ReadonlySet<string>,
 ): boolean {
-  if (fileSize <= 0) return false;
   let entries: SessionEntry[] = [];
   let reachedStart = false;
-  forEachFileChunkBackward(file, fileSize, TAIL_CHUNK_BYTES * 2, (lines, startOffset) => {
+  log.chunksBackward(TAIL_CHUNK_BYTES * 2, (lines, atStart) => {
     const parsed: SessionEntry[] = [];
     for (const line of lines) {
       const entry = parseEntryLine(line);
       if (entry) parsed.push(entry);
     }
     entries = parsed;
-    reachedStart = startOffset === 0;
+    reachedStart = atStart;
     return false;
   });
 

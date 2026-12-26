@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { createCliClient, readLocalConfigSnapshot, resolveLocalAuthCookie, type CliClient } from "./cli-client.ts";
 import { createStyler, supportsColor } from "./cli-sprite.ts";
 import { LAYOUT_VERSION, layoutFile, systemDir } from "./config.ts";
+import { dbFile, existingDb } from "./db.ts";
 import { listSubdirs } from "./fs-scan.ts";
 
 export type CheckLevel = "ok" | "warn" | "fail";
@@ -128,12 +129,23 @@ function checkPermissions(home: string, platform: NodeJS.Platform): DoctorCheck 
     };
   }
 
+  const sysDir = systemDir(home);
   const targets: Array<{ path: string; expected: number; name: string }> = [
     { path: home, expected: 0o700, name: "HOB_HOME" },
-    { path: join(systemDir(home), "config.json"), expected: 0o600, name: "system/config.json" },
-    { path: join(systemDir(home), "secrets.json"), expected: 0o600, name: "system/secrets.json" },
-    { path: join(home, "plugin-data", "vault", "vault.key"), expected: 0o600, name: "vault.key" },
+    { path: join(sysDir, "config.json"), expected: 0o600, name: "system/config.json" },
+    { path: dbFile(home), expected: 0o600, name: "system/hob.db" },
+    { path: join(sysDir, "master-key"), expected: 0o600, name: "system/master-key" },
+    { path: join(sysDir, "passwords.json"), expected: 0o600, name: "system/passwords.json" },
+    { path: join(home, "plugin-data", "vault", "vault.key"), expected: 0o600, name: "旧版 vault.key" },
   ];
+  for (const name of listSubdirs(sysDir, { followSymlinks: false }).filter((entry) => entry.startsWith("backup-vault-"))) {
+    const dir = join(sysDir, name);
+    targets.push(
+      { path: dir, expected: 0o700, name: `system/${name}` },
+      { path: join(dir, "vault.key"), expected: 0o600, name: `system/${name}/vault.key` },
+      { path: join(dir, "vault.json"), expected: 0o600, name: `system/${name}/vault.json` },
+    );
+  }
 
   const tooOpen: string[] = [];
   const chmodHints: string[] = [];
@@ -167,18 +179,18 @@ function checkPermissions(home: string, platform: NodeJS.Platform): DoctorCheck 
 }
 
 function checkModelConfig(home: string): DoctorCheck {
-  const settingsPath = join(systemDir(home), "settings.json");
-  if (!existsSync(settingsPath)) {
+  const db = existingDb(home);
+  if (!db?.has("system/settings.json")) {
     return {
       id: "models",
       label: "服务商与模型",
       level: "warn",
-      message: "尚未找到 settings.json",
+      message: "还没有保存过设置",
       hint: "启动 Hob 后在「设置 → 服务商」中添加至少一个模型服务商。",
     };
   }
   try {
-    const parsed = JSON.parse(readFileSync(settingsPath, "utf8")) as {
+    const parsed = db.read("system/settings.json", {}) as {
       settings?: {
         providers?: unknown;
         models?: {
@@ -233,7 +245,7 @@ function checkModelConfig(home: string): DoctorCheck {
       id: "models",
       label: "服务商与模型",
       level: "fail",
-      message: `读取 settings.json 失败：${error instanceof Error ? error.message : String(error)}`,
+      message: `读取设置失败：${error instanceof Error ? error.message : String(error)}`,
     };
   }
 }

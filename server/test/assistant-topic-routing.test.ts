@@ -14,7 +14,7 @@ import type {
   Job,
 } from "../../shared/types.ts";
 import { answerApproval, answerCard } from "../src/actions.ts";
-import { assistantTopicTodosPath, assistantWorkDir } from "../src/config.ts";
+import { assistantTopicTodos, assistantWorkDir } from "../src/config.ts";
 import { searchHistory } from "../src/history.ts";
 import { createApp } from "../src/http.ts";
 import { nowBlock } from "../src/now.ts";
@@ -223,7 +223,7 @@ describe("票 D 回流：任务、提问、超时与跨会话管理", () => {
       // 在话题 B 起另一个等待中任务，在主对话跑一轮不会误杀话题 B 的 waiting 任务
       let resolveAskB!: (value: string) => void;
       const askB = new Promise<string>((resolve) => { resolveAskB = resolve; });
-      const jobB = await hob.runtime.jobs.start(aid, { title: "B 的任务", instruction: "等回复", topicId: topicB.id });
+      const jobB = await hob.runtime.jobs.start(aid, { title: "B 的任务", instruction: "待回复", topicId: topicB.id });
       await hob.runtime.jobs.waitIdle();
       // 模拟一个等待中的 jobB 与主对话无关回合
       const waitingJobB: Job = { ...hob.runtime.store.job(jobB.id)!, status: "waiting" };
@@ -405,7 +405,7 @@ describe("票 D 回流：从话题转交与交给群", () => {
       const { topic: topicA } = await hob.runtime.assistantTopics.create(aid, { title: "话题甲" });
       const { topic: topicB } = await hob.runtime.assistantTopics.create(aid, { title: "话题乙" });
 
-      writeTodos(assistantTopicTodosPath(hob.home, aid, topicA.id), [{ text: "校对正文", status: "doing" }]);
+      writeTodos(assistantTopicTodos(hob.home, aid, topicA.id), [{ text: "校对正文", status: "doing" }]);
       hob.faux.setResponses([
         text("校对完成：已修改 3 处错别字"),
         text("写作助手已在话题甲收到校对结果"),
@@ -415,7 +415,7 @@ describe("票 D 回流：从话题转交与交给群", () => {
         note: "请帮忙校对一下",
       });
       expect(said(res)).toContain("已转交给「校对助手」");
-      expect(readTodos(assistantTopicTodosPath(hob.home, aid, topicA.id))).toEqual([]);
+      expect(readTodos(assistantTopicTodos(hob.home, aid, topicA.id))).toEqual([]);
 
       await hob.runtime.router.waitIdle("editor");
       await hob.runtime.router.waitIdle(aid, 10_000, { topicId: topicA.id });
@@ -651,8 +651,8 @@ describe("票 D 回流：nowBlock、sessionOrigin、待办收起与推送", () =
       expect(blockA).toContain("别处等用户选：话题「报销」里「发票选哪张」");
 
       // 3. todosBusy 按话题精准判断（仅 topicA 有转交、仅 topicB 有提问卡；主对话无活但 topicA 有活时主对话不互相挡）
-      const pathA = assistantTopicTodosPath(hob.home, aid, topicA.id);
-      const pathB = assistantTopicTodosPath(hob.home, aid, topicB.id);
+      const pathA = assistantTopicTodos(hob.home, aid, topicA.id);
+      const pathB = assistantTopicTodos(hob.home, aid, topicB.id);
       writeTodos(pathA, [{ text: "等订车结果", status: "doing" }]);
       writeTodos(pathB, [{ text: "等选发票", status: "doing" }]);
       expect(todosBusy(hob.runtime, aid, { topicId: topicA.id })).toBe(true);
@@ -660,8 +660,8 @@ describe("票 D 回流：nowBlock、sessionOrigin、待办收起与推送", () =
 
       // 创建无活的话题 C：尽管 topicA/topicB/main 忙碌，topicC 待办应直接收起
       const { topic: topicC } = await hob.runtime.assistantTopics.create(aid, { title: "无活话题" });
-      const pathC = assistantTopicTodosPath(hob.home, aid, topicC.id);
-      writeTodos(pathC, [{ text: "可收起", status: "todo" }]);
+      const pathC = assistantTopicTodos(hob.home, aid, topicC.id);
+      writeTodos(pathC, [{ text: "先前的", status: "done" }, { text: "可收起", status: "doing" }]);
       expect(todosBusy(hob.runtime, aid, { topicId: topicC.id })).toBe(false);
       releaseIdleTodos(hob.runtime, aid, { topicId: topicC.id });
       expect(readTodos(pathC)).toEqual([]);

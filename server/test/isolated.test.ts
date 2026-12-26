@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -7,6 +7,7 @@ import { IMAGE_KEY_SECRET } from "../src/image.ts";
 import { saveLoreConnection } from "../src/memory/providers/lore.ts";
 import { writeSecret } from "../src/secrets.ts";
 import { makeHob } from "./helpers.ts";
+import { logAt, readFileSync, writeFileSync } from "./stored-files.ts";
 
 /** 一个目录下所有文件的「内容 + 时间戳」，用来断言来源目录没有被改动。 */
 function snapshot(dir: string): Record<string, string> {
@@ -92,7 +93,7 @@ describe("不碰本机的 pi / lore 配置", () => {
       writeSecret(hob.home, IMAGE_KEY_SECRET, "sk-image");
       // 开一次会话（本地记忆）：插件按 PI_MEMORY_DIR 找记忆目录
       const opened = await runtime.pi.open({
-        file: join(hob.home, "probe.jsonl"),
+        log: logAt(join(hob.home, "probe.jsonl")),
         cwd: hob.home,
         model: "hob-faux/faux-1",
         thinking: "off",

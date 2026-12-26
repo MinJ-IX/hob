@@ -1,4 +1,3 @@
-import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { describe, expect, it, vi } from "vitest";
@@ -13,6 +12,7 @@ const saveAssistantSkill = (home: string, assistantId: string, skillInput: Param
 import { visibleSkills } from "../src/skills.ts";
 import { buildRouterTools } from "../src/router-tools.ts";
 import { call, makeHob, text, waitFor } from "./helpers.ts";
+import { existsSync, fileOf, readFileSync } from "./stored-files.ts";
 
 /** 进程还在不在（被杀了就 false）。 */
 function isRunning(pid: number): boolean {
@@ -237,7 +237,7 @@ describe("任务", () => {
       await hob.runtime.jobs.waitIdle();
       await hob.runtime.router.waitIdle("hob");
       const first = hob.runtime.store.job(job.id)!;
-      const before = readFileSync(hob.runtime.store.workerFile(job.id), "utf8");
+      const before = readFileSync(fileOf(hob.runtime.store.workerLog(job.id)), "utf8");
       const gate = new Promise<void>((resolve) => { release = resolve; });
       hob.faux.setResponses([
         async () => { await gate; return call("report", { outcome: "done", result: "第二轮结果" }); },
@@ -257,7 +257,7 @@ describe("任务", () => {
       const done = hob.runtime.store.job(job.id)!;
       expect(done).toMatchObject({ status: "done", summary: "第二轮结果", files: [] });
       expect(readFileSync(done.reportPath!, "utf8")).toContain("第二轮结果");
-      const after = readFileSync(hob.runtime.store.workerFile(job.id), "utf8");
+      const after = readFileSync(fileOf(hob.runtime.store.workerLog(job.id)), "utf8");
       expect(after.startsWith(before)).toBe(true);
       expect(after).toMatch(/用户接着说（\d+月\d+日 \d\d:\d\d）：请继续补充/);
       expect(event.mock.calls.filter((args) => args[1].includes(`（${job.id}）已完成`))).toHaveLength(2);
@@ -324,7 +324,7 @@ describe("任务", () => {
       await hob.runtime.jobs.waitIdle();
       expect(hob.runtime.store.job(blocker.id)?.status).toBe("done");
       expect(hob.runtime.store.job(original.id)).toMatchObject({ status: "done", summary: "接续完成" });
-      expect(readFileSync(hob.runtime.store.workerFile(original.id), "utf8")).toContain("排队后接着做");
+      expect(readFileSync(fileOf(hob.runtime.store.workerLog(original.id)), "utf8")).toContain("排队后接着做");
     } finally {
       release();
       hob.close();
@@ -451,7 +451,7 @@ describe("任务", () => {
       event.mockRestore();
       const restarted = createRuntime({ home: hob.home, config: hob.runtime.config, pi: hob.runtime.pi });
       try {
-        const file = restarted.store.routerFile("hob");
+        const file = fileOf(restarted.store.routerLog("hob"));
         hob.faux.setResponses([text("知道了，旧报告还没删。")]);
         expect((await answerApproval(restarted, approval.id, { key: "A" })).status).toBe(200);
         await waitFor(() => events(file).length === 1);

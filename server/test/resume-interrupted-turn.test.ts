@@ -1,13 +1,13 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
-import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { SessionLog } from "../src/session-log.ts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { GroupItem } from "../../shared/types.ts";
 import { setLocale } from "../../shared/i18n.ts";
 import { applyEngineEnv } from "../src/boot.ts";
-import { assistantTopicTodosPath, systemDir } from "../src/config.ts";
+import { assistantTopicTodos, systemDir } from "../src/config.ts";
 import { startHob } from "../src/main.ts";
 import { hashPassword } from "../src/password.ts";
 import { PiHost } from "../src/pi.ts";
@@ -15,6 +15,7 @@ import { EVENT_TYPE, INTERRUPTED_RESUME_WINDOW_MS, ITEM_TYPE, RouterManager, USE
 import { defaultSettings } from "../src/settings.ts";
 import { releaseIdleTodosAtStartup, readTodos, writeTodos } from "../src/todos.ts";
 import { makeHob, seedPluginSource, text, waitFor } from "./helpers.ts";
+import { existsSync, fileOf, logAt, readFileSync, rmSync, utimesSync, writeFileSync } from "./stored-files.ts";
 
 const tempHomes: string[] = [];
 
@@ -154,7 +155,7 @@ describe("重启时恢复被打断的对话回合", () => {
     try {
       const push = vi.spyOn(hob.runtime.push, "send").mockResolvedValue({ sent: 1, removed: 0 });
       const recent = new Date(Date.now() - 5 * 60_000).toISOString();
-      const file = hob.runtime.store.routerFile("hob");
+      const file = fileOf(hob.runtime.store.routerLog("hob"));
       writeRawSession(file, [
         hobUserEntry("u1", null, recent, "帮我检查日志和脚本"),
         userMessageEntry("m1", "u1", recent, "帮我检查日志和脚本"),
@@ -186,7 +187,7 @@ describe("重启时恢复被打断的对话回合", () => {
       expect(resumeEvent?.content).toContain("bash");
 
       // 模型看到的上下文是合法的：assistant(toolCall) -> toolResult(call-read) -> toolResult(call-bash) -> (system) -> resumeEvent -> assistant(reply)
-      const manager = SessionManager.open(file, dirname(file), hob.home);
+      const manager = logAt(file).open(hob.home);
       const roles = manager.buildSessionContext().messages.map((m) => m.role).filter((r) => r !== "system");
       expect(roles).toEqual(["user", "assistant", "toolResult", "toolResult", "custom", "assistant"]);
 
@@ -204,7 +205,7 @@ describe("重启时恢复被打断的对话回合", () => {
     try {
       const push = vi.spyOn(hob.runtime.push, "send").mockResolvedValue({ sent: 1, removed: 0 });
       const old = new Date(Date.now() - INTERRUPTED_RESUME_WINDOW_MS - 10 * 60_000).toISOString();
-      const file = hob.runtime.store.routerFile("hob");
+      const file = fileOf(hob.runtime.store.routerLog("hob"));
       writeRawSession(file, [
         hobUserEntry("u1", null, old, "查一下外部网页"),
         userMessageEntry("m1", "u1", old, "查一下外部网页"),
@@ -241,7 +242,7 @@ describe("重启时恢复被打断的对话回合", () => {
       hob.runtime.store.saveAssistant({ ...assistant, id: "ops", name: "运维", primary: false });
 
       const recent = new Date(Date.now() - 10 * 60_000).toISOString();
-      writeRawSession(hob.runtime.store.routerFile("hob"), [
+      writeRawSession(fileOf(hob.runtime.store.routerLog("hob")), [
         hobUserEntry("u1", null, recent, "看下服务"),
         userMessageEntry("m1", "u1", recent, "看下服务"),
         assistantToolEntry("a1", "m1", recent, [{ id: "c1", name: "read", arguments: { path: "x" } }]),
@@ -251,7 +252,7 @@ describe("重启时恢复被打断的对话回合", () => {
       ]);
 
       const old = new Date(Date.now() - INTERRUPTED_RESUME_WINDOW_MS - 60_000).toISOString();
-      writeRawSession(hob.runtime.store.routerFile("ops"), [
+      writeRawSession(fileOf(hob.runtime.store.routerLog("ops")), [
         hobUserEntry("u1", null, old, "昨天的消息"),
         userMessageEntry("m1", "u1", old, "昨天的消息"),
       ]);
@@ -279,18 +280,18 @@ describe("重启时恢复被打断的对话回合", () => {
       hob.runtime.store.saveAssistant({ ...base, id: "a3", name: "三号", primary: false });
 
       const recent = new Date(Date.now() - 2 * 60_000).toISOString();
-      writeRawSession(hob.runtime.store.routerFile("hob"), [
+      writeRawSession(fileOf(hob.runtime.store.routerLog("hob")), [
         hobUserEntry("u1", null, recent, "你好"),
         userMessageEntry("m1", "u1", recent, "你好"),
         assistantTextEntry("a1", "m1", recent, "你好！"),
       ]);
-      writeRawSession(hob.runtime.store.routerFile("a2"), [
+      writeRawSession(fileOf(hob.runtime.store.routerLog("a2")), [
         hobUserEntry("u1", null, recent, "跑个后台任务"),
         userMessageEntry("m1", "u1", recent, "跑个后台任务"),
         assistantToolEntry("a1", "m1", recent, [{ id: "c1", name: "start_job", arguments: { title: "t", note: "n" } }]),
         toolResultEntry("r1", "a1", recent, "c1", "start_job", "已交给后台任务"),
       ]);
-      writeRawSession(hob.runtime.store.routerFile("a3"), [
+      writeRawSession(fileOf(hob.runtime.store.routerLog("a3")), [
         hobUserEntry("u1", null, recent, "试一下"),
         userMessageEntry("m1", "u1", recent, "试一下"),
         assistantTextEntry("a1", "m1", recent, "API Error", "error"),
@@ -316,13 +317,13 @@ describe("重启时恢复被打断的对话回合", () => {
       const { topic } = await hob.runtime.assistantTopics.create("dev", { title: "长命令排查" });
       const place = { topicId: topic.id };
       const recent = new Date(Date.now() - 3 * 60_000).toISOString();
-      const file = hob.runtime.store.assistantTopicRouterFile("dev", topic.id);
+      const file = fileOf(hob.runtime.store.assistantTopicLog("dev", topic.id));
       writeRawSession(file, [
         hobUserEntry("u1", null, recent, "跑测试并总结"),
         userMessageEntry("m1", "u1", recent, "跑测试并总结"),
         assistantToolEntry("a1", "m1", recent, [{ id: "c1", name: "bash", arguments: { command: "npm test" } }]),
       ]);
-      const todosPath = assistantTopicTodosPath(hob.home, "dev", topic.id);
+      const todosPath = assistantTopicTodos(hob.home, "dev", topic.id);
       writeTodos(todosPath, [{ text: "跑完测试并汇总", status: "doing" }]);
 
       hob.faux.setResponses([text("测试全部通过。")]);
@@ -358,7 +359,7 @@ describe("重启时恢复被打断的对话回合", () => {
       const { GroupManager } = await import("../src/groups.ts");
       hob.runtime.groups = new GroupManager(hob.runtime);
 
-      const memberFile = hob.runtime.store.groupMemberFile(group.id, "ops");
+      const memberFile = fileOf(hob.runtime.store.groupMemberLog(group.id, "ops"));
       writeRawSession(memberFile, [
         userMessageEntry("m1", null, recent, "用户：@运维 查下磁盘"),
         assistantToolEntry("a1", "m1", recent, [{ id: "c1", name: "bash", arguments: { command: "df -h" } }]),
@@ -391,11 +392,11 @@ describe("重启时恢复被打断的对话回合", () => {
       hob.runtime.store.saveAssistant({ ...base, id: "ops", name: "运维", primary: false });
       const recent = new Date(Date.now() - 2 * 60_000).toISOString();
 
-      writeRawSession(hob.runtime.store.routerFile("hob"), [
+      writeRawSession(fileOf(hob.runtime.store.routerLog("hob")), [
         hobUserEntry("u1", null, recent, "任务一"),
         userMessageEntry("m1", "u1", recent, "任务一"),
       ]);
-      writeRawSession(hob.runtime.store.routerFile("ops"), [
+      writeRawSession(fileOf(hob.runtime.store.routerLog("ops")), [
         hobUserEntry("u1", null, recent, "任务二"),
         userMessageEntry("m1", "u1", recent, "任务二"),
       ]);
@@ -483,7 +484,7 @@ describe("重启时恢复被打断的对话回合", () => {
     const hob = makeHob({}, { settings: { general: { locale: "en" } }, memory: "off" });
     try {
       const recent = new Date(Date.now() - 2 * 60_000).toISOString();
-      writeRawSession(hob.runtime.store.routerFile("hob"), [
+      writeRawSession(fileOf(hob.runtime.store.routerLog("hob")), [
         hobUserEntry("u1", null, recent, "Check status"),
         userMessageEntry("m1", "u1", recent, "Check status"),
       ]);
@@ -498,7 +499,7 @@ describe("重启时恢复被打断的对话回合", () => {
     }
   });
 
-  it("recover() 只用 SessionManager.open 打开进行中 / shutdown / 尾部未收尾会话，跳过 24h 前和近期已正常收尾的老数据", async () => {
+  it("recover() 只用 SessionLog.open 打开进行中 / shutdown / 尾部未收尾会话，跳过 24h 前和近期已正常收尾的老数据", async () => {
     const hob = makeHob({}, { memory: "off" });
     try {
       const base = hob.runtime.store.assistant("hob")!;
@@ -511,7 +512,7 @@ describe("重启时恢复被打断的对话回合", () => {
       const oldDate = new Date(Date.now() - 48 * 3600_000);
 
       // 1. idleOld: 48 小时前正常结束，无 inFlight、不在 shutdown 列表 -> 完全跳过
-      const idleFile = hob.runtime.store.routerFile("idleOld");
+      const idleFile = fileOf(hob.runtime.store.routerLog("idleOld"));
       writeRawSession(idleFile, [
         hobUserEntry("u1", null, oldIso, "早年消息"),
         userMessageEntry("m1", "u1", oldIso, "早年消息"),
@@ -519,8 +520,8 @@ describe("重启时恢复被打断的对话回合", () => {
       ]);
       utimesSync(idleFile, oldDate, oldDate);
 
-      // 2. recentClean: 最近改过但无 inFlight 标记的老数据，末尾已正常收尾 -> 只读尾部预检，不调 SessionManager.open
-      const cleanFile = hob.runtime.store.routerFile("recentClean");
+      // 2. recentClean: 最近改过但无 inFlight 标记的老数据，末尾已正常收尾 -> 只读尾部预检，不调 SessionLog.open
+      const cleanFile = fileOf(hob.runtime.store.routerLog("recentClean"));
       writeRawSession(cleanFile, [
         hobUserEntry("u1", null, recent, "近期完成"),
         userMessageEntry("m1", "u1", recent, "近期完成"),
@@ -528,7 +529,7 @@ describe("重启时恢复被打断的对话回合", () => {
       ]);
 
       // 3. inFlightOld: 48 小时前文件，但 state.json 标了 inFlight: true 且确实未收尾 -> 必须打开并补提示
-      const inFlightFile = hob.runtime.store.routerFile("inFlightOld");
+      const inFlightFile = fileOf(hob.runtime.store.routerLog("inFlightOld"));
       writeRawSession(inFlightFile, [
         hobUserEntry("u1", null, oldIso, "断电时还在做"),
         userMessageEntry("m1", "u1", oldIso, "断电时还在做"),
@@ -537,7 +538,7 @@ describe("重启时恢复被打断的对话回合", () => {
       hob.runtime.store.saveState("inFlightOld", { inFlight: true });
 
       // 4. shutdownOld: 48 小时前文件，在 interrupted-turns.json 里 -> 必须打开
-      const shutdownFile = hob.runtime.store.routerFile("shutdownOld");
+      const shutdownFile = fileOf(hob.runtime.store.routerLog("shutdownOld"));
       writeRawSession(shutdownFile, [
         hobUserEntry("u1", null, oldIso, "关机时还在跑"),
         userMessageEntry("m1", "u1", oldIso, "关机时还在跑"),
@@ -549,18 +550,18 @@ describe("重启时恢复被打断的对话回合", () => {
       );
 
       // 5. hob: 最近悬空工具调用 -> 打开并补全 toolResult 且接着做
-      const hobFile = hob.runtime.store.routerFile("hob");
+      const hobFile = fileOf(hob.runtime.store.routerLog("hob"));
       writeRawSession(hobFile, [
         hobUserEntry("u1", null, recent, "检查目录"),
         userMessageEntry("m1", "u1", recent, "检查目录"),
         assistantToolEntry("a1", "m1", recent, [{ id: "call-1", name: "read", arguments: { path: "x" } }]),
       ]);
 
-      const openSpy = vi.spyOn(SessionManager, "open");
+      const openSpy = vi.spyOn(SessionLog.prototype, "open");
       hob.faux.setResponses([text("已接着检查完成。")]);
       await hob.runtime.router.recover();
 
-      const openedFiles = openSpy.mock.calls.map((call) => call[0]);
+      const openedFiles = openSpy.mock.contexts.map((log) => fileOf(log as SessionLog));
       expect(openedFiles).not.toContain(idleFile);
       expect(openedFiles).not.toContain(cleanFile);
       expect(openedFiles).toContain(inFlightFile);

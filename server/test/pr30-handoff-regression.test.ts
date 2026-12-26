@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -7,6 +7,7 @@ import type { Assistant, Delegation } from "../../shared/types.ts";
 import { createApp } from "../src/http.ts";
 import { buildRouterTools } from "../src/router-tools.ts";
 import { call, makeHob, text, waitFor, type TestHob } from "./helpers.ts";
+import { existsSync, fileOf, readFileSync, rmSync, writeFileSync } from "./stored-files.ts";
 
 function addAssistant(hob: TestHob, id: string, name: string, duty: string): Assistant {
   const base = hob.runtime.store.assistant("hob")!;
@@ -27,7 +28,7 @@ async function eventTexts(hob: TestHob, assistantId: string): Promise<string[]> 
 }
 
 function lastGroupInput(hob: TestHob, gid: string, assistantId: string): string {
-  const file = hob.runtime.store.groupMemberFile(gid, assistantId);
+  const file = fileOf(hob.runtime.store.groupMemberLog(gid, assistantId));
   if (!existsSync(file)) return "";
   const texts = readFileSync(file, "utf8")
     .split("\n")

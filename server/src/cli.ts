@@ -50,6 +50,8 @@ export function formatMainHelp(version: string): string {
     "  hob doctor [选项]                   检查本机运行环境与数据目录",
     "  hob layout [--dry-run | --restore]  检查或恢复数据目录布局",
     "  hob restore <备份文件或 URL> [选项]  从备份归档恢复数据（hob restore --help 查看参数）",
+    "  hob db <export|import> <目录>       把数据库里的数据导出成 JSON 文件，或者导入回来",
+    "  hob connect <地址> <配对码>         让 Hob 的助手使用这台电脑（hob connect --help 查看参数）",
     "  hob completion <bash|zsh|fish>      生成 Shell 自动补全脚本",
     "  hob --version                       显示版本号",
     "  hob --help                          显示帮助信息",

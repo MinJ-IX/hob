@@ -1,5 +1,4 @@
 // 票 153：主助手管理助手、群和话题。工具级测试，不走真实模型。
-import { existsSync, readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import type { Store } from "../src/store.ts";
 import { join } from "node:path";
@@ -14,6 +13,7 @@ import { buildRouterTools } from "../src/router-tools.ts";
 import { ADMIN_LINE, MEMBER_ADMIN_LINE, buildSystemPrompt, buildWorkerPrompt } from "../src/prompt.ts";
 import { archiveAssistant, createFromDraft, updateAssistant } from "../src/actions.ts";
 import { makeHob, text, type TestHob } from "./helpers.ts";
+import { existsSync, readFileSync } from "./stored-files.ts";
 
 interface Result {
   content: { type: string; text: string }[];
@@ -346,7 +346,7 @@ describe("助手说明", () => {
     const assistant = { id: "hob", name: "Hob", duty: "主助手", primary: true };
     const store = { assistant: () => assistant, rules: () => [], globalRules: () => [], routines: () => [], assistants: () => [assistant], groups: () => [] } as unknown as Store;
     const prompt = buildSystemPrompt(store, "hob", { timezone: "UTC", aboutYou: { name: "", language: "", notes: "" }, memory: "off" });
-    expect(createHash("sha256").update(prompt).digest("hex")).toBe("b42329d3d30e7ba3f6d91ae7e1b4cd9d688f7774150f874e7109823f619f3640");
+    expect(createHash("sha256").update(prompt).digest("hex")).toBe("4827f853d1aecd376a126f070c2484821a05a9cd51c6c1e86408e93e4f89dc0e");
   });
   it("创建、查看、替换和清空说明，长文本在重启迁移后保留", async () => {
     const { hob } = setup();
@@ -748,7 +748,7 @@ describe("七个老工具带 assistantId", () => {
   it("规则、定时、技能改的是那个助手的", async () => {
     const { hob } = setup();
     try {
-      expect(said(await run(hob, "hob", "set_rule", { text: "发公众号前先问我", assistantId: "write" }))).toBe("已记录规则。");
+      expect(said(await run(hob, "hob", "set_rule", { text: "发公众号前先问我", assistantId: "write" }))).toMatch(/^已记录规则。.*设置没有变.*后台功能.*update_settings/);
       expect(hob.runtime.store.rules("write")).toMatchObject([{ text: "发公众号前先问我" }]);
       expect(hob.runtime.store.rules("hob")).toEqual([]);
       expect(hobNotes(hob)).toContain("已记入写作的规则 · 发公众号前先问我");

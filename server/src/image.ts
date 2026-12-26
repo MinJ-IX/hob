@@ -1,11 +1,12 @@
 // 图像生成：OpenAI 兼容接口（Key 存 secrets.json，只写不读回界面）。
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { basename, extname, join } from "node:path";
+import { basename, extname, join, resolve } from "node:path";
 import type { ImageSettings } from "../../shared/types.ts";
 import { t } from "../../shared/i18n.ts";
 import { IMAGE_TYPES } from "../../shared/media.ts";
 import { newId } from "./ids.ts";
 import { readSecrets } from "./secrets.ts";
+import { readInside } from "./sandbox/workspace.ts";
 
 /** secrets.json 里 OpenAI 兼容接口的 Key。 */
 export const IMAGE_KEY_SECRET = "imageApiKey";
@@ -65,6 +66,26 @@ export function imageKey(home: string): string {
   return readSecrets(home)[IMAGE_KEY_SECRET]?.trim() ?? "";
 }
 
+/** 图像服务那边出的错：连不上、状态码不对、没给图。message 带着地址，管理员提供的不能原样给用户看（auth/shared-services.ts）。 */
+export class ImageServiceError extends Error {
+  constructor(message: string, readonly status?: number, readonly detail?: string) { super(message); }
+}
+
+/** 管理员给没有自己配的人用的图像生成（auth/shared-services.ts）。拿到 home 就能问，和 userDb(home) 一个用法。 */
+export interface GivenImage {
+  available: () => boolean;
+  /** 占一张的名额，用管理员的地址和 Key 去画 */
+  use: (draw: (service: Required<Pick<ImageContext, "config" | "apiKey" | "fetchImpl">>) => Promise<string>) => Promise<string>;
+}
+const given = new Map<string, GivenImage>();
+export function shareImage(home: string, image: GivenImage | undefined): void {
+  if (image) given.set(resolve(home), image); else given.delete(resolve(home));
+}
+export const givenImage = (home: string): GivenImage | undefined => {
+  const image = given.get(resolve(home));
+  return image?.available() ? image : undefined;
+};
+
 /** 生成图片的上下文。 */
 export interface ImageContext {
   /** HOB_HOME：OpenAI 兼容接口的 Key 从 secrets.json 读 */
@@ -101,13 +122,18 @@ function mimeOfPath(path: string): string {
 export async function generateImage(ctx: ImageContext, input: GenerateImageInput): Promise<string> {
   const prompt = input.prompt.trim();
   if (!prompt) throw new Error("生成失败：提示词为空。");
+  if (ctx.config.source === "given") {
+    const provided = givenImage(ctx.home);
+    if (!provided) throw new Error(t("图像生成暂不可用，请稍后再试。"));
+    return provided.use((service) => generateImage({ ...ctx, ...service, fetchImpl: ctx.fetchImpl ?? service.fetchImpl }, input));
+  }
   if (ctx.config.source !== "openai") {
     throw new Error("尚未配置图像生成：请在「设置 → 图像生成」中选择 OpenAI 兼容接口。");
   }
   if (ctx.signal?.aborted) throw new Error(t("图片生成已中止。"));
   const bytes: ImageBytes = await openAIImage(ctx, ctx.config, prompt, input);
   if (ctx.signal?.aborted) throw new Error(t("图片生成已中止。"));
-  if (!bytes.data.length) throw new Error("生成失败：接口返回了空图片。");
+  if (!bytes.data.length) throw new ImageServiceError("生成失败：接口返回了空图片。");
   mkdirSync(ctx.dir, { recursive: true });
   const ext = EXT_BY_MIME[bytes.mimeType.toLowerCase()] ?? "png";
   const path = join(ctx.dir, `${newId("img-")}.${ext}`);
@@ -138,7 +164,7 @@ async function openAIImage(
     if (size) form.append("size", size);
     for (const ref of refs) {
       const mimeType = mimeOfPath(ref);
-      form.append(refs.length > 1 ? "image[]" : "image", new Blob([readFileSync(ref)], { type: mimeType }), basename(ref));
+      form.append(refs.length > 1 ? "image[]" : "image", new Blob([new Uint8Array(readInside(ctx.home, ref))], { type: mimeType }), basename(ref));
     }
     request = { method: "POST", headers: { authorization: `Bearer ${key}` }, body: form };
   } else {
@@ -153,7 +179,7 @@ async function openAIImage(
   const response = await send(fetchImpl, endpoint, request, config.baseUrl, ctx.signal);
   const body = (await response.json().catch(() => undefined)) as unknown;
   const first = firstImage(body);
-  if (!first) throw new Error(`生成失败：接口未返回图片：${snippet(body)}`);
+  if (!first) throw new ImageServiceError(`生成失败：接口未返回图片：${snippet(body)}`);
   if (first.b64_json) return { data: Buffer.from(first.b64_json, "base64"), mimeType: "image/png" };
   const fetched = await send(fetchImpl, first.url!, { method: "GET" }, first.url!, ctx.signal);
   const mimeType = fetched.headers.get("content-type")?.split(";")[0]?.trim() || "image/png";
@@ -179,23 +205,25 @@ async function send(fetchImpl: typeof fetch, url: string, init: RequestInit, lab
   } catch (error) {
     if (signal?.aborted) throw new Error(t("图片生成已中止。"));
     const reason = error instanceof Error ? error.message : String(error);
-    if (/timeout|timed out|abort/i.test(reason)) throw new Error(`${label} 请求超时：${TIMEOUT_MS / 1000} 秒内未响应。`);
-    throw new Error(`无法连接 ${label}：${reason}`);
+    if (/timeout|timed out|abort/i.test(reason)) throw new ImageServiceError(`${label} 请求超时：${TIMEOUT_MS / 1000} 秒内未响应。`);
+    throw new ImageServiceError(`无法连接 ${label}：${reason}`);
   }
-  if (!response.ok) throw new Error(await describeFailure(response, label));
+  if (!response.ok) {
+    const detail = errorText(await response.text().catch(() => ""));
+    throw new ImageServiceError(describeFailure(response.status, detail, label), response.status, detail);
+  }
   return response;
 }
 
-async function describeFailure(response: Response, label: string): Promise<string> {
-  const detail = errorText(await response.text().catch(() => ""));
+function describeFailure(status: number, detail: string, label: string): string {
   const suffix = detail ? `：${detail}` : "";
-  if (response.status === 401 || response.status === 403) {
-    return `${label} 拒绝该 API Key（${response.status}）${suffix}`;
+  if (status === 401 || status === 403) {
+    return `${label} 拒绝该 API Key（${status}）${suffix}`;
   }
-  if (response.status === 404) {
+  if (status === 404) {
     return `${label} 未提供该接口或模型（404）${suffix}。请检查服务地址是否需要包含 /v1，以及模型名称是否正确。`;
   }
-  return `${label} 返回状态码 ${response.status}${suffix}`;
+  return `${label} 返回状态码 ${status}${suffix}`;
 }
 
 /** 从错误体里抠出人能看懂的一句话。 */

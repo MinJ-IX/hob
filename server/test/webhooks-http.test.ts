@@ -1,7 +1,6 @@
 // 入站 Webhook 的 HTTP 端到端测试：真起一个 Hob（假模型），走 createApp 的 Hono 路由。
 // 覆盖：管理接口要登录、新建时给一次密钥、接收端要 Webhook 自己的密钥（不是 Cookie）、
 // 投递真的排上了一个任务、界面的「试跑」、换密钥后旧密钥立即失效、投消息进会话。
-import { existsSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { createHmac } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -10,6 +9,7 @@ import type { Job } from "../../shared/types.ts";
 import type { WebhookCredential, WebhookView, WebhooksView } from "../../shared/webhooks.ts";
 import { createApp } from "../src/http.ts";
 import { call, makeHob, text, waitFor } from "./helpers.ts";
+import { existsSync, mtimeOf } from "./stored-files.ts";
 
 const cleanups: Array<() => void> = [];
 
@@ -291,14 +291,14 @@ describe("入站 Webhook 的 HTTP 接口", () => {
 
     // B4: 连续 10 次 401 锁定后，后续 429 不再写盘
     const path = `/api/webhooks/in/${created.webhook.endpointId}`;
-    const mtimeBefore = statSync(diskPath).mtimeMs;
+    const mtimeBefore = mtimeOf(diskPath);
     for (let i = 0; i < 10; i += 1) {
       expect((await app.request(path, { method: "POST", headers: { authorization: "Bearer nope" }, body: "{}" })).status).toBe(401);
     }
     for (let i = 0; i < 5; i += 1) {
       expect((await app.request(path, { method: "POST", headers: { authorization: "Bearer nope" }, body: "{}" })).status).toBe(429);
     }
-    expect(statSync(diskPath).mtimeMs).toBe(mtimeBefore);
+    expect(mtimeOf(diskPath)).toBe(mtimeBefore);
   });
 
   it("删掉以后接收端回 404，列表里也没有了", async () => {

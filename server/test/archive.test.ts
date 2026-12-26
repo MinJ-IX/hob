@@ -1,9 +1,10 @@
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { Assistant, Job } from "../../shared/types.ts";
 import { archiveAssistant } from "../src/actions.ts";
 import { makeHob, text, type TestHob } from "./helpers.ts";
+import { existsSync, fileOf, readFileSync } from "./stored-files.ts";
 
 function addAssistant(hob: TestHob, id: string, extra: Partial<Assistant> = {}): Assistant {
   const assistant: Assistant = {
@@ -54,7 +55,7 @@ describe("归档助手", () => {
       hob.faux.setResponses([text("好的，每周五写周报。")]);
       await hob.runtime.router.send("writer", { text: "以后每周五写周报" });
       await hob.runtime.router.waitIdle("writer");
-      expect(existsSync(hob.runtime.store.routerFile("writer"))).toBe(true);
+      expect(existsSync(fileOf(hob.runtime.store.routerLog("writer")))).toBe(true);
       addJob(hob, "t-old", "writer", "done");
       const removed: string[] = [];
       hob.runtime.bus.subscribe((event) => { if (event.type === "routine_removed") removed.push(event.id); });

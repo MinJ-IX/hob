@@ -4,7 +4,7 @@
 // 档案、任务、定时、文件和对话。迁移在启动时自动跑一次，中途断掉也能从备份恢复后重跑；
 // 会话文件一个字节都不改，老路径靠 system/moves.json 在取文件时解析。
 import { createHash } from "node:crypto";
-import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, statfsSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
   LAYOUT_VERSION,
@@ -16,7 +16,7 @@ import {
   movesFile,
   systemDir,
 } from "./config.ts";
-import { isDirectoryPath, isOsMetadataFile, listSubdirs } from "./fs-scan.ts";
+import { freeBytes, isDirectoryPath, isOsMetadataFile, listSubdirs } from "./fs-scan.ts";
 import { DEFAULT_USER_TOOLS_DIRNAME, tryUserToolsHomeTopDir } from "./user-tools.ts";
 
 /** 迁移前至少要留出的余量：备份之外还要写日志和后续运行。 */
@@ -90,7 +90,7 @@ export interface MigrateOptions {
 
 // ---------- 小工具 ----------
 
-function readJsonFile<T>(path: string): T | undefined {
+export function readJsonFile<T>(path: string): T | undefined {
   try {
     return JSON.parse(readFileSync(path, "utf8")) as T;
   } catch (error) {
@@ -297,7 +297,7 @@ export class PathMap {
   }
 }
 
-let movesCache: { file: string; stamp: string; map: PathMap } | undefined;
+const movesCache = new Map<string, { stamp: string; map: PathMap }>();
 
 /** 读 system/moves.json；坏文件当成没有（老路径解析不了，但不影响新数据）。 */
 export function movesIndex(home: string): PathMap {
@@ -305,10 +305,11 @@ export function movesIndex(home: string): PathMap {
   if (!existsSync(file)) return new PathMap();
   const stats = statSync(file);
   const stamp = `${stats.size}:${stats.mtimeMs}`;
-  if (movesCache?.file === file && movesCache.stamp === stamp) return movesCache.map;
+  const cached = movesCache.get(file);
+  if (cached?.stamp === stamp) return cached.map;
   const stored = readJsonFile<MovesFile>(file);
   const map = new PathMap(Array.isArray(stored?.entries) ? stored.entries : []);
-  movesCache = { file, stamp, map };
+  movesCache.set(file, { stamp, map });
   return map;
 }
 
@@ -485,21 +486,6 @@ export function buildMigrationPlan(home: string): MigrationPlan {
 
 // ---------- 迁移 ----------
 
-function availableBytes(home: string): number {
-  let probe = resolve(home);
-  while (!existsSync(probe)) {
-    const parent = dirname(probe);
-    if (parent === probe) break;
-    probe = parent;
-  }
-  try {
-    const stats = statfsSync(probe);
-    return Number(stats.bavail) * Number(stats.bsize);
-  } catch {
-    return Number.POSITIVE_INFINITY;
-  }
-}
-
 class Log {
   private lines: string[] = [];
   constructor(private path: string | undefined, private echo: (line: string) => void) {}
@@ -658,7 +644,7 @@ export function migrateHome(home: string, options: MigrateOptions = {}): Migrati
   const plan = buildMigrationPlan(home);
   const before = dataManifest(home, preserved);
   const needed = totalBytes(before) + SPACE_MARGIN;
-  const available = options.availableBytes ?? availableBytes(home);
+  const available = options.availableBytes ?? freeBytes(home);
   if (available < needed) {
     const mb = (value: number): string => `${Math.ceil(value / 1024 / 1024)} MB`;
     throw new Error(`空间不够做迁移：需要 ${mb(needed)}（数据 ${mb(totalBytes(before))} + 余量 ${mb(SPACE_MARGIN)}），现在只剩 ${mb(available)}。腾出空间后再启动。`);

@@ -11,13 +11,13 @@
 [![Docker 镜像](https://img.shields.io/badge/docker-ghcr.io%2Fffattiger%2Fhob-2496ed)](https://github.com/FFatTiger/hob/pkgs/container/hob)
 ![需要 Node.js 22 或更高版本](https://img.shields.io/badge/node-%E2%89%A5%2022-339933)
 [![CNB 一键体验](https://img.shields.io/badge/CNB-30s%20%E4%BD%93%E9%AA%8C-e8590c)](https://cnb.cool/hob-bot/hob)
-[![MIT 许可证](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![Hob 社区许可证](https://img.shields.io/badge/license-Hob%20Community-blue)](LICENSE)
 
 [官网](https://hob-bot.com) · [微信交流群](https://github.com/FFatTiger/hob/issues/69) · [English](README.md) · [快速开始](#快速开始) · [部署](#部署) · [架构说明](docs/architecture.md)
 
 </div>
 
-> 界面有中文和英文两种。Hob 是单用户应用，跑在你自己的电脑或服务器上，用你自己的模型 API Key。
+> 界面有中文和英文两种。Hob 跑在你自己的电脑或服务器上，用你自己的模型 API Key，可以一个人用，也可以多人共用。
 
 ![主助手把一句话交给任务：右栏跟着任务的实时过程，做完结果回到对话](docs/screenshots/assistant.webp)
 
@@ -88,10 +88,14 @@
 
 ## 还能接上这些
 
+- **自己的电脑**：在 Mac、Windows 或 Linux 上运行「设置 → 电脑」给出的一条命令，助手就能在那台电脑上执行命令、修改文件，Hob 装在服务器上时也一样。由电脑主动连接 Hob，不用开放端口。
+- **聊天软件**：在 Telegram、微信和飞书里和同一批助手对话，在「设置 → 渠道」里接入，其他平台可以用插件扩展。
+- **多人使用**：用 [deploy/server](deploy/server) 里的 Docker 部署，每个人有自己的账号、数据和容器，可以用邮箱、第三方账号或自己的单点登录（OIDC）登录，模型和搜索默认共用主人配好的。
+- **远程访问**：在「设置 → 远程访问」里把 Hob、应用和 Webhook 开放给自己的 Tailscale 网络，或开放到公网，不需要域名和证书。默认关闭，打开后仍要用密码登录。
 - **模型**：Anthropic、OpenAI、Google、DeepSeek、OpenRouter 等内置服务商只填 API Key；OpenAI 或 Anthropic 兼容接口也能用。npm 和源码安装还可以直接用本机 Claude Code 的订阅，也可以从插件市场装供应商插件复用已有订阅或账号。
 - **知识库**：整理和预览文件，绑定给助手，引用能跳回原文；配了向量模型可以混合检索，PDF 也能建索引。
 - **联网搜索**：OpenAI Responses API、SearXNG、Exa、Tavily、Brave、Serper、Jina、Firecrawl、Perplexity、You.com、Ollama。
-- **密码**：自带一个本机密码库，也能接 Bitwarden。网站要登录时，Hob 核对网址、你批准后直接把账号密码填进云桌面的登录页，密码不经过助手；没存过的网站在卡片上填一次就存下；你自己在云桌面上登录时输入的密码，也能存下来下次用。
+- **密码**：自带一个加密的密码库，在「设置 → 密码」里管理，也能接 Bitwarden。网站要登录时，Hob 核对网址、你批准后直接把账号密码填进云桌面的登录页，密码不经过助手；没存过的网站在卡片上填一次就存下；你自己在云桌面上登录时输入的密码，也能存下来下次用。
 - **记忆**：存在本地（基于 `@tea-agent/pi-agent-memory`，纯本地 Markdown 存储、内置 SQLite FTS5 关键词检索与每轮自动召回，并自动迁移旧版 `pi-memory` 数据），或者接入 Kioku（原生 HTTP/MCP 集成，支持浏览器设备码一键授权、部署环境变量接管以及本地 `MEMORY.md` 幂等迁入），或接入 [Lore](https://github.com/FFatTiger/lore)。
 - **页面和图片**：助手可以把对比、调研做成网页在侧栏打开；配上 OpenAI 兼容的图像接口就能画图和改图。
 - **项目目录**：建群、话题或助手时可以绑一个项目目录。在那里聊天，命令和文件默认就在这个目录，并读项目的 `AGENTS.md`；任务也在这个目录里跑，几个任务并行时可以各用一个子目录（比如 worktree）。
@@ -113,7 +117,7 @@ curl -X POST "http://<你的 Hob 地址>/api/webhooks/in/wh_xxxx" \
   -d '{"script":"shuabao","status":"done","rows":38}'
 ```
 
-- **鉴权**：默认 `Authorization: Bearer <密钥>`；也可以改成对原始正文算 HMAC-SHA256，签名放 `X-Webhook-Signature: sha256=<值>`。Bearer 模式在磁盘上只存单向 SHA-256 哈希；HMAC 模式因服务端需要验签，将单一对称签名密钥以 `0600` 权限保存在本机 `webhooks.json` 中，界面仅在新建、换密钥或切换鉴权方式时展示一次。
+- **鉴权**：默认 `Authorization: Bearer <密钥>`；也可以改成对原始正文算 HMAC-SHA256，签名放 `X-Webhook-Signature: sha256=<值>`。密钥加密保存，解密用的那把钥匙另存一个文件，只有 Hob 的运行用户能读；界面仅在新建、换密钥或切换鉴权方式时展示一次。
 - **去重**：请求头带同一个投递 id（`X-Webhook-Id` 或 `Idempotency-Key`）只跑一次，重试不会重复起任务。
 - **过滤**：可以只收某些事件类型（`X-Webhook-Event`），也可以用「字段=值」过滤正文（支持 `meta.script` 这样的点号路径），对不上就记一条「按过滤跳过」，不打扰助手。
 - **限流与防爆破**：每个地址一分钟最多 10 条；同时没做完的任务数有上限（默认 3）；连续 10 次密钥不对，之后 15 分钟内错的密钥一律拒绝（对的密钥照样能进，光知道地址挡不住真正的发送方）。
@@ -243,8 +247,14 @@ npm run typecheck
 
 ## 许可证
 
-[MIT](LICENSE)。内置的 noVNC 客户端使用 MPL-2.0 许可证，Playwright 使用 Apache-2.0。
+[Hob 社区许可证](LICENSE)：Apache License 2.0，另加几条。
 
-本开源项目已链接并认可 [LINUX DO 社区](https://linux.do)。
+- **免费**：给自己、家里人或自己的组织用，可以改，商业用途也行；没改过的可以转发。
+- **要商业授权**：把 Hob 作为托管服务提供给外面的人；分发改过的 Hob，或者包含 Hob 大部分代码的产品。为了提修改而公开的分支，以及不包含 Hob 代码的插件、应用、技能，不受影响。
+- **贡献**：提交贡献就表示同意它可以按这份许可证、别的条款以及在商业产品里使用，也同意以后的版本可以改许可证。
+
+已经按 MIT 发布的版本继续是 MIT。以[许可证原文](LICENSE)（英文）为准。内置的 noVNC 客户端使用 MPL-2.0 许可证，Playwright 使用 Apache-2.0。
+
+本项目已链接并认可 [LINUX DO 社区](https://linux.do)。
 
 欢迎加入[微信交流群](https://github.com/FFatTiger/hob/issues/69)一起交流使用经验、反馈问题或分享插件。

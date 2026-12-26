@@ -1,11 +1,12 @@
 // 应用的图标（票 359）：用户或助手设过的优先，其次是带网页的应用自己的图标，都没有时是通用的「应用」预设。
 // 应用自己的图标按这个顺序找：index.html 里 <link rel="apple-touch-icon"> / <link rel="icon"> 指的文件、
 // manifest 里最大的那张、根目录的 apple-touch-icon.png / favicon.png / favicon.svg / favicon.ico。只认应用目录里的文件。
-import { readFileSync, realpathSync, statSync } from "node:fs";
+import { realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { APP_ICON_PRESET_NAMES, appIconTint, isAppIconPreset } from "../../shared/app-icons.ts";
 import { hobBuiltinSkillFile } from "./skills.ts";
 import type { AppIconChoice } from "../../shared/types.ts";
+import { readInside } from "./sandbox/workspace.ts";
 
 /** 图标认的图片类型；也用来看 icon 参数像不像一张图。 */
 export const ICON_EXT = /\.(?:png|jpe?g|gif|webp|avif|svg|ico)$/i;
@@ -60,12 +61,12 @@ function iconArea(sizes: unknown): number {
 }
 
 /** manifest 里最大的那张：icons 的 src 按 manifest 自己所在的目录算。 */
-function manifestIcon(html: string, dir: string): string | undefined {
+function manifestIcon(html: string, dir: string, home: string): string | undefined {
   const link = links(html).find((attrs) => (attrs.rel ?? "").toLowerCase().split(/\s+/).includes("manifest"));
   const file = link?.href ? appFile(dir, link.href) : undefined;
   if (!file) return undefined;
   let data: { icons?: { src?: unknown; sizes?: unknown }[] };
-  try { data = JSON.parse(readFileSync(file, "utf8")) as typeof data; } catch { return undefined; }
+  try { data = JSON.parse(readInside(home, file).toString()) as typeof data; } catch { return undefined; }
   let best: { src: string; area: number } | undefined;
   for (const icon of Array.isArray(data.icons) ? data.icons : []) {
     if (typeof icon?.src !== "string" || !icon.src) continue;
@@ -79,11 +80,11 @@ function manifestIcon(html: string, dir: string): string | undefined {
  * 带网页的应用自己带的图标（磁盘上的绝对路径）。读不到 index.html 时只找根目录的那几个；
  * 有后端（command）的应用不调用它：它运行时的页面在进程里，Hob 不去请求它的端口。
  */
-export function findAppIcon(dir: string): string | undefined {
+export function findAppIcon(dir: string, home = dir): string | undefined {
   const index = appFile(dir, "index.html");
   let html = "";
   if (index) {
-    try { html = readFileSync(index, "utf8"); } catch { html = ""; }
+    try { html = readInside(home, index).toString(); } catch { html = ""; }
   }
   const declared = links(html);
   // apple-touch-icon 是给主屏幕用的、通常是整块方图，排在 <link rel="icon"> 前面
@@ -94,7 +95,7 @@ export function findAppIcon(dir: string): string | undefined {
       if (file) return file;
     }
   }
-  const fromManifest = manifestIcon(html, dir);
+  const fromManifest = manifestIcon(html, dir, home);
   if (fromManifest) return fromManifest;
   for (const name of ROOT_ICONS) {
     const file = appFile(dir, name);

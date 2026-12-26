@@ -99,7 +99,7 @@ export function Stars({ narrow }: { narrow: boolean }) {
       ) : s.starsLoaded === false ? (
         <DelayedSkeleton kind="cards" count={4} />
       ) : !s.stars.length ? (
-        <EmptyState icon="star" title={t("还没有收藏的消息")} action={{ label: t("去对话看看"), onClick: () => goHome() }} />
+        <EmptyState icon="star" title={t("暂无收藏的消息")} action={{ label: t("去对话看看"), onClick: () => goHome() }} />
       ) : !stars.length ? (
         <FilterEmpty onReset={() => { setQuery(""); setOnly(null); }} />
       ) : (

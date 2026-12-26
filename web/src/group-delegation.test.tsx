@@ -132,7 +132,7 @@ describe("群转交与话题互转前端逻辑", () => {
         jobIds: [],
       },
     };
-    const rows = conversations(assistants, groups, {}, {}, [], delegations);
+    const rows = conversations(assistants, groups, {}, [], delegations);
     const groupRow = rows.find((row) => row.kind === "group" && row.id === "g-1");
     expect(groupRow?.kind === "group" && groupRow.g.waiting).toBe(true);
     expect(sessionEndedMark("po", undefined, undefined, [], Object.values(delegations))).toBeUndefined();

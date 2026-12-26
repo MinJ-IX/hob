@@ -1,10 +1,11 @@
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { devTeamGroup, devTeamRoles } from "../src/dev-team.ts";
 import { defaultSettings, SettingsStore } from "../src/settings.ts";
 import { Store } from "../src/store.ts";
+import { readFileSync, rmSync, writeFileSync } from "./stored-files.ts";
 
 const homes: string[] = [];
 function home(): string {

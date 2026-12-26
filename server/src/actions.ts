@@ -14,10 +14,11 @@ import { checkAssistantModels } from "./models.ts";
 import type { HobRuntime } from "./runtime.ts";
 import { clampDuty } from "./text.ts";
 import { monthDayText } from "./time.ts";
-import { cronToChinese } from "./cron-text.ts";
+import { cronToChinese } from "../../shared/cron-text.ts";
 import { validate } from "./routines.ts";
 import { MAX_APP_CARD_ACTION_BODY_BYTES, MAX_CARD_ACTION_BODY_BYTES, MAX_CARD_FIELD_BYTES, MAX_CARD_RECORD_BYTES, MAX_CARD_VALUES_BODY_BYTES, publicCardRecord, type PluginCardSettlement } from "./cards.ts";
 import { answerAppEnvCard, answerAppInstallCard } from "./app-cards.ts";
+import { answerConfirmCard, answerSetupCard } from "./setup-cards.ts";
 import { desktopProfile } from "./desktop-tools.ts";
 import {
   applyBrowserPermissions,
@@ -377,7 +378,7 @@ async function answerPluginCard(runtime: HobRuntime, record: CardRecord, input: 
   const pluginId = record.owner.type === "plugin" ? record.owner.pluginId : "";
   const installed = runtime.plugins.store.list().find((item) => item.id === pluginId);
   const service = runtime.plugins.states(pluginId).find((item) => item.name === plugin.service);
-  const unavailable = t("{plugin} 现在用不了", { plugin: plugin.pluginName });
+  const unavailable = t("{plugin} 当前不可用", { plugin: plugin.pluginName });
   if (!installed?.enabled || !service || !["connected", "idle", "connecting"].includes(service.status)) {
     const next = { ...record, version: nextCardVersion(record), feedback: { unavailable }, updatedAt: new Date().toISOString() };
     runtime.store.saveCard(next);
@@ -574,7 +575,7 @@ export function saveCardValues(runtime: HobRuntime, cardId: string, input: CardV
   const { store, bus } = runtime;
   const record = store.card(cardId);
   if (!record) return { status: 404, body: { error: "卡片不存在" } };
-  if (record.owner.type !== "assistant" || record.secret || record.appInstall || record.appEnv) return { status: 400, body: { error: "这张卡片不支持保存字段值" } };
+  if (record.owner.type !== "assistant" || record.secret || record.appInstall || record.appEnv || record.setup || record.confirm) return { status: 400, body: { error: "这张卡片不支持保存字段值" } };
   if (record.status !== "open") return { status: 409, body: { error: "这张卡片已操作" } };
   if (!input || !recordObject(input.values)) return { status: 400, body: { error: "卡片字段值无效" } };
   if (jsonByteLength(input) > MAX_CARD_VALUES_BODY_BYTES) {
@@ -643,6 +644,8 @@ export async function answerCard(runtime: HobRuntime, cardId: string, input: Car
   if (record.secret) return answerSecretCard(runtime, record, input);
   if (record.appInstall) return answerAppInstallCard(runtime, record, input);
   if (record.appEnv) return answerAppEnvCard(runtime, record, input);
+  if (record.setup) return answerSetupCard(runtime, record, input);
+  if (record.confirm) return answerConfirmCard(runtime, record, input);
   if (input.form_value) {
     for (const [fieldName, fieldVal] of Object.entries(input.form_value)) {
       const sizeErr = checkFieldByteLimit(fieldName, fieldVal);
@@ -2148,6 +2151,8 @@ export async function createFromDraft(runtime: HobRuntime, draftId: string, opti
   const draft = store.draft(draftId);
   if (!draft) return { status: 404, body: { error: "草稿不存在" } };
   if (draft.status !== "pending") return { status: 409, body: { error: "这个草稿已处理" } };
+  try { await runtime.computers.checkCwd(draft.cwd); }
+  catch (error) { return { status: 400, body: { error: error instanceof Error ? error.message : String(error) } }; }
   const checked = validateAssistantDraft(runtime, {
     name: draft.name,
     routines: draft.routines,
@@ -2180,6 +2185,7 @@ export async function createFromDraft(runtime: HobRuntime, draftId: string, opti
     },
   };
   store.saveAssistant(assistant);
+  runtime.computers.allow(cwd, assistant.id);
 
   store.saveRules(
     assistant.id,
@@ -2262,7 +2268,7 @@ export async function archiveAssistant(runtime: HobRuntime, id: string): Promise
   runtime.apps.stopAssistant(id);
 
   // 这个助手挂着没答的审批：助手没了，卡片一并结束
-  for (const approval of store.approvals()) {
+  for (const approval of store.pendingApprovals()) {
     if (approval.assistantId !== id || approval.status !== "pending") continue;
     const expired: Approval = { ...approval, status: "expired" };
     store.saveApproval(expired);
@@ -2282,6 +2288,7 @@ export async function archiveAssistant(runtime: HobRuntime, id: string): Promise
   const routines = store.routines().filter((routine) => routine.assistantId === id);
   // 先停表并从列表里拿掉（归档后这条定时就不再属于还在的助手了）
   for (const routine of routines) runtime.routines.remove(routine.id);
+  runtime.channels.unbindAssistant(id);
   store.archiveAssistant(id, `${id}-${new Date().toISOString().replace(/[:.]/g, "-")}`, routines);
   await runtime.desktopScreens.cleanupAssistant(id);
   bus.emit({ type: "assistant_removed", id });

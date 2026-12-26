@@ -65,7 +65,7 @@ describe("407 卡片样式与手机交互", () => {
     await server?.close();
   });
 
-  it("桌面端演示场景出现全部新组件，使用白底细边框圆角卡片样式", async () => {
+  it("桌面端演示场景出现全部新组件，卡片和气泡同一种底色、没有边框、大圆角", async () => {
     const context = await browser.newContext({ viewport: DESKTOP, locale: "zh-CN" });
     const page = await context.newPage();
     page.setDefaultTimeout(60_000);
@@ -78,12 +78,13 @@ describe("407 卡片样式与手机交互", () => {
         const cs = getComputedStyle(el);
         return {
           bg: cs.backgroundColor,
+          bubble: getComputedStyle(document.querySelector<HTMLElement>(".msgs .b") ?? el).backgroundColor,
           borderWidth: cs.borderTopWidth,
           radius: cs.borderTopLeftRadius,
         };
       });
-      expect(shell.bg).toBe("rgb(255, 255, 255)");
-      expect(shell.borderWidth).toBe("1px");
+      expect(shell.bg).toBe(shell.bubble);
+      expect(shell.borderWidth).toBe("0px");
       expect(shell.radius).toBe("20px");
 
       const seen = new Set<string>();
@@ -425,7 +426,7 @@ describe("420 卡片存值失败要说出来；演示页的值刷新后还在", 
       await failing.locator(".hob-chip", { hasText: "保温杯" }).click();
       const failRow = failing.locator(".hc-fail");
       await failRow.waitFor();
-      expect(await failRow.textContent()).toContain("没保存上：网络断了");
+      expect(await failRow.textContent()).toContain("保存失败：网络断了");
       expect(await chipPressed(failing, "保温杯")).toBe("true");
       await failRow.getByRole("button", { name: "重试" }).click();
       await page.waitForTimeout(500);
@@ -507,7 +508,7 @@ describe("420 卡片存值失败要说出来；演示页的值刷新后还在", 
         await card.locator(".hob-chip", { hasText: "肉桂卷" }).click();
         const failRow = card.locator(".hc-fail");
         await failRow.waitFor();
-        expect(await failRow.textContent()).toContain("没保存上：网络断了");
+        expect(await failRow.textContent()).toContain("保存失败：网络断了");
         expect(await card.locator('input[placeholder*="少糖"]').inputValue()).toBe("少糖不要核桃");
         expect(await card.locator(".hob-chip.on").textContent()).toContain("肉桂卷");
         expect(await card.evaluate((el) => el.classList.contains("hc-disabled"))).toBe(false);
@@ -526,7 +527,7 @@ describe("420 卡片存值失败要说出来；演示页的值刷新后还在", 
         await reloaded.locator(".hc-checker input").click();
         const doneRow = reloaded.locator(".hc-fail");
         await doneRow.waitFor();
-        expect(await doneRow.textContent()).toContain("卡片已经交过了，刚才的改动没存");
+        expect(await doneRow.textContent()).toContain("卡片已提交，刚才的修改未保存");
         expect(await doneRow.getByRole("button").count()).toBe(0);
         expect(await reloaded.locator(".hc-checker input").isChecked()).toBe(true);
         await page.unroute("**/api/cards/*/values");
@@ -536,7 +537,7 @@ describe("420 卡片存值失败要说出来；演示页的值刷新后还在", 
           ? route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "internal" }) })
           : route.continue());
         await reloaded.getByRole("button", { name: "确认报名" }).click();
-        const submitRow = reloaded.locator(".hc-fail", { hasText: "没交上：Hob 这边出错了" });
+        const submitRow = reloaded.locator(".hc-fail", { hasText: "提交失败：Hob 内部错误" });
         await submitRow.waitFor();
         expect(await reloaded.evaluate((el) => el.classList.contains("hc-disabled"))).toBe(false);
         await page.unroute("**/api/cards/*");

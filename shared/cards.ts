@@ -1,6 +1,7 @@
 /** Hob-specific card record types extending the generic card schema from simple-intelligent-ui. */
 import { cardNeedsRecord, inlineCardRecordMatches, type Card, type CardState } from "simple-intelligent-ui";
-import type { AppConfigFieldView, AppConfigValue } from "./types.ts";
+import type { ComputerSetup } from "./computers.ts";
+import type { AppConfigFieldView, AppConfigValue, ChannelSetup } from "./types.ts";
 
 export type {
   Card,
@@ -218,6 +219,10 @@ export interface CardRecord extends CardState {
   appInstall?: AppInstallCardSpec;
   /** 应用敏感环境变量安全填写卡（request_app_secrets）：敏感值直写 secrets.json。 */
   appEnv?: AppEnvCardSpec;
+  /** 接入卡（connect_computer）：用户自己动手的那一步在卡上做，接好了卡自己变成完成。 */
+  setup?: ComputerSetup | ChannelSetup;
+  /** 确认卡：用户点了同意，服务端才做；做什么见 setup-cards.ts。 */
+  confirm?: { action: string; args: Record<string, unknown> };
   groupId?: string;
   topicId?: string;
   /** 答案已保存但尚未确认进入目标会话的待投递事件（确认送达后由服务端清掉）。 */

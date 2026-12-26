@@ -1,10 +1,14 @@
+import { join } from "node:path";
+import { applyEngineEnv } from "./boot.ts";
+import { createUserContext, currentUserContext, type UserContext } from "./user-context.ts";
 import { AppHost } from "./apps.ts";
 import { appScriptTools } from "./apps-tools.ts";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { settlePluginCard } from "./actions.ts";
 import { watchLoginCaptures } from "./login-capture.ts";
 import { PluginHost } from "./plugin-host.ts";
+import type { OfficialMarketCache } from "./plugin-sources.ts";
 import { ProviderPluginManager, type ProviderPluginManagerOptions } from "./provider-plugins.ts";
 import { ScriptToolCredentials } from "./script-tools.ts";
 import { setLocale, type Locale } from "../../shared/i18n.ts";
@@ -30,6 +34,7 @@ import type { RoutineScheduler } from "./routines.ts";
 import type { ProactiveService } from "./proactive.ts";
 import type { FeedService } from "./feed.ts";
 import type { HomeSuggestionsService } from "./home-suggestions.ts";
+import { sandboxFor } from "./sandbox/index.ts";
 import type { LegacyModels } from "./settings.ts";
 import type { SettingsStore } from "./settings.ts";
 import type { Store } from "./store.ts";
@@ -42,6 +47,7 @@ import { AssistantTopicManager as AssistantTopicManagerImpl } from "./assistant-
 import { JobManager as JobManagerImpl } from "./jobs.ts";
 import { PushService as PushServiceImpl } from "./push.ts";
 import { ProviderService as ProviderServiceImpl } from "./providers.ts";
+import { relocate } from "./relocate.ts";
 import { RouterManager as RouterManagerImpl } from "./router.ts";
 import { RoutineScheduler as RoutineSchedulerImpl } from "./routines.ts";
 import { WebhookManager as WebhookManagerImpl } from "./webhooks.ts";
@@ -54,6 +60,7 @@ import { Store as StoreImpl } from "./store.ts";
 import { UsagePrices as UsagePricesImpl } from "./usage-prices.ts";
 import { UsageService as UsageServiceImpl } from "./usage.ts";
 import { UpdateChecker } from "./update-check.ts";
+import type { MultiUser } from "./auth/multi-user.ts";
 import { BackupService } from "./backup.ts";
 import { PluginUpdateChecker } from "./plugin-updates.ts";
 import { CleanupService } from "./cleanup.ts";
@@ -68,6 +75,10 @@ import { AvatarGenManager } from "./avatar-gen.ts";
 import { AvatarSeriesRegistry } from "./avatar-series-registry.ts";
 import { AvatarSeriesDesigner } from "./avatar-design.ts";
 import { AssistantLookManager } from "./assistant-look.ts";
+import { ChannelManager, type ChannelManagerOptions } from "./channels/manager.ts";
+import { ComputerManager } from "./computers/manager.ts";
+import { Tailscale, type TailscaleOptions } from "./tailscale.ts";
+import { watchChannels, watchComputers } from "./setup-cards.ts";
 import { registeredAvatarSeries } from "../../shared/avatar-series.ts";
 
 /**
@@ -75,6 +86,10 @@ import { registeredAvatarSeries } from "../../shared/avatar-series.ts";
  * （它们互相需要：任务结束要推 Router 事件，Router 工具要开任务，定时要开任务）。
  */
 export interface HobRuntime {
+  /** 这个用户的上下文：从外面（请求、连接、别的用户的代码）进来替他办事，先用 runInUserContext 切进来 */
+  context: UserContext;
+  /** 设置里的「多用户」页；只有自己部署的多用户服务器上、主人的那份才有（gateway.ts 装上） */
+  multiUser?: MultiUser;
   /** 本机技能与导入来源的用户主目录（生产默认 homedir()，测试可注入隔离目录）。 */
   userHome: string;
   scriptTools: ScriptToolCredentials;
@@ -131,7 +146,9 @@ export interface HobRuntime {
   homeSuggestions: HomeSuggestionsService;
   /** Web Push：VAPID 密钥和订阅在 HOB_HOME/push.json，可见性只在内存里 */
   push: PushService;
-  /** 消耗：从会话文件统计用量，单价从 models.dev 拉 */
+  /** 停掉实时活动的计时和订阅（startRuntime 装上） */
+  stopLiveActivity?: () => void;
+  /** 消耗：从会话记录统计用量，单价从 models.dev 拉 */
   usage: UsageService;
   /** 版本检查：查 npm 上 hob-bot 最新版本，结果只放内存，定时由 main.ts 启动 */
   update: UpdateChecker;
@@ -145,6 +162,12 @@ export interface HobRuntime {
   cleanup: CleanupService;
   /** 市场应用更新检查：随来源刷新比对已安装市场应用版本 */
   appUpdates: AppUpdateChecker;
+  /** 聊天渠道：线路、绑定，对话和聊天软件之间的收发 */
+  channels: ChannelManager;
+  /** 用户接进来的电脑：助手在那里执行命令、读写文件 */
+  computers: ComputerManager;
+  /** 远程访问：通过本机 Tailscale serve / funnel 暴露 Hob */
+  tailscale: Tailscale;
 }
 
 export interface CreateRuntimeOptions {
@@ -161,15 +184,48 @@ export interface CreateRuntimeOptions {
   pushDefer?: PushDefer;
   /** 测试注入假的服务商接口（拉模型列表用）和价格表接口（价格用） */
   fetchImpl?: typeof fetch;
+  /** 几个人共用一台服务器时，单价表整台一份（user-pool.ts） */
+  prices?: UsagePricesImpl;
+  /** 几个人共用一台服务器时，官方插件市场索引、图标与包整台一份（user-pool.ts） */
+  officialMarket?: OfficialMarketCache;
+  /** 测试用：覆盖官方源退回的 git 地址 */
+  officialFallbackUrl?: string;
+  /** 测试用：覆盖插件源请求 fetch（不影响服务商模型与隔离测试的 globalThis.fetch） */
+  pluginFetchImpl?: typeof fetch;
   /** 可注入隔离的环境变量（供记忆部署态/导入隔离测试） */
   env?: NodeJS.ProcessEnv;
   /** 可注入自定义记忆管理器实例 */
   memory?: MemoryManager;
   /** 测试用：覆盖供应商插件的 Bun 下载地址、闲置超时等 */
   providerPlugins?: Pick<ProviderPluginManagerOptions, "bunOptions" | "hostIdleMs" | "hostScriptPath">;
+  /** 测试用：假的聊天平台和时钟 */
+  channels?: ChannelManagerOptions;
+  /** 测试用：假的 tailscale 命令执行器与环境探测 */
+  tailscale?: TailscaleOptions;
 }
 
-/** 建出全部服务（不包含 HTTP 和定时器启动），测试和 startHob 共用。 */
+const SHARED_HOB_ENV = new Set([
+  "HOB_PLUGIN_OFFICIAL_URL", "HOB_NPM_REGISTRY", "HOB_BUN_PATH", "HOB_BUN_BASE_URL", "HOB_ALLOWED_SUBSCRIPTION_OAUTH",
+  "HOB_PLUGIN_IDLE_MS", "HOB_PROVIDER_HOST_IDLE_MS", "HOB_BROWSER_MONITOR_IDLE_MS", "HOB_PERMISSION_HOLD_MS", "HOB_PASSKEY_WAIT_MS", "HOB_PW_TIMING",
+]);
+
+/** 别人的环境变量只带这些，和上面那几项。机器上的其他变量可能是主人的模型 Key 或部署用的密码，一律不给。 */
+const SHARED_ENV = /^(PATH|SHELL|LANG|LANGUAGE|LC_\w+|TZ|TMPDIR|NODE_ENV|NODE_EXTRA_CA_CERTS|SSL_CERT_FILE|SSL_CERT_DIR)$/;
+
+/**
+ * 一台服务器上某个用户（不是机器主人）的上下文。这个用户的 PiHost 和 createRuntime 都要在里面建。
+ * 引擎、记忆和家目录都换成他自己的；「从本机导入」要读的目录指到一个不存在的地方，免得读到这台机器主人的配置。
+ */
+export function userContextFor(home: string): UserContext {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(process.env)) if (SHARED_ENV.test(key) || SHARED_HOB_ENV.has(key)) env[key] = value;
+  env.HOME = env.HOB_HOME = home;
+  for (const key of ["HOB_LOCAL_PI_DIR", "HOB_LOCAL_LORE_HOME", "HOB_LOCAL_KIOKU_CONFIG_DIR"]) env[key] = join(systemDir(home), "no-local-import");
+  applyEngineEnv(env, home);
+  return createUserContext(env, { guestHome: home });
+}
+
+/** 建出全部服务（不包含 HTTP 和定时器启动），测试和 startHob 共用。建在哪个用户上下文里，就是哪个用户的。 */
 export function createRuntime(options: CreateRuntimeOptions): HobRuntime {
   let settings: SettingsStoreImpl | undefined;
   const memory: MemoryManager = options.memory ?? createMemoryManager({
@@ -184,6 +240,7 @@ export function createRuntime(options: CreateRuntimeOptions): HobRuntime {
   // 统一实例注入：PiHost / Store / SettingsStore / PluginHost 共用同一份 runtime.memory
   options.pi.home = options.home;
   options.pi.memory = memory;
+  relocate(options.home);
   const store = new StoreImpl(options.home, memory);
   store.init();
   store.validate();
@@ -208,6 +265,8 @@ export function createRuntime(options: CreateRuntimeOptions): HobRuntime {
     ...(options.env ? { env: options.env } : {}),
   });
   applyNetworkProxy(settings.settings.general.proxy, settings.settings.general.noProxy);
+  const sandbox = sandboxFor(options.home);
+  if (sandbox.kind === "container") sandbox.timezone = () => settings.settings.general.timezone;
   // 思考档只看 Hob 自己的设置（默认规则 + 每个模型的自定义档位），不看引擎注册表里自带的映射
   const models = new ModelCatalog(options.pi, () => settings.settings.models);
   const providers = new ProviderServiceImpl({
@@ -215,6 +274,12 @@ export function createRuntime(options: CreateRuntimeOptions): HobRuntime {
     settings,
     pi: options.pi,
     catalog: models,
+    // 有的网关在模型名前面带上厂商。没拉过那份表就等一下，拉不到不耽误保存
+    outputLimit: async (id) => {
+      const find = () => prices.limitsOf(id) ?? prices.limitsOf(id.split("/").at(-1)!);
+      if (!find()) await Promise.race([prices.ensure(), sleep(3000, undefined, { ref: false })]);
+      return find()?.output || undefined;
+    },
     ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
   });
   // 引擎建好、拿到之前把服务商套进去（内置的设 Key、兼容接口注册成 provider）
@@ -238,12 +303,20 @@ export function createRuntime(options: CreateRuntimeOptions): HobRuntime {
       return { proxy, noProxy };
     },
     Number.isFinite(envIdleMs) && envIdleMs > 0 ? envIdleMs : undefined,
+    undefined,
+    undefined,
+    undefined,
+    {
+      ...(options.officialMarket ? { officialMarket: options.officialMarket } : {}),
+      ...(options.officialFallbackUrl ? { fallbackUrl: options.officialFallbackUrl } : {}),
+      ...(options.pluginFetchImpl ? { fetchImpl: options.pluginFetchImpl } : {}),
+    },
   );
   plugins.memory = memory;
   try { plugins.migrationErrors = plugins.store.migrateLegacy(); plugins.store.migrateEmailService(); plugins.migrationErrors.push(...plugins.store.migrateProfiles()); }
   catch (error) { plugins.migrationErrors = [error instanceof Error ? error.message : String(error)]; }
   // models.dev 的价格和模型上限：消耗页算钱，供应商插件没给上下文/输出上限时也从这里补
-  const prices = new UsagePricesImpl({ home: options.home, ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}) });
+  const prices = options.prices ?? new UsagePricesImpl({ home: options.home, ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}) });
   const providerPlugins = new ProviderPluginManager({
     catalogLimits: (modelId) => prices.limitsOf(modelId),
     home: options.home,
@@ -260,8 +333,9 @@ export function createRuntime(options: CreateRuntimeOptions): HobRuntime {
   });
   providers.setProviderPlugins(providerPlugins);
   const runtime = {
+    context: currentUserContext(),
     userHome: options.userHome ?? homedir(),
-    scriptTools: new ScriptToolCredentials(),
+    scriptTools: new ScriptToolCredentials(options.home),
     home: options.home,
     config: options.config,
     store,
@@ -279,21 +353,39 @@ export function createRuntime(options: CreateRuntimeOptions): HobRuntime {
     providers,
     models,
   } as HobRuntime;
+  runtime.channels = new ChannelManager(runtime, options.channels);
+  runtime.computers = new ComputerManager(options.home, bus, (id) => store.assistant(id)?.name ?? id);
+  runtime.computers.onToolsChanged = () => runtime.router.releaseSessions();
+  watchComputers(runtime);
+  watchChannels(runtime);
   runtime.desktopControl = new DesktopControl(runtime);
   runtime.desktopScreens = new DesktopScreenManager(runtime, options.env ?? process.env);
   runtime.desktopEvents = new DesktopEvents(runtime);
+  runtime.desktop.onWake = () => runtime.desktopEvents.nudge();
   runtime.router = new RouterManagerImpl(runtime);
   runtime.apps = new AppHost(runtime, (app) => appScriptTools(runtime, app));
+  runtime.tailscale = new Tailscale({
+    host: () => options.config.host,
+    hobPort: () => runtime.apps.hobPort,
+    appsPort: () => (!options.config.apps.sameOrigin && !options.config.apps.url ? runtime.apps.appsPort : false),
+    savedMode: () => settings.own.tailscale ?? "off",
+    saveMode: (mode) => {
+      const saved = settings.setTailscale(mode);
+      bus.emit({ type: "settings", settings: saved });
+    },
+  }, options.tailscale);
   plugins.onToolsChanged = (assistantIds) => runtime.router.releaseSessions(assistantIds);
   plugins.settleCard = (cardId, settlement) => settlePluginCard(runtime, cardId, settlement);
   runtime.groups = new GroupManagerImpl(runtime);
   runtime.assistantTopics = new AssistantTopicManagerImpl(runtime);
   runtime.initializeLocale = (locale) => {
     runtime.store.initializeDefaults(locale);
+    // 敏捷团队和 Hacker 给自己部署的人用；同一台服务器上的其他账号只从主助手开始，要什么助手自己建
+    if (runtime.context.guestHome) return;
     seedDevTeam(runtime.store, (input) => runtime.groups.create(input), locale);
     seedHacker(runtime.store, locale);
   };
-  // 单用户：服务端给用户看的文字（接口错误、对话里的提示行、推送）跟着设置里的界面语言
+  // 服务端给用户看的文字（接口错误、对话里的提示行、推送）跟着设置里的界面语言
   setLocale(settings.settings.general.locale ?? "zh-CN");
   // 当前用的系列被删了、插件卸载了：退回火苗，外观里说一句为什么
   avatarSeries.onChange = () => {
@@ -314,14 +406,23 @@ export function createRuntime(options: CreateRuntimeOptions): HobRuntime {
   runtime.avatarDesign.recover();
   runtime.delegations = new DelegationManager(runtime);
   runtime.routines = new RoutineSchedulerImpl(runtime);
+  const configuredWebhookBase = (): string | undefined => {
+    const raw = (options.env ?? runtime.context.env ?? process.env).HOB_WEBHOOK_BASE_URL?.trim() ?? "";
+    const configured = URL.parse(raw);
+    if (configured && (configured.protocol === "http:" || configured.protocol === "https:")) {
+      return `${configured.origin}${configured.pathname}`;
+    }
+    return undefined;
+  };
   runtime.webhooks = new WebhookManagerImpl({
     home: options.home,
-    file: join(systemDir(options.home), "webhooks.json"),
+    fixedBaseUrl: configuredWebhookBase,
     baseUrl: (requestBase) => {
-      const configured = URL.parse((options.env ?? process.env).HOB_WEBHOOK_BASE_URL?.trim() ?? "");
-      if (configured && (configured.protocol === "http:" || configured.protocol === "https:")) {
-        return `${configured.origin}${configured.pathname}`;
-      }
+      const configured = configuredWebhookBase();
+      if (configured) return configured;
+      // 开着 funnel 且没有单独配 HOB_WEBHOOK_BASE_URL 时，用公网 funnel 地址；serve 只能内网打开，不改这里
+      const funnel = runtime.tailscale.funnelUrl;
+      if (funnel) return funnel;
       // 工具没有当前请求，跟随最近一次已登录的访问。没有访问记录时才用监听地址。
       return requestBase ?? (runtime.apps.hobOrigin ? runtime.apps.hobBase() : `http://${options.config.host}:${options.config.port}`);
     },
@@ -342,6 +443,7 @@ export function createRuntime(options: CreateRuntimeOptions): HobRuntime {
     email: () => runtime.settings.settings.push.email,
     ...(options.pushSender ? { sender: options.pushSender } : {}),
     ...(options.pushDefer ? { defer: options.pushDefer } : {}),
+    suppressTarget: (target) => runtime.channels.takesPush(target),
   });
   runtime.usage = new UsageServiceImpl({
     home: options.home,
@@ -363,7 +465,11 @@ export function createRuntime(options: CreateRuntimeOptions): HobRuntime {
     sources: plugins.store.sources,
     onChange: (updates) => bus.emit({ type: "app-updates", updates }),
   });
-  plugins.store.onChanged = () => runtime.pluginUpdates.refresh();
+  plugins.hooks.watch(bus, store);
+  plugins.store.onChanged = () => {
+    runtime.pluginUpdates.refresh();
+    runtime.channels.pluginsChanged();
+  };
   plugins.store.sources.onChanged = () => {
     runtime.pluginUpdates.refresh();
     runtime.appUpdates.refresh();

@@ -3,27 +3,37 @@
 // 两个页面只在排列和间距上分开，看起来是一家人。
 import { useEffect, useState, type ReactNode } from "react";
 import { t } from "../../../shared/i18n.ts";
+import { staff } from "../../../shared/service.ts";
 import { plainText } from "../../../shared/plain-text.ts";
+import { activityParts } from "../../../shared/activity-text.ts";
 import type { ActivityLine, Approval, AssistantSummary, Job } from "../../../shared/types.ts";
+import { canUseOwnKeys } from "../account.ts";
 import { appUrl } from "../base-url.ts";
 import { answerHere, whereOf, type HomeFeedPreviewItem, type HomeResumeItem, type HomeStarter } from "../home.ts";
 import { Icon } from "../icons.tsx";
 import { Avatar } from "../sprites.tsx";
-import { answer, jumpToApproval, openAddProvider, openAssistantMain, openAssistantTopic, openFeed, openJob, openJobs, select, selectGroup, useApp } from "../store.ts";
+import { answer, jumpToApproval, openAddProvider, openAssistantMain, openAssistantTopic, openFeed, openJob, openJobs, select, selectGroup, useApp, useAppSelect } from "../store.ts";
 import { fmtElapsed, fmtWhen } from "../util.ts";
 import { GroupCluster } from "./Groups.tsx";
 import { FeedLinkImage, LinkImageFallback } from "./FeedLinkImage.tsx";
 import { openJobRow } from "./HomeSections.tsx";
-import { activityParts } from "./Panel.tsx";
 
-/** 还没有可用的对话模型时，代替首页输入框和推荐胶囊的一张卡片：只有一个标题和一个主按钮。 */
-export function HomeModelCard() {
+/** 还没有可用的对话模型：主人去添加一个；别人的模型是管理员给的，说明情况和找谁，不叫他去配。首页和对话里各有各的样式。 */
+export function SetupModelCard({ home }: { home?: boolean }) {
+  const me = useAppSelect((s) => s.me), member = me?.role === "member";
   return (
-    <div className="home-setup">
-      <div className="home-setup-t">{t("添加一个模型")}</div>
-      <button type="button" className="hob-btn hob-btn-primary" onClick={() => openAddProvider()}>
-        {t("添加服务商")}
-      </button>
+    <div className={home ? "home-setup" : "setup"}>
+      {member ? (
+        <div>
+          <div className="home-setup-t">{t("模型服务暂不可用")}</div>
+          <div className="note">{t("请稍后再试。如仍无法使用，请联系{admin}。", { admin: staff() })}</div>
+        </div>
+      ) : <div className={home ? "home-setup-t" : undefined}>{t("添加一个模型")}</div>}
+      {!member || canUseOwnKeys(me) ? (
+        <button type="button" className={member ? "hob-btn" : "hob-btn hob-btn-primary"} onClick={() => openAddProvider()}>
+          {member ? t("使用自己的 API Key") : t("添加服务商")}
+        </button>
+      ) : null}
     </div>
   );
 }
@@ -312,7 +322,7 @@ export function FeedPreviewCard({ item, now }: { item: HomeFeedPreviewItem; now:
       <span className="hs-feed-head">
         <Avatar assistantId={assistant.id} sprite={assistant.sprite} size={20} />
         <span className="hs-feed-who">{assistant.name}</span>
-        {post.unread ? <span className="hf-new" role="img" aria-label={t("没看过")} /> : null}
+        {post.unread ? <span className="hf-new" role="img" aria-label={t("未查看")} /> : null}
         <span className="hs-time">{when}</span>
       </span>
       <span className="hs-feed-body">

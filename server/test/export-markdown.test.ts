@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
@@ -7,6 +7,7 @@ import {
 } from "../../shared/export-markdown.ts";
 import { createApp } from "../src/http.ts";
 import { makeHob } from "./helpers.ts";
+import { fileOf, writeFileSync } from "./stored-files.ts";
 
 describe("Markdown 导出格式化工具", () => {
   it("safeExportFilename 过滤非法字符、保留中文、限制超长文件名并附加日期后缀", () => {
@@ -77,7 +78,7 @@ describe("完整对话导出 HTTP 接口", () => {
       expect((await get("/api/assistants/not-exist/export")).status).toBe(404);
 
       // 直接写入 60 条对话消息（30 轮），验证不被 /items 默认 50 条截断
-      const file = hob.runtime.store.routerFile("hob");
+      const file = fileOf(hob.runtime.store.routerLog("hob"));
       mkdirSync(dirname(file), { recursive: true });
       const lines: string[] = [
         JSON.stringify({ type: "session", version: 3, id: "s-export", timestamp: "2026-11-26T00:00:00.000Z", cwd: hob.home }),
@@ -129,7 +130,7 @@ describe("完整对话导出 HTTP 接口", () => {
       const { topic } = await hob.runtime.assistantTopics.create("hob", { title: "季度复盘" });
 
       // 分别写入主对话与话题对话记录
-      const mainFile = hob.runtime.store.routerFile("hob");
+      const mainFile = fileOf(hob.runtime.store.routerLog("hob"));
       mkdirSync(dirname(mainFile), { recursive: true });
       writeFileSync(
         mainFile,
@@ -140,7 +141,7 @@ describe("完整对话导出 HTTP 接口", () => {
         "utf8",
       );
 
-      const topicFile = hob.runtime.store.assistantTopicRouterFile("hob", topic.id);
+      const topicFile = fileOf(hob.runtime.store.assistantTopicLog("hob", topic.id));
       mkdirSync(dirname(topicFile), { recursive: true });
       writeFileSync(
         topicFile,

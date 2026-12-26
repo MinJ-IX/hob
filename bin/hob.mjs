@@ -12,6 +12,17 @@ if (arg === "layout") {
   process.argv.splice(2, 1);
   const { runRestoreCliMain } = await import("../server/src/backup-cli.ts");
   runRestoreCliMain();
+} else if (arg === "db") {
+  const { runDbCli } = await import("../server/src/storage-cli.ts");
+  try {
+    process.exitCode = runDbCli(process.argv.slice(3));
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exitCode = 1;
+  }
+} else if (arg === "connect") {
+  // 装在用户自己电脑上的连接程序
+  await (await import("../server/src/computers/cli-connect.ts")).connectMain(process.argv.slice(3));
 } else if (arg !== undefined) {
   // 只读 CLI 子命令与帮助/版本选项独立延迟加载，不触发服务端和引擎初始化。
   const { runCli } = await import("../server/src/cli.ts");

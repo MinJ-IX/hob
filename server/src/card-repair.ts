@@ -8,7 +8,7 @@ import { textOfContent } from "./transcript.ts";
 
 type CardSegment = Extract<ReplySegment, { type: "card" }>;
 
-const REPAIR_TIMEOUT_MS = 90_000;
+const REPAIR_TIMEOUT_MS = 45_000;
 const REPAIR_SYSTEM_PROMPT = `你刚给用户写了一条回复，里面有一张卡片没写对，用户还没看到完整的样子。照要求只重写那一张卡片。\n\n${CARD_CHEATSHEET_ZH}`;
 
 /**

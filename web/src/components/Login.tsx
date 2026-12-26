@@ -3,8 +3,14 @@ import { useEffect, useRef, useState } from "react";
 import { t } from "../../../shared/i18n.ts";
 import { Avatar } from "../sprites.tsx";
 import { login, setLocale, useApp } from "../store.ts";
+import { AccountLogin } from "./AccountLogin.tsx";
 
 export function Login() {
+  const { auth } = useApp();
+  return auth?.mode === "multi" ? <AccountLogin auth={auth} /> : <PasswordLogin />;
+}
+
+function PasswordLogin() {
   const s = useApp();
   const [pw, setPw] = useState("");
   const [localError, setLocalError] = useState<string | null>(null);

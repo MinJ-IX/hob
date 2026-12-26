@@ -27,6 +27,7 @@ export function duration(ms: number): string {
  */
 function toolLine(step: JobStep): string {
   const command = step.name === "bash" ? step.args?.command : undefined;
+  if (step.name === "browser" && typeof step.args?.command === "string") return `browser \`${step.args.command.replace(/\s+/g, " ").trim()}\``;
   if (typeof command === "string" && command.trim()) return `${t("运行")} \`${command.replace(/\s+/g, " ").trim()}\``;
   return step.title ?? step.name ?? "工具";
 }

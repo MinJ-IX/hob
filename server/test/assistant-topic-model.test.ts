@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { mkdirSync } from "node:fs";
+import { dirname, join, relative } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { setLocale } from "../../shared/i18n.ts";
@@ -8,12 +8,9 @@ import type { Assistant, AssistantSummary, AssistantTopic, Draft, HobEvent } fro
 import {
   assistantTopicDir,
   assistantTopicFile,
-  assistantTopicRouterPath,
   assistantTopicRuleOverridesPath,
   assistantTopicsDir,
   assistantTopicStatePath,
-  assistantTopicTodosPath,
-  assistantTodosPath,
   LAYOUT_VERSION,
 } from "../src/config.ts";
 import { createApp } from "../src/http.ts";
@@ -21,6 +18,7 @@ import { buildRouterTools } from "../src/router-tools.ts";
 import type { HobRuntime } from "../src/runtime.ts";
 import { Store } from "../src/store.ts";
 import { makeHob, text, waitFor, type TestHob } from "./helpers.ts";
+import { fileOf, logAt, readFileSync, writeFileSync } from "./stored-files.ts";
 
 afterEach(() => setLocale("zh-CN"));
 
@@ -68,12 +66,10 @@ describe("助手多话题：存储路径与 Store helper", () => {
       expect(LAYOUT_VERSION).toBe(2);
       expect(assistantTopicsDir(hob.home, aid)).toBe(join(hob.home, "assistants", aid, "topics"));
       expect(assistantTopicDir(hob.home, aid, "tp-1")).toBe(join(hob.home, "assistants", aid, "topics", "tp-1"));
-      expect(assistantTopicTodosPath(hob.home, aid, "tp-1")).toBe(join(hob.home, "assistants", aid, "topics", "tp-1", "todos.json"));
       expect(assistantTopicFile(hob.home, aid, "tp-1")).toBe(join(hob.home, "assistants", aid, "topics", "tp-1", "topic.json"));
       expect(assistantTopicStatePath(hob.home, aid, "tp-1")).toBe(join(hob.home, "assistants", aid, "topics", "tp-1", "state.json"));
       expect(assistantTopicRuleOverridesPath(hob.home, aid, "tp-1")).toBe(join(hob.home, "assistants", aid, "topics", "tp-1", "rule-overrides.json"));
-      expect(assistantTopicRouterPath(hob.home, aid, "tp-1")).toBe(join(hob.home, "assistants", aid, "topics", "tp-1", "router.jsonl"));
-      expect(store.assistantTopicRouterFile(aid, "tp-1")).toBe(assistantTopicRouterPath(hob.home, aid, "tp-1"));
+      expect(fileOf(store.assistantTopicLog(aid, "tp-1"))).toBe(join(hob.home, "assistants", aid, "topics", "tp-1", "router.jsonl"));
 
       // 老数据：没有 topics 字段读出就是单会话，没有 topics/ 目录返回 []
       expect(store.assistant(aid)?.topics).toBeUndefined();
@@ -118,20 +114,19 @@ describe("助手多话题：存储路径与 Store helper", () => {
         reactions: { m1: { user: "👍" } },
       });
 
-      // 按 id 读坏 topic.json 和 validate() 仍抛错；列表 assistantTopics() 记日志并跳过坏文件
+      // 按 id 读坏 topic.json 抛错；列表 assistantTopics() 记日志并跳过坏文件
       const badDir = assistantTopicDir(hob.home, aid, "tp-bad");
       mkdirSync(badDir, { recursive: true });
-      writeFileSync(join(badDir, "topic.json"), "{坏掉的 JSON");
-      expect(() => reopened.assistantTopic(aid, "tp-bad")).toThrow(join(badDir, "topic.json"));
+      writeFileSync(join(badDir, "topic.json"), '"不是一个话题"');
+      expect(() => reopened.assistantTopic(aid, "tp-bad")).toThrow(relative(hob.home, join(badDir, "topic.json")));
       const errSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
       expect(reopened.assistantTopics(aid)).toEqual([t1, t2]);
       expect(errSpy).toHaveBeenCalled();
       errSpy.mockRestore();
-      expect(() => reopened.validate()).toThrow(join(badDir, "topic.json"));
 
       // 非法结构也抛错
       writeFileSync(join(badDir, "topic.json"), "[]");
-      expect(() => reopened.assistantTopic(aid, "tp-bad")).toThrow(join(badDir, "topic.json"));
+      expect(() => reopened.assistantTopic(aid, "tp-bad")).toThrow(relative(hob.home, join(badDir, "topic.json")));
     } finally {
       hob.close();
     }
@@ -184,7 +179,7 @@ describe("助手多话题：POST /api/assistants/:id/topic-mode 与单向约束"
       expect(events.some((ev) => ev.type === "assistant" && ev.assistant.id === "writer" && ev.assistant.topics?.enabledAt === summary1.topics?.enabledAt)).toBe(true);
 
       // 幂等重复调用：不改 enabledAt，不重复写分隔 note，router.jsonl 字节完全不变
-      const routerFile = hob.runtime.store.routerFile("writer");
+      const routerFile = fileOf(hob.runtime.store.routerLog("writer"));
       const beforeRepeat = readFileSync(routerFile);
       const again = await app.request("/api/assistants/writer/topic-mode", {
         method: "POST",
@@ -248,7 +243,7 @@ describe("助手多话题：POST /api/assistants/:id/topic-mode 与单向约束"
 
       // 准备 state.json / todos.json / approvals.json / job.json
       hob.runtime.store.saveState("writer", { readAt: "2026-11-26T00:10:00.000Z" });
-      const todosPath = assistantTodosPath(hob.home, "writer");
+      const todosPath = join(hob.home, "assistants", "writer", "todos.json");
       writeFileSync(todosPath, JSON.stringify([{ text: "整理大纲", done: false }]));
       hob.runtime.store.saveApproval({
         id: "q-1",
@@ -270,7 +265,7 @@ describe("助手多话题：POST /api/assistants/:id/topic-mode 与单向约束"
         activity: [],
       });
 
-      const routerFile = hob.runtime.store.routerFile("writer");
+      const routerFile = fileOf(hob.runtime.store.routerLog("writer"));
       const approvalsFile = join(hob.home, "assistants", "writer", "approvals.json");
       const jobFile = join(hob.home, "assistants", "writer", "jobs", "t-1", "job.json");
 
@@ -280,7 +275,7 @@ describe("助手多话题：POST /api/assistants/:id/topic-mode 与单向约束"
       const beforeTodosHash = sha256(readFileSync(todosPath));
       const beforeApprovalsHash = sha256(readFileSync(approvalsFile));
       const beforeJobHash = sha256(readFileSync(jobFile));
-      const beforeContext = SessionManager.open(routerFile, dirname(routerFile), hob.home).buildSessionContext().messages;
+      const beforeContext = logAt(routerFile).open(hob.home).buildSessionContext().messages;
 
       // 当前空闲会话处于打开状态：开启多话题后应立刻释放
       expect((hob.runtime.router as any).routers.get("writer")?.session).toBeDefined();
@@ -309,7 +304,7 @@ describe("助手多话题：POST /api/assistants/:id/topic-mode 与单向约束"
       });
 
       // 重新打开后模型上下文完全一致（note 不进模型上下文）
-      const afterContext = SessionManager.open(routerFile, dirname(routerFile), hob.home).buildSessionContext().messages;
+      const afterContext = logAt(routerFile).open(hob.home).buildSessionContext().messages;
       expect(afterContext).toEqual(beforeContext);
 
       // state.json 保留原 readAt/reactions，todos.json / approvals.json / job.json 字节完全不变
@@ -348,7 +343,7 @@ describe("助手多话题：POST /api/assistants/:id/topic-mode 与单向约束"
       addAssistant(hob, "existing");
       // 给 existing 先发一条消息（走无模型路径写进 router.jsonl）
       await hob.runtime.router.send("existing", { text: "没配模型前的话" });
-      const beforeExisting = readFileSync(hob.runtime.store.routerFile("existing"));
+      const beforeExisting = readFileSync(fileOf(hob.runtime.store.routerLog("existing")));
 
       const { app, cookie } = await appWithCookie(hob.runtime, hob.home);
 
@@ -361,7 +356,7 @@ describe("助手多话题：POST /api/assistants/:id/topic-mode 与单向约束"
 
       const resExisting = await app.request("/api/assistants/existing/topic-mode", { method: "POST", headers: { cookie } });
       expect(resExisting.status).toBe(200);
-      const afterExisting = readFileSync(hob.runtime.store.routerFile("existing"));
+      const afterExisting = readFileSync(fileOf(hob.runtime.store.routerLog("existing")));
       expect(sha256(afterExisting.subarray(0, beforeExisting.length))).toBe(sha256(beforeExisting));
       expect(hob.runtime.router.items("existing").items.at(-1)).toMatchObject({
         kind: "note",

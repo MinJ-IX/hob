@@ -3,7 +3,7 @@ import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 import type { HobEvent } from "../../shared/types.ts";
 import type { HobRuntime } from "./runtime.ts";
-import { validCookie } from "./http.ts";
+import { sessionToken, validCookie } from "./auth/cookie.ts";
 
 const HEARTBEAT_MS = 25_000;
 
@@ -19,8 +19,8 @@ export function createEventsUpgrade(runtime: HobRuntime): UpgradeEndpoint {
     socket.on("error", pendingError);
     const reject = (status: string) => { socket.write(`HTTP/1.1 ${status}\r\nConnection: close\r\n\r\n`); socket.destroy(); };
     const requestUrl = new URL(req.url ?? "/", "http://localhost");
-    const cookie = req.headers.cookie?.split(";").map((s) => s.trim()).find((s) => s.startsWith("hob="))?.slice(4);
-    if (!validCookie(runtime.config, cookie)) return reject("401 Unauthorized");
+    const token = sessionToken(req.headers.cookie, req.headers.authorization);
+    if (!validCookie(runtime.config, token)) return reject("401 Unauthorized");
     const origin = req.headers.origin;
     const forwardedHeader = req.headers["x-forwarded-host"];
     const forwardedHost = (Array.isArray(forwardedHeader) ? forwardedHeader[0] : forwardedHeader)?.split(",")[0].trim();
@@ -36,7 +36,8 @@ export function createEventsUpgrade(runtime: HobRuntime): UpgradeEndpoint {
       let alive = true;
       ws.on("pong", () => { alive = true; });
       const heartbeat = setInterval(() => {
-        if (!alive) { ws.terminate(); return; }
+        // 改过密码以后，别的设备已经连着的也要断开
+        if (!alive || !validCookie(runtime.config, token)) { ws.terminate(); return; }
         alive = false;
         ws.ping();
       }, HEARTBEAT_MS);

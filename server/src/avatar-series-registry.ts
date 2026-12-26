@@ -20,7 +20,7 @@ import type { AvatarSeriesError, SettingsFile, SettingsPatch } from "../../share
 import type { AvatarStore } from "./avatars.ts";
 import { seriesIdOfDir } from "./avatars.ts";
 import { declaredFaces, importPluginFaces, type FaceStore } from "./faces.ts";
-import { systemDir } from "./config.ts";
+import { userDb } from "./db.ts";
 import { avatarSeriesDeclarations } from "./plugin-config.ts";
 
 const isObject = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -33,9 +33,9 @@ function readJson(path: string): unknown {
   }
 }
 
-/** 已安装插件的 id：system/plugins.json。 */
+/** 已安装插件的 id。 */
 function installedPluginIds(home: string): string[] {
-  const doc = readJson(join(systemDir(home), "plugins.json"));
+  const doc = userDb(home).read<unknown>("system/plugins.json", undefined);
   if (!isObject(doc) || !Array.isArray(doc.plugins)) return [];
   return doc.plugins.flatMap((plugin) => (isObject(plugin) && typeof plugin.id === "string" ? [plugin.id] : []));
 }
@@ -182,7 +182,7 @@ export class AvatarSeriesRegistry {
 
   /** 删掉一套自己设计的系列（整套目录）；当前在用的话退回火苗。 */
   removeUser(id: string, settings?: AvatarSeriesRegistrySettings): void {
-    if (!id.startsWith("user-")) throw new Error(t("只能删掉自己设计的系列。"));
+    if (!id.startsWith("user-")) throw new Error(t("只能删除自己设计的系列。"));
     this.avatars.removeSeries(id);
     this.refresh();
     if (settings) this.ensureCurrent(settings);
@@ -198,7 +198,7 @@ export class AvatarSeriesRegistry {
     if (isAvatarSeriesId(current)) return;
     const name = this.names.get(current) ?? current;
     settings.patch(settings.get().revision, { general: { avatarSeries: DEFAULT_AVATAR_SERIES } });
-    this.noticeValue = t("头像「{name}」已经不在了（这一套被删掉，或提供它的插件被卸载），已退回火苗。", { name });
+    this.noticeValue = t("头像「{name}」已不存在（所属系列已删除，或提供它的插件已卸载），已恢复为火苗。", { name });
     this.onChange?.();
   }
 }

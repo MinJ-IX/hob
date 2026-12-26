@@ -76,8 +76,8 @@ export const DESKTOP_BROWSER_UI_DESCRIPTION =
   "查看或处理云桌面浏览器原生界面（FedCM 联合登录、网页权限、HTTP 基本认证），或在需要用户亲手操作浏览器（过验证码、选账号、点允许、确认付款页等）时发出「在浏览器打开」交接卡。" +
   "action=handoff 发出「在浏览器打开」交接卡，用 task 写一句话说明要用户做什么，可带 url 和 screen，用户在云桌面点「完成」后交回继续；" +
   "inspect 查看当前页面是否有 FedCM 弹窗、已触发的 HTTP 401 认证、权限状态与失效提示、摄像头/麦克风设备数量与通行密钥提示；" +
-  "request_fedcm / dismiss_fedcm / request_permission / request_http_auth 分别用于发起批准卡或关闭 FedCM 弹窗（批准卡是让用户知情并替用户点选的入口，并非技术安全边界，`playwright-cli run-code` 仍可直接访问 CDP；无密码库匹配条目的 HTTP 401 会直接出交接卡请用户在云桌面亲手填并核实已离开 401）。" +
-  "网站 JS 对话框和普通文件框仍用 playwright-cli 的 dialog-accept / upload；各原生界面与交接细节见技能「Hob 使用手册」（hob-guide）的云桌面与填写登录一篇。";
+  "request_fedcm / dismiss_fedcm / request_permission / request_http_auth 分别用于发起批准卡或关闭 FedCM 弹窗（批准卡是让用户知情并替用户点选的入口，并非技术安全边界，browser 工具的 `run-code` 仍可直接访问 CDP；无密码库匹配条目的 HTTP 401 会直接出交接卡请用户在云桌面亲手填并核实已离开 401）。" +
+  "网站 JS 对话框和普通文件框仍用 browser 工具的 dialog-accept / upload；各原生界面与交接细节见技能「Hob 使用手册」（hob-guide）的云桌面与填写登录一篇。";
 
 export const DESKTOP_BROWSER_UI_PARAMS = Type.Object({
   action: Type.Union(
@@ -381,13 +381,16 @@ export function detectPlaywrightOutputNativeUiHints(
   }
   if (permissionNotice) hints.push(permissionNotice);
   if (/ERR_INVALID_AUTH_CREDENTIALS/i.test(stdout)) {
-    hints.push(`检测到 HTTP 基本/摘要认证失败（ERR_INVALID_AUTH_CREDENTIALS），浏览器原生认证弹窗无法由 playwright-cli 填写。可调用 desktop_browser_ui(action="request_http_auth", reason="...") 为当前 401 页面发起认证批准卡。`);
+    hints.push(`检测到 HTTP 基本/摘要认证失败（ERR_INVALID_AUTH_CREDENTIALS），浏览器原生认证弹窗无法由网页命令填写。可调用 desktop_browser_ui(action="request_http_auth", reason="...") 为当前 401 页面发起认证批准卡。`);
   }
   if (/Intercepted by Page\.setInterceptFileChooserDialog/i.test(stdout)) {
     hints.push(`检测到页面调用了新式 showOpenFilePicker()：Chromium 在 CDP 拦截模式下不支持给它传文件。请改用页面上的普通上传控件（<input type="file">），或说明限制交由用户处理。`);
   }
-  if (/ENOENT:.*stat\s+['"]\/(?:tmp|data|home)\//i.test(stdout)) {
-    hints.push(`playwright-cli upload 读取的是 Hob 本机路径，不是云桌面容器内路径。容器内的文件请先用 desktop_files(action="pull") 拉到本机，再用本机路径调用 upload。`);
+  if (/ENOENT:.*(?:stat|open)\s+['"](?:\/|[A-Za-z]:)/i.test(stdout)) {
+    hints.push(`找不到这个文件：脚本里只读得到 Hob 这边的。传文件用 browser 工具的 upload 命令，云桌面里的文件写 desktop:/绝对路径，电脑上的写「电脑 id:/绝对路径」，会自动取过来。`);
+  }
+  if (/waiting for event "download"/.test(stdout)) {
+    hints.push(`脚本里收不到 download 事件：下载的文件直接存进云桌面当前屏幕的 downloads/，可能已经在了，先去那里看。`);
   }
   return hints.length ? `\n[Hob 浏览器原生界面提示]\n${hints.map((h) => `- ${h}`).join("\n")}\n` : undefined;
 }

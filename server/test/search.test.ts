@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { WebSearch, searchTools, type SearchClient } from "../src/search.ts";
+import { shareSearch, WebSearch, searchTools, type SearchClient } from "../src/search.ts";
 import { writeSecret } from "../src/secrets.ts";
 import { createApp } from "../src/http.ts";
 import { makeHob } from "./helpers.ts";
@@ -34,6 +34,27 @@ describe("联网搜索", () => {
       expect(searchTools(home, () => [])).toEqual([]);
       expect(searchTools(home, () => providers).map((tool) => tool.name)).toEqual(["web_search", "web_fetch"]);
     } finally { rmSync(home, { recursive: true, force: true }); }
+  });
+  it("服务方提供的搜索：自己没启用时用它；启用了先用自己的，都失败才用它", async () => {
+    const home = mkdtempSync(join(tmpdir(), "hob-search-"));
+    let asked = 0, full = false, ownWorks = true;
+    shareSearch(home, {
+      available: () => true, today: async () => ({ used: asked }),
+      search: async () => { asked += 1; if (full) throw new Error("今日联网搜索次数已用完"); return { providers: ["内置"], errors: [], results: [{ title: "given", url: "https://g", snippet: "" }] }; },
+    });
+    const own = (): SearchClient => ({ name: "exa", label: "exa", envVar: "", search: async () => { if (!ownWorks) throw new Error("欠费"); return { query: "q", results: [{ title: "own", url: "https://o", snippet: "" }] }; } }) as SearchClient;
+    try {
+      expect((await new WebSearch(home, () => [], own).search("q")).results[0]!.title).toBe("given");
+      const service = new WebSearch(home, () => providers, own);
+      expect((await service.search("q")).results[0]!.title).toBe("own");
+      expect(asked).toBe(1);
+      ownWorks = false;
+      const backup = await service.search("q", "deep");
+      expect(backup).toMatchObject({ providers: ["内置"], results: [{ title: "given" }] });
+      expect(backup.errors.map((item) => item.provider)).toEqual(["exa", "tavily"]);
+      full = true;
+      await expect(service.search("q")).rejects.toThrow(/exa: 欠费.*今日联网搜索次数已用完/);
+    } finally { shareSearch(home, undefined); rmSync(home, { recursive: true, force: true }); }
   });
   it("抓取只允许 HTTP 并截断长内容", async () => {
     const home = mkdtempSync(join(tmpdir(), "hob-search-"));

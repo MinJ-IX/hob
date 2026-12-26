@@ -1,9 +1,12 @@
-import { spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { sandboxFor } from "./sandbox/index.ts";
 
-const PLAYWRIGHT_CLI_DIR = fileURLToPath(new URL("../../node_modules/playwright-core/lib/tools/cli-client/", import.meta.url));
+/** 用 npx 或装进别的项目时，依赖不在 Hob 自己的目录下面，所以问 Node 它在哪，不写死路径。 */
+export const PLAYWRIGHT_DIR = dirname(createRequire(import.meta.url).resolve("playwright-core/package.json"));
+export const PLAYWRIGHT_CLI_DIR = join(PLAYWRIGHT_DIR, "lib/tools/cli-client");
 const PLAYWRIGHT_CLI_MODULE = join(PLAYWRIGHT_CLI_DIR, "program.js");
 
 const PLAYWRIGHT_ACTION_TIMEOUT_MS = 3_000;
@@ -47,7 +50,7 @@ export function wrapPlaywrightCode(code: string): string {
 }
 
 export function formatPlaywrightSnapshotNotice(outside: number): string {
-  return `视口外还有 ${outside} 个元素；要看完整页面请运行 \`playwright-cli snapshot --full\`，或滚动后再次 snapshot。`;
+  return `视口外还有 ${outside} 个元素；要看完整页面请运行 \`snapshot --full\`，或滚动后再次 snapshot。`;
 }
 
 /**
@@ -168,7 +171,7 @@ if (!metadataOnly) {
         contents = contents.map(transformSnapshotFile);
         if (text && !text.includes("视口外还有")) text += "\\n\\n" + snapshotNotice() + "\\n";
       }
-      if (!snapshotCommand && /Timeout(?:Error| \\d+ms)/i.test(text)) text += "\\n目标可能已经变化，请先运行 playwright-cli snapshot，再使用新快照里的 ref 重试。\\n";
+      if (!snapshotCommand && /Timeout(?:Error| \\d+ms)/i.test(text)) text += "\\n目标可能已经变化，请先 snapshot，再使用新快照里的 ref 重试。\\n";
       const response = await fetch(relay.url, { method: "POST", headers: { ...relay.headers, "content-type": "application/json" }, body: JSON.stringify({ texts: [text, ...contents] }), signal: AbortSignal.timeout(10_000) });
       timing("flush-relay", flushStartedAt);
       if (!response.ok) throw new Error(await response.text());
@@ -252,7 +255,7 @@ if (!metadataOnly) {
       attached = true;
     }
   }
-  if (attached) console.error("浏览器命令会话在上一轮结束时断开了，已重新接上云桌面里当前的标签页；上一轮快照里的 ref 可能对不上，对不上就先 snapshot。");
+  if (attached) console.error("已接上云桌面里当前的标签页；之前快照里的 ref 可能对不上，对不上就先 snapshot。");
 process.argv = commandArgv;
 if (snapshotCommand && !snapshotFull) {
   const viewportOutput = [];
@@ -301,7 +304,8 @@ if (exitCode !== undefined) exit(exitCode);
 }
 
 /** Close only this Hob session's CLI daemons, including named sessions from other working directories. */
-export async function closePlaywrightSessions(cacheDir: string): Promise<void> {
+export async function closePlaywrightSessions(home: string, cacheDir: string): Promise<void> {
+  const sandbox = sandboxFor(home);
   const daemonDir = join(cacheDir, "ms-playwright", "daemon");
   if (existsSync(daemonDir)) {
     const registry = join(PLAYWRIGHT_CLI_DIR, "registry.js");
@@ -310,9 +314,10 @@ export async function closePlaywrightSessions(cacheDir: string): Promise<void> {
     const env: NodeJS.ProcessEnv = { ...process.env, XDG_CACHE_HOME: cacheDir, PWTEST_DAEMON_SESSION_DIR: daemonDir };
     for (const key of ["HOB_DESKTOP_TOKEN", "HOB_DESKTOP_TOKEN_FILE", "HOB_DESKTOP_URL"]) delete env[key];
     await new Promise<void>((resolve, reject) => {
-      const child = spawn(process.execPath, ["-e", source], { env, stdio: ["ignore", "ignore", "pipe"] });
+      const child = sandbox.spawn(process.execPath, ["-e", source], { cwd: home, env });
       let error = "";
-      child.stderr.on("data", (chunk) => { error += String(chunk); });
+      child.stdout!.resume();
+      child.stderr!.on("data", (chunk) => { error += String(chunk); });
       const timer = setTimeout(() => child.kill("SIGTERM"), 10_000);
       child.once("error", (cause) => { clearTimeout(timer); reject(cause); });
       child.once("exit", (code, signal) => {
@@ -322,5 +327,6 @@ export async function closePlaywrightSessions(cacheDir: string): Promise<void> {
       });
     });
   }
-  rmSync(cacheDir, { recursive: true, force: true });
+  if (sandbox.kind === "container") await sandbox.remove(cacheDir);
+  else rmSync(cacheDir, { recursive: true, force: true });
 }

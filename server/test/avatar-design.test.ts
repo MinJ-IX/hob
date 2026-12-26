@@ -73,7 +73,7 @@ function uploadRef(hob: TestHob, name: string): string {
 }
 
 describe("设计一套新头像：选角 → 定基准 → 画其余的", () => {
-  it("说一句话、选画风、附参考图 → 一次选角（提示词照原文）→ 看选角可改 → 先画主助手 → 用这张定调 → 其余每张带着基准画 → 启用", async () => {
+  it("说一句话、选画风、附参考图 → 一次选角（提示词照原文）→ 看选角可改 → 先画主助手 → 设为基准 → 其余每张带着基准画 → 启用", async () => {
     const ctx = await setup(Array.from({ length: 10 }, () => "image-flat-raw.png"));
     const { hob } = ctx;
     const prompts: string[] = [];
@@ -132,7 +132,7 @@ describe("设计一套新头像：选角 → 定基准 → 画其余的", () => 
       const tooEarly = await ctx.post(`/api/avatar-series/design/${id}/redraw`, { face: faceOf(other) });
       expect(tooEarly.status).toBe(400);
 
-      // 用这张定调 → 其余一张张带着基准画
+      // 设为基准 → 其余一张张带着基准画
       expect((await ctx.post(`/api/avatar-series/design/${id}/base/confirm`)).status).toBe(200);
       await waitFor(() => ctx.server.requests.length >= assistants.length, 60_000);
       await idle(hob, id);

@@ -1,4 +1,5 @@
 // 时区相关的文字：提示词里的“现在时间”按 config.timezone 算，不看服务器系统时区。
+import { currentLocale } from "../../shared/i18n.ts";
 
 /** "2026-11-01 09:10 周日" */
 export function nowText(timezone: string, at: Date = new Date()): string {
@@ -19,6 +20,9 @@ export function nowText(timezone: string, at: Date = new Date()): string {
 export function monthDayText(timezone: string, at: Date = new Date()): string {
   return new Intl.DateTimeFormat("zh-CN", { timeZone: timezone, month: "long", day: "numeric" }).format(at);
 }
+
+/** 2027-01-05 → "1月5日"，就是这一天，不按时区换算；跟着界面语言走 */
+export const dayText = (day: string): string => new Intl.DateTimeFormat(currentLocale(), { timeZone: "UTC", month: "long", day: "numeric" }).format(new Date(day));
 
 /** "11月1日 09:43"：配置时区下的月日和时刻（报告里的结束时间用），不看服务器系统时区。 */
 export function monthDayTimeText(timezone: string, at: Date = new Date()): string {
@@ -47,10 +51,14 @@ export function agoText(timezone: string, at: Date, now: Date = new Date()): str
   return `${days} 天前`;
 }
 
+const knownTimezones = new Set<string>();
 /** 时区名不合法就直接报错，不悄悄退回系统时区。 */
 export function checkTimezone(timezone: string): string {
+  // 每次读设置都会查，建一个 DateTimeFormat 不便宜
+  if (knownTimezones.has(timezone)) return timezone;
   try {
     new Intl.DateTimeFormat("sv-SE", { timeZone: timezone });
+    knownTimezones.add(timezone);
   } catch {
     throw new Error(`时区不合法：${timezone}（例：Europe/Berlin）`);
   }

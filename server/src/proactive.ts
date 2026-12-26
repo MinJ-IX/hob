@@ -1,17 +1,18 @@
 // 主动联系：隔一段时间由主助手主动看一眼各处的状态；安静时段内的轮次直接跳过。
 // 主动事实来自审批、任务、定时、检查记录和对话；没有新事实时，只在近期用户对话值得回看且有工作额度时看一轮。
-// 助手自己设的跟进碰到安静时段要往后推，推迟记在 HOB_HOME/system/proactive.json，重启后照原样补送。
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+// 助手自己设的跟进碰到安静时段要往后推，推迟记在数据库的 system/proactive.json，重启后照原样补送。
 import { Cron } from "croner";
-import type { Assistant, Group, Item, Job, Place, Routine, ProactiveSettings } from "../../shared/types.ts";
+import type { Approval, Assistant, CardRecord, Group, Item, Job, Place, Routine, ProactiveSettings } from "../../shared/types.ts";
 import type { TurnOutcome } from "./router.ts";
 import { agoText } from "./time.ts";
 import { isFollowUpRoutine, proactiveSettings } from "../../shared/proactive.ts";
-import { assistantTodosPath, assistantTopicTodosPath, groupTodosPath, systemDir } from "./config.ts";
+import { assistantTodos, assistantTopicTodos, groupTodos } from "./config.ts";
+import { userDb, type DataDoc } from "./db.ts";
 import type { HobRuntime } from "./runtime.ts";
 import { readTodoBook } from "./todos.ts";
 import { newId } from "./ids.ts";
+
+const STATE = "system/proactive.json";
 
 /** 推迟送的一条：助手自己设的跟进，碰在安静时段里就推到结束再送。 */
 interface DeferredDelivery {
@@ -77,13 +78,15 @@ interface ConversationRef {
   label: string;
   items: Item[];
   readAt?: string;
-  todoPath: string;
+  todos: DataDoc;
 }
 
 /** 半天没回：助手问了用户，用户一直没答，才列出来。 */
 const NO_REPLY_MS = 12 * 60 * 60 * 1000;
 /** 受阻/失败的任务只看最近这些天，老任务不再每天翻出来。 */
 const UNSEEN_JOB_DAYS = 7;
+/** 看近况往回看这么久的对话；再早的只要最后一句。 */
+const RECENT_MS = 7 * 24 * 60 * 60 * 1000;
 /** 一条问话摘到这么长。 */
 const EXCERPT_MAX = 70;
 /** 用户最近这么久内在任何对话里说过话，就当他在忙：这一轮先不打扰，下一轮再说。 */
@@ -177,13 +180,9 @@ export class ProactiveService {
     return proactiveSettings(this.runtime.settings.settings.general);
   }
 
-  private get file(): string {
-    return join(systemDir(this.runtime.home), "proactive.json");
-  }
-
   state(): ProactiveState {
     try {
-      const raw = JSON.parse(readFileSync(this.file, "utf8")) as Partial<ProactiveState> & { seen?: unknown };
+      const raw = userDb(this.runtime.home).read<Partial<ProactiveState>>(STATE, {});
       return {
         ...(typeof raw.lastLookAt === "string" ? { lastLookAt: raw.lastLookAt } : {}),
         items: isListedItems(raw.items) ? raw.items : {},
@@ -192,18 +191,14 @@ export class ProactiveService {
         deferred: Array.isArray(raw.deferred) ? raw.deferred.filter((entry): entry is DeferredDelivery => Boolean(entry) && typeof entry === "object" && typeof (entry as DeferredDelivery).id === "string" && (entry as DeferredDelivery).kind === "routine" && typeof (entry as DeferredDelivery).dueAt === "string") : [],
       };
     } catch (error) {
-      // 文件坏了：当作还没看过，不拦住别的功能
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") console.error("读取主动联系状态失败：", error);
+      // 内容坏了：当作还没看过，不拦住别的功能
+      console.error("读取主动联系状态失败：", error);
       return { items: {}, deferred: [] };
     }
   }
 
   private save(state: ProactiveState): void {
-    const path = this.file;
-    mkdirSync(dirname(path), { recursive: true });
-    const tmp = `${path}.${process.pid}.tmp`;
-    writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`);
-    renameSync(tmp, path);
+    userDb(this.runtime.home).write(STATE, state);
   }
 
   start(): void {
@@ -332,18 +327,21 @@ export class ProactiveService {
   /** 到点看一眼：收集新事实，或在有工作额度时回看近期用户对话。 */
   async look(now: Date = new Date()): Promise<void> {
     const settings = this.settings();
-    if (!settings.enabled || this.looking || this.isQuiet(now, settings) || this.isBusy(now)) return;
+    if (!settings.enabled || this.looking || this.isQuiet(now, settings)) return;
+    await this.runtime.router.warmRecent(now.getTime() - RECENT_MS);
+    const jobs = await this.runtime.store.jobsGently();
+    if (this.looking || this.isBusy(now)) return;
     const state = this.state();
     const today = localDate(this.timezone, now);
     const spokenToday = state.spoken?.date === today ? state.spoken.count : 0;
     if (settings.dailyLimit > 0 && spokenToday >= settings.dailyLimit && this.actionUnavailable(now)) return;
-    const facts = this.collectFacts(now);
+    const facts = this.collectFacts(now, { jobs });
     const liveKeys = new Set(facts.map((fact) => fact.key));
     const retained = Object.fromEntries(Object.entries(state.items).filter(([key]) => liveKeys.has(key)));
     if (Object.keys(retained).length !== Object.keys(state.items).length) this.save({ ...state, items: retained });
     const fresh = facts.filter((fact) => state.items[fact.key]?.fingerprint !== fact.fingerprint);
     // 没有结构化事实时，近期用户对话仍可能有值得提前准备的事；每个节拍最多看一次。
-    const recentTalk = this.conversations().some((conversation) => conversation.items.some((item) => item.kind === "user" && !item.from && Date.parse(item.at) > now.getTime() - 7 * 86400_000));
+    const recentTalk = this.conversations(now.getTime() - RECENT_MS).some((conversation) => conversation.items.some((item) => item.kind === "user" && !item.from && Date.parse(item.at) > now.getTime() - RECENT_MS));
     if (!fresh.length && (!recentTalk || this.actionUnavailable(now))) return;
     const primary = this.runtime.store.assistants().find((assistant) => assistant.primary);
     if (!primary) return;
@@ -413,11 +411,11 @@ export class ProactiveService {
     return () => { this.actionStarting = false; };
   }
 
-  private repliedAfter(conversation: ConversationRef, at: string): boolean {
+  private repliedAfter(conversation: ConversationRef, at: string, approvals: Approval[], cards: CardRecord[]): boolean {
     const same = (record: { assistantId?: string; groupId?: string; topicId?: string }) =>
       (conversation.place?.groupId ? record.groupId === conversation.place.groupId : record.assistantId === conversation.assistantId && !record.groupId && record.topicId === conversation.place?.topicId);
-    if (this.runtime.store.approvals().some((approval) => same(approval) && approval.status === "answered" && (approval.answeredAt ?? "") >= at)) return true;
-    return this.runtime.store.cards().some((card) => same({ ...card, assistantId: card.owner.assistantId }) && card.status === "done" && (card.updatedAt ?? card.createdAt) >= at);
+    if (approvals.some((approval) => same(approval) && approval.status === "answered" && (approval.answeredAt ?? "") >= at)) return true;
+    return cards.some((card) => same({ ...card, assistantId: card.owner.assistantId }) && card.status === "done" && (card.updatedAt ?? card.createdAt) >= at);
   }
 
   /** 记一次真的发出了话的主动看一眼；按设置时区的日历日，跨天重新算。 */
@@ -436,9 +434,9 @@ export class ProactiveService {
 
   /** 用户最近 15 分钟里在任何一个对话（单聊、话题、群）中发过消息；助手转进会话的交接不算。 */
   isBusy(now: Date = new Date()): boolean {
-    const since = now.getTime() - BUSY_WINDOW_MS;
-    for (const conversation of this.conversations()) {
-      if (this.repliedAfter(conversation, new Date(since).toISOString())) return true;
+    const since = now.getTime() - BUSY_WINDOW_MS, approvals = this.runtime.store.approvals(), cards = this.runtime.store.cards();
+    for (const conversation of this.conversations(since)) {
+      if (this.repliedAfter(conversation, new Date(since).toISOString(), approvals, cards)) return true;
       for (let index = conversation.items.length - 1; index >= 0; index -= 1) {
         const item = conversation.items[index]!;
         if (item.kind !== "user") continue;
@@ -468,18 +466,18 @@ export class ProactiveService {
     return lines.join("\n");
   }
 
-  /** 所有助手、群、话题各一份对话：事实清单在这上面找。 */
-  private conversations(): ConversationRef[] {
-    const store = this.runtime.store;
+  /** 所有助手、群、话题各一份对话：事实清单在这上面找。items 是 since 以后的，再早的只留最后一句话。 */
+  private conversations(since: number): ConversationRef[] {
+    const { store, router } = this.runtime;
     const out: ConversationRef[] = [];
     for (const assistant of store.assistants()) {
       out.push({
         key: `assistant:${assistant.id}`,
         assistantId: assistant.id,
         label: this.assistantLabel(assistant),
-        items: this.runtime.router.allItems(assistant.id),
+        items: router.recentItems(assistant.id, undefined, since),
         readAt: store.state(assistant.id).readAt,
-        todoPath: assistantTodosPath(this.runtime.home, assistant.id),
+        todos: assistantTodos(this.runtime.home, assistant.id),
       });
       if (!assistant.topics) continue;
       for (const topic of store.assistantTopics(assistant.id)) {
@@ -490,33 +488,34 @@ export class ProactiveService {
           assistantId: assistant.id,
           place,
           label: this.assistantLabel(assistant, topic.id),
-          items: this.runtime.router.allItems(assistant.id, place),
+          items: router.recentItems(assistant.id, place, since),
           readAt: store.assistantTopicState(assistant.id, topic.id).readAt,
-          todoPath: assistantTopicTodosPath(this.runtime.home, assistant.id, topic.id),
+          todos: assistantTopicTodos(this.runtime.home, assistant.id, topic.id),
         });
       }
     }
-    for (const group of store.groups()) {
+    const groups = store.groups();
+    for (const group of groups) {
       if (group.parentId || group.closedAt) continue;
       out.push({
         key: `group:${group.id}`,
         place: { groupId: group.id },
         assistantId: group.ownerId,
         label: this.groupLabel(group),
-        items: store.groupItems(group.id),
+        items: router.recentGroupItems(group.id, since),
         readAt: store.groupState(group.id).readAt,
-        todoPath: groupTodosPath(this.runtime.home, group.id),
+        todos: groupTodos(this.runtime.home, group.id),
       });
-      for (const topic of store.groups()) {
+      for (const topic of groups) {
         if (topic.parentId !== group.id || topic.closedAt) continue;
         out.push({
           key: `group:${topic.id}`,
           place: { groupId: topic.id },
           assistantId: group.ownerId,
           label: this.groupLabel(topic),
-          items: store.groupItems(topic.id),
+          items: router.recentGroupItems(topic.id, since),
           readAt: store.groupState(topic.id).readAt,
-          todoPath: groupTodosPath(this.runtime.home, topic.id),
+          todos: groupTodos(this.runtime.home, topic.id),
         });
       }
     }
@@ -553,15 +552,17 @@ export class ProactiveService {
   }
 
   /** 事实清单：每条都带所在的对话，方便模型说清是哪个助手、哪个话题。 */
-  collectFacts(now: Date = new Date(), options: { includeAssistantSteps?: boolean } = {}): ProactiveFact[] {
+  collectFacts(now: Date = new Date(), options: { includeAssistantSteps?: boolean; jobs?: Job[] } = {}): ProactiveFact[] {
     const facts: ProactiveFact[] = [];
-    const conversations = this.conversations();
+    const conversations = this.conversations(now.getTime() - RECENT_MS);
+    // 每样只读一遍：几百个任务一读就是几百毫秒，后台到点看的先用 jobsGently 读好传进来
+    const jobs = options.jobs ?? this.runtime.store.jobs(), approvals = this.runtime.store.approvals(), cards = this.runtime.store.cards();
 
     for (const conversation of conversations) {
       const where = conversation.label;
       // 首页推荐仍可引用执行步骤；主动联系不把它们当成用户未办事项。
       if (options.includeAssistantSteps) {
-        const book = readTodoBook(conversation.todoPath);
+        const book = readTodoBook(conversation.todos);
         for (const item of book.items) {
           if (item.status === "done") continue;
           const bucket = book.updatedAt ? durationBucket(now.getTime() - Date.parse(book.updatedAt)) : { key: "unknown", idle: "有一阵没动" };
@@ -571,7 +572,7 @@ export class ProactiveService {
 
       // 助手问过用户、超过半天没回
       const last = [...conversation.items].reverse().find((item) => item.kind === "user" || item.kind === "assistant");
-      if (last?.kind === "assistant" && /[?？]/.test(last.text) && !this.repliedAfter(conversation, last.at)) {
+      if (last?.kind === "assistant" && /[?？]/.test(last.text) && !this.repliedAfter(conversation, last.at, approvals, cards)) {
         const age = now.getTime() - Date.parse(last.at);
         if (Number.isFinite(age) && age >= NO_REPLY_MS) {
           const bucket = durationBucket(age);
@@ -589,7 +590,7 @@ export class ProactiveService {
     }
 
     // 在等用户回答、确认或审批的卡片和任务，以及等了多久
-    for (const approval of this.runtime.store.approvals()) {
+    for (const approval of approvals) {
       if (approval.status !== "pending") continue;
       const bucket = durationBucket(now.getTime() - Date.parse(approval.createdAt));
       facts.push({
@@ -602,7 +603,7 @@ export class ProactiveService {
         fingerprint: `waiting|${bucket.key}`,
       });
     }
-    for (const job of this.runtime.store.jobs()) {
+    for (const job of jobs) {
       if (job.status !== "waiting") continue;
       const at = job.rounds?.at(-1)?.startedAt ?? job.startedAt ?? job.createdAt;
       const bucket = durationBucket(now.getTime() - Date.parse(at));
@@ -619,7 +620,7 @@ export class ProactiveService {
 
     // 受阻或失败、用户还没看到的任务
     const readAt = new Map(conversations.map((conversation) => [conversation.key, conversation.readAt]));
-    for (const job of this.runtime.store.jobs()) {
+    for (const job of jobs) {
       if (job.status !== "stuck" && job.status !== "failed") continue;
       if (!job.endedAt) continue;
       if (now.getTime() - Date.parse(job.endedAt) > UNSEEN_JOB_DAYS * 24 * 60 * 60 * 1000) continue;
@@ -686,7 +687,7 @@ export class ProactiveService {
     }
 
     for (const post of this.runtime.feed.posts().filter((post) => post.kind === "done" && post.reaction).slice(0, 30)) {
-      const label = post.reaction === "stop" ? "以后别做这类" : "有用";
+      const label = post.reaction === "stop" ? "不再执行此类事项" : "有用";
       facts.push({ key: `feedback:${post.id}`, group: "feedback", assistantId: post.assistantId, where: "动态", body: post.text, label, fingerprint: post.reaction! });
     }
     return facts;

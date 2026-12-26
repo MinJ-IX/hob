@@ -41,9 +41,9 @@ async function openScene(scene: string, size: { width: number; height: number })
 async function scrollToCard(page: Page, selector: string, titleText: string) {
   const scroller = page.locator(selector).first();
   await scroller.waitFor();
-  const maxScroll = await scroller.evaluate((el) => el.scrollHeight);
-  for (let y = 0; y <= maxScroll + 600; y += 300) {
-    await scroller.evaluate((el, top) => { el.scrollTop = top; }, y);
+  // 没滚到的条目高度是估的，滚过去量出来会变长，总高每次重新读
+  for (let y = 0, height = 0; y <= height + 600; y += 300) {
+    height = await scroller.evaluate((el, top) => { el.scrollTop = top; return el.scrollHeight; }, y);
     await page.waitForTimeout(70);
     const placed = await page.evaluate(({ selector, titleText }) => {
       const box = document.querySelector<HTMLElement>(selector);

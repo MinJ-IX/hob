@@ -1073,8 +1073,8 @@ export async function preparePasskeyAdd(
 
 export function entryDetail(providerName: string, autoSubmit = true): string {
   return autoSubmit
-    ? t("密码管理器里还没有这个网站的账号。在这里填一次，Hob 会存进{provider}，并在当前登录页自动填写并提交登录，助手看不到密码。", { provider: providerName })
-    : t("密码管理器里还没有这个网站的账号。在这里填一次，Hob 会存进{provider}，并仅填写当前登录页（不自动提交），助手看不到密码。", { provider: providerName });
+    ? t("密码管理器中没有此网站的账号。在此填写后，Hob 会保存到{provider}，并在当前登录页自动填写并提交登录，助手无法查看密码。", { provider: providerName })
+    : t("密码管理器中没有此网站的账号。在此填写后，Hob 会保存到{provider}，并仅填写当前登录页（不自动提交），助手无法查看密码。", { provider: providerName });
 }
 
 /** 存进密码管理器的名称：助手写的网站名去掉「」这类引号；写的是网址时用主机名。 */

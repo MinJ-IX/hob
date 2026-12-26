@@ -1,14 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Approval, Job } from "../../shared/types.ts";
 import type { TurnOutcome } from "../src/router.ts";
 import { DEFAULT_PROACTIVE, isFollowUpRoutine, proactiveSettings } from "../../shared/proactive.ts";
-import { assistantTodosPath } from "../src/config.ts";
+import { assistantTodos } from "../src/config.ts";
 import { writeTodos } from "../src/todos.ts";
 import { ProactiveService, intervalCron } from "../src/proactive.ts";
 import { defaultSettings, SettingsStore } from "../src/settings.ts";
 import { makeHob, call, text, type TestHob } from "./helpers.ts";
+import { writeFileSync } from "./stored-files.ts";
 
 const NOW = "2026-11-27T01:30:00.000Z";
 const result = (overrides: Partial<TurnOutcome> = {}): TurnOutcome => ({ workDone: true, dispatched: false, silent: true, userInitiated: false, externalDriven: false, bypassBusy: false, delegation: false, ...overrides });
@@ -41,7 +41,7 @@ describe("主动联系设置和调度", () => {
       settings({ actionLimit });
       expect(new SettingsStore(hob.home).settings.general.proactive?.actionLimit).toBe(actionLimit);
     }
-    expect(() => settings({ actionLimit: 3 })).toThrow(/0、1、2、4/);
+    expect(() => settings({ actionLimit: 3 })).toThrow(/0、1、2 或 4/);
     expect(() => settings({ intervalMinutes: 45 })).toThrow(/30、60、120、240/);
     expect(() => settings({ dailyLimit: 4 })).toThrow(/每天最多主动联系/);
     expect(() => settings({ quietStart: "晚上" })).toThrow(/安静时段/);
@@ -121,7 +121,7 @@ describe("事实输入", () => {
   });
 
   it("排除助手自己的待办，无论正在做还是久未更新", () => {
-    writeTodos(assistantTodosPath(hob.home, "hob"), [{ text: "查资料", status: "doing" }, { text: "整理结果", status: "todo" }]);
+    writeTodos(assistantTodos(hob.home, "hob"), [{ text: "查资料", status: "doing" }, { text: "整理结果", status: "todo" }]);
     expect(hob.runtime.proactive.collectFacts(new Date("2026-12-01T01:30:00Z"))).toEqual([]);
   });
   it("已送达且已读的检查命中不列；未读或投递失败保留", async () => {

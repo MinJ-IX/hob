@@ -1,15 +1,16 @@
 // 待办：一份清单，每项只有「做什么」和「做到哪儿」。
 // 单聊存在助手目录下，群的综合和每个话题各存在自己的群目录下（同一个话题里的成员共用一份）。待办只归助手，任务没有。
-// 一份待办有头有尾：全做完了、被清掉了、话题关了、一轮结束时手上没活了、转交出去，就清空当前这份；收起的那些不进对话，也不进时间线。
-import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+// 一份待办有头有尾：全做完了、被清掉了、话题关了、一轮结束时已经过时了、转交出去，就清空当前这份；收起的那些不进对话，也不进时间线。
 import { Type } from "typebox";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import type { Iso, Place, TodoItem } from "../../shared/types.ts";
-import { assistantTodosPath, assistantTopicTodosPath, groupTodosPath } from "./config.ts";
+import { assistantTodos, assistantTopicTodos, groupTodos } from "./config.ts";
+import type { DataDoc } from "./db.ts";
 import { placeOf, samePlace } from "./place.ts";
+import type { EventDetails } from "./router.ts";
 import type { HobRuntime } from "./runtime.ts";
+import { EVENT_TYPE, USER_TYPE } from "./session-tail.ts";
 import { openHandedOverTopics } from "./store.ts";
 import { agoText } from "./time.ts";
 
@@ -26,33 +27,25 @@ export const TODO_REMINDER_ROUNDS = 8;
 /** 提醒那句的开头：会话记录里带它，说明那个会话里已经提醒过一次。 */
 const TODO_REMINDER_LEAD = "这份待办已经";
 
-/** 一份待办的读法：文件不在就是空的，坏了的原样报错，不当成空清单。 */
-export function readTodos(path: string): TodoItem[] {
-  if (!existsSync(path)) return [];
-  const parsed = JSON.parse(readFileSync(path, "utf8")) as unknown;
+/** 一份待办的读法：没有就是空的，坏了的原样报错，不当成空清单。 */
+export function readTodos(doc: DataDoc): TodoItem[] {
+  const parsed = doc.read<unknown>([]);
   return Array.isArray(parsed) ? parsed.flatMap((entry) => (isTodo(entry) ? [{ text: String(entry.text), status: entry.status }] : [])) : [];
 }
 
-export function writeTodos(path: string, items: TodoItem[]): void {
-  mkdirSync(dirname(path), { recursive: true });
-  const tmp = `${path}.${process.pid}.${Date.now()}.tmp`;
-  writeFileSync(tmp, `${JSON.stringify(items, null, 2)}\n`);
-  renameSync(tmp, path);
+export function writeTodos(doc: DataDoc, items: TodoItem[]): void {
+  doc.write(items);
 }
 
-/** 当前这一份和它最后一次更新的时间（只有 update_todos 写这个文件，所以就是文件时间）。 */
-export function readTodoBook(path: string): { items: TodoItem[]; updatedAt?: Iso } {
-  const items = readTodos(path);
-  try {
-    return { items, updatedAt: statSync(path).mtime.toISOString() };
-  } catch {
-    return { items };
-  }
+/** 当前这一份和它最后一次更新的时间（只有 update_todos 写它，所以就是存进去的时间）。 */
+export function readTodoBook(doc: DataDoc): { items: TodoItem[]; updatedAt?: Iso } {
+  const at = doc.updatedAt();
+  return { items: readTodos(doc), ...(at === undefined ? {} : { updatedAt: new Date(at).toISOString() }) };
 }
 
-/** 收起当前这一份：清空文件。收进时间线由调用方做（先记进时间线，再清，记不下就留着下次）。 */
-export function clearTodos(path: string): void {
-  writeTodos(path, []);
+/** 收起当前这一份。收进时间线由调用方做（先记进时间线，再清，记不下就留着下次）。 */
+export function clearTodos(doc: DataDoc): void {
+  writeTodos(doc, []);
 }
 
 /**
@@ -136,11 +129,11 @@ export function todosReminderText(entries: SessionEntry[], items: TodoItem[], up
  * 全做完了的已经清过，没有待办就什么都不做。返回交出去的那几项，写进转交给对方的内容里。
  */
 export async function handOffTodos(runtime: HobRuntime, assistantId: string, place?: Place): Promise<TodoItem[]> {
-  const path = sessionTodosPath(runtime.home, assistantId, place);
-  const items = readTodos(path);
+  const doc = sessionTodos(runtime.home, assistantId, place);
+  const items = readTodos(doc);
   const unfinished = items.filter((item) => item.status !== "done");
   if (!unfinished.length) return [];
-  clearTodos(path);
+  clearTodos(doc);
   publishTodos(runtime, assistantId, place);
   return unfinished;
 }
@@ -152,10 +145,10 @@ function isTodo(value: unknown): value is TodoItem {
 }
 
 /** 一个会话的待办在哪：群会话（综合、话题）在群目录下，助手话题在话题目录下，单聊在助手目录下。 */
-export function sessionTodosPath(home: string, assistantId: string, place?: Place): string {
-  if (place?.groupId) return groupTodosPath(home, place.groupId);
-  if (place?.topicId) return assistantTopicTodosPath(home, assistantId, place.topicId);
-  return assistantTodosPath(home, assistantId);
+export function sessionTodos(home: string, assistantId: string, place?: Place): DataDoc {
+  if (place?.groupId) return groupTodos(home, place.groupId);
+  if (place?.topicId) return assistantTopicTodos(home, assistantId, place.topicId);
+  return assistantTodos(home, assistantId);
 }
 
 /** 待办变了：告诉界面（左栏、输入框上方那一条看它）。 */
@@ -198,25 +191,52 @@ export function todosBusy(runtime: HobRuntime, assistantId: string, place?: Plac
     });
   if (delegating) return true;
   if (openHandedOverTopics(runtime.store, assistantId, place).length > 0) return true;
-  const asking = runtime.store.approvals().some((approval) => approval.status === "pending" && samePlace(placeOf(approval), place) && (place?.groupId !== undefined || approval.assistantId === assistantId));
+  const asking = runtime.store.pendingApprovals().some((approval) => approval.status === "pending" && samePlace(placeOf(approval), place) && (place?.groupId !== undefined || approval.assistantId === assistantId));
   if (asking) return true;
   return place?.groupId !== undefined && runtime.router.busyMembers(place.groupId).some((id) => id !== assistantId);
 }
 
 /**
- * 一轮结束、或者服务启动时：这个会话手上没活了，就把这份待办收起（不进时间线）。
+ * 这份待办还对得上：最后一次更新以后手上的事没有再往前走，剩下的也不是只差回复本身那一步。
+ * 往前走了，是指又调了别的工具，或者送来了任务、转交的结果。
+ * 用户又说了话、定时任务或 Webhook 来了以后，做的事不一定和它有关，就看到那里为止；该不该清由模型看着每轮带的那份决定。
+ */
+export function todosCurrent(entries: SessionEntry[], items: TodoItem[], updatedAt: string | undefined): boolean {
+  const from = new Date(updatedAt ?? "").getTime();
+  for (const entry of entries) {
+    if (!(new Date(entry.timestamp).getTime() > from)) continue;
+    if (entry.type === "custom" && entry.customType === USER_TYPE) break;
+    if (entry.type === "custom_message" && entry.customType === EVENT_TYPE) {
+      const details = entry.details as EventDetails | undefined;
+      if (details?.userInitiated || details?.proactive || details?.routineTrigger || details?.webhookId) break;
+      return false;
+    }
+    if (entry.type !== "message") continue;
+    // 群会话里用户的话和事件都是 user 消息
+    if (entry.message.role === "user") {
+      if (!JSON.stringify(entry.message.content).includes("[hob-event]")) break;
+      return false;
+    }
+    if (entry.message.role === "assistant" && entry.message.content.some((part) => part.type === "toolCall" && part.name !== "update_todos" && part.name !== "react")) return false;
+  }
+  return items.some((item) => item.status === "todo") || !items.some((item) => item.status === "done");
+}
+
+/**
+ * 一轮结束、或者服务启动时：这个会话手上没活了，这份待办又已经过时，就把它收起（不进时间线）。
  * 一轮出错结束的那一轮调用方不清，留到下一轮。
  */
 export function releaseIdleTodos(runtime: HobRuntime, assistantId: string, place?: Place): void {
   if (runtime.router.hasPendingResume(assistantId, place)) return;
-  const path = sessionTodosPath(runtime.home, assistantId, place);
-  if (!readTodos(path).length) return;
-  if (todosBusy(runtime, assistantId, place)) return;
-  clearTodos(path);
+  const doc = sessionTodos(runtime.home, assistantId, place);
+  const { items, updatedAt } = readTodoBook(doc);
+  if (!items.length || todosBusy(runtime, assistantId, place)) return;
+  if (todosCurrent(runtime.router.sessionEntries(assistantId, place), items, updatedAt)) return;
+  clearTodos(doc);
   publishTodos(runtime, assistantId, place);
 }
 
-/** 启动时把各会话手上已经没活的待办收起：任务和转交都按中断处理过了，再没有手上的活。 */
+/** 启动时照同样的规则收一遍：任务和转交都按中断处理过了，再没有手上的活。 */
 export function releaseIdleTodosAtStartup(runtime: HobRuntime): void {
   for (const assistant of runtime.store.assistants()) {
     releaseIdleTodos(runtime, assistant.id);
@@ -240,16 +260,16 @@ export interface TodosTarget {
 export function updateTodosTool(runtime: HobRuntime, target: TodosTarget): ToolDefinition<any, any> {
   /** 会话里的一份做完或清掉时就清空（不进时间线）。 */
   const saveSession = async (items: TodoItem[]): Promise<string> => {
-    const path = sessionTodosPath(runtime.home, target.assistantId, target.place);
-    const before = readTodos(path);
+    const doc = sessionTodos(runtime.home, target.assistantId, target.place);
+    const before = readTodos(doc);
     const allDone = items.length > 0 && todoProgress(items).done === items.length;
     const cleared = items.length === 0 && todoUnfinishedCount(before) > 0;
     if (!allDone && !cleared) {
-      writeTodos(path, items);
+      writeTodos(doc, items);
       publishTodos(runtime, target.assistantId, target.place);
       return todosText(items);
     }
-    clearTodos(path);
+    clearTodos(doc);
     publishTodos(runtime, target.assistantId, target.place);
     if (allDone) {
       const { total } = todoProgress(items);
@@ -260,7 +280,7 @@ export function updateTodosTool(runtime: HobRuntime, target: TodosTarget): ToolD
   return {
     name: "update_todos",
     label: "更新待办",
-    description: "列出或更新手上这件事的待办，用户在界面上看得到每一项做到哪儿。每次传完整的一份，替换原来的；传空列表就是清掉。清单只在你手上还有活时留着：这一轮结束时，如果没有在跑的任务、没有等结果的转交或交给群的话题，也没有等用户回答的提问，它会自动收起；下一件事重新列。",
+    description: "列出或更新手上这件事的待办，用户在界面上看得到每一项做到哪儿。每次传完整的一份，替换原来的；传空列表就是清掉。更新以后没再做别的，这一轮结束了它也留着；更新以后又接着做事或收到了结果、到这一轮结束都没再更新，并且没有在跑的任务、没有等结果的转交或交给群的话题、也没有等用户回答的提问，它会自动收起。",
     parameters: Type.Object({
       items: Type.Array(
         Type.Object({

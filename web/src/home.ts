@@ -4,7 +4,6 @@ import { feedSettings } from "../../shared/feed.ts";
 import { t } from "../../shared/i18n.ts";
 import { plainText } from "../../shared/plain-text.ts";
 import { HOME_SUGGESTIONS_MAX, type AppSummary, type Approval, type AssistantSummary, type AssistantTopicSummary, type Delegation, type FeedPost, type GeneralSettings, type GroupSummary, type HomeSuggestion, type Job, type ModelSettings, type Routine } from "../../shared/types.ts";
-import type { GroupPrefs } from "./store.ts";
 import { topicsOf } from "./topics.ts";
 import { assistantStatus } from "./sidebar-data.ts";
 import { parseCron } from "./util.ts";
@@ -22,7 +21,7 @@ export const RECENT_MS = 24 * 3600 * 1000;
 
 /**
  * 「对话」里的一行：助手或群。两种东西混在一起按最近消息排，
- * 位置（order）和置顶用同一套规则，群的位置记在本地（见 store 的 GroupPrefs）。
+ * 位置（order）和置顶用同一套规则。
  */
 export type HomeFilter = "all" | "assistants" | "jobs" | "routines";
 export type HomeOrder = "recent" | "custom";
@@ -45,7 +44,6 @@ export type GroupRowData = GroupSummary & { lastTopic?: string; waiting?: boolea
 export function conversations(
   assistants: AssistantSummary[],
   groups: GroupSummary[],
-  prefs: Record<string, GroupPrefs>,
   approvals: Record<string, Approval> = {},
   assistantTopics: AssistantTopicSummary[] = [],
   delegations: Record<string, Delegation> = {},
@@ -92,7 +90,6 @@ export function conversations(
   for (const g of groups) {
     if (g.parentId) continue;
     const topics = topicsOf(groups, g.id);
-    const pref = prefs[g.id];
     // 最近一条：综合和各话题里最新的那条，出自话题就记下话题名
     const latest = [g, ...topics].filter((x) => x.last).sort((x, y) => y.last!.at.localeCompare(x.last!.at))[0];
     rows.push({
@@ -108,10 +105,10 @@ export function conversations(
           Object.values(approvals).some((a) => a.status === "pending" && a.source !== "job" && (a.groupId === g.id || topics.some((t) => t.id === a.groupId))) ||
           Object.values(delegations).some((d) => d.status === "waiting" && Boolean(d.fromGroupId && (d.fromGroupId === g.id || topics.some((t) => t.id === d.fromGroupId)))),
       },
-      pinned: Boolean(pref?.pinned),
+      pinned: Boolean(g.pinnedAt),
       hidden: false,
       since: g.createdAt,
-      ...(pref?.pinOrder !== undefined ? { order: pref.pinOrder } : {}),
+      ...(g.pinOrder !== undefined ? { order: g.pinOrder } : {}),
       ...(g.listOrder !== undefined ? { listOrder: g.listOrder } : {}),
       ...(latest?.last?.at ? { at: latest.last.at } : {}),
     });
@@ -272,7 +269,6 @@ export interface HomeSource {
   assistants: AssistantSummary[];
   assistantTopics?: AssistantTopicSummary[];
   groups: GroupSummary[];
-  groupPrefs?: Record<string, GroupPrefs>;
   jobs: Record<string, Job>;
   approvals: Record<string, Approval>;
   routines: Routine[];
@@ -313,7 +309,7 @@ export function homeGroups(s: HomeSource, now = Date.now()): HomeGroups {
   const approvals = Object.values(s.approvals);
   const delegations = Object.values(s.delegations ?? {});
   const assistantTopics = s.assistantTopics ?? [];
-  const all = conversations(s.assistants ?? [], s.groups ?? [], s.groupPrefs ?? {}, s.approvals ?? {}, assistantTopics, s.delegations ?? {});
+  const all = conversations(s.assistants ?? [], s.groups ?? [], s.approvals ?? {}, assistantTopics, s.delegations ?? {});
   const pins = pinList(all, s.query);
   const statusOf = (row: ConversationEntry): "attention" | "assistant" => {
     if (row.kind === "group") {
@@ -665,7 +661,7 @@ export type HomeResumeItem =
 /** 首次使用（完全无历史）时展示的一条具体、可用、不同类型的上手建议。 */
 export interface HomeStarter {
   id: string;
-  icon: "server" | "clock" | "doc" | "apps";
+  icon: "server" | "cal" | "clock" | "doc" | "apps";
   title: string;
   prompt: string;
 }
@@ -897,15 +893,12 @@ export function hasHomeHistory(s: HomeFeedSource): boolean {
   return false;
 }
 
-/** 首次使用（完全无历史）时的 4 条具体、可用、不同类型的上手建议，复用 Hob 现有能力。 */
-export function homeStarters(): HomeStarter[] {
+/** 首次使用（完全无历史）时的 4 条具体、可用、不同类型的上手建议。host：能不能管 Hob 所在的机器，不能的看机器状态没有意义，换一件谁都用得上的。 */
+export function homeStarters(host: boolean): HomeStarter[] {
   return [
-    {
-      id: "check-machine",
-      icon: "server",
-      title: t("检查电脑状态"),
-      prompt: t("查看这台电脑的磁盘和内存占用"),
-    },
+    host
+      ? { id: "check-machine", icon: "server", title: t("检查电脑状态"), prompt: t("查看这台电脑的磁盘和内存占用") }
+      : { id: "plan-trip", icon: "cal", title: t("安排周末出行"), prompt: t("安排一次两天一晚的周末短途旅行，列出行程和要带的东西") },
     {
       id: "daily-brief",
       icon: "clock",

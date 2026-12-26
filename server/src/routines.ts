@@ -4,17 +4,18 @@ import { scriptToolList } from "./script-tools.ts";
 import { pluginCommandToolsForAssistant, pluginToolsForAssistant } from "./plugin-host.ts";
 import { t } from "../../shared/i18n.ts";
 import { pushAssistantTurnEnd } from "./push.ts";
-import { spawn } from "node:child_process";
-import { mkdirSync } from "node:fs";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import { Cron } from "croner";
+import { HOB_SIDE, shownPath } from "../../shared/computers.ts";
 import type { Place, Routine, RoutineCheck, RoutineChecks, RoutineTick } from "../../shared/types.ts";
 import type { HobRuntime } from "./runtime.ts";
-import { timePointText } from "./cron-text.ts";
+import { timePointText } from "../../shared/cron-text.ts";
 import { newId } from "./ids.ts";
 import { isValidTopicId, placeOf } from "./place.ts";
 import { assistantDir, engineDir, groupDir } from "./config.ts";
 import { proxyEnvironment } from "./network-proxy.ts";
+import { sandboxFor, type SandboxChild } from "./sandbox/index.ts";
+import { ensureWorkDir } from "./sandbox/workspace.ts";
 import { killProcessGroup, resolvePosixShell } from "./shell.ts";
 import { scrubSubprocessEnv } from "./subprocess-env.ts";
 
@@ -47,6 +48,8 @@ interface CheckResult {
   output?: string;
   reason?: string;
   tools?: string[];
+  /** 所在的电脑离线，没有检查成：不算脚本出了问题 */
+  away?: true;
 }
 
 function validateCheck(value: unknown): RoutineCheck {
@@ -54,7 +57,8 @@ function validateCheck(value: unknown): RoutineCheck {
   const script = typeof check?.script === "string" ? check.script : "";
   if (!script.trim()) throw new Error("检查脚本是空的。");
   if (check?.then !== "notify" && check?.then !== "job") throw new Error("check.then 只能填 notify 或 job。");
-  return { script, then: check.then };
+  const computer = typeof check.computer === "string" ? check.computer.trim() : "";
+  return { script, then: check.then, ...(computer && computer !== HOB_SIDE ? { computer } : {}) };
 }
 
 /** 设置时区里的现在，形如 "2026-11-07 20:59:35"：和同一格式的时间点直接比字符串就是比先后。 */
@@ -87,6 +91,8 @@ export function validate(schedules: string[], timezone: string): void {
 /** croner 调度：每个开启的定时按 schedules 起一个 Cron，增删改即时生效。 */
 export class RoutineScheduler {
   private delivering = new Set<string>();
+  /** 正在跑的检查和交接 */
+  ticking = 0;
 
   isDelivering(routineId: string, at: string): boolean {
     return this.delivering.has(`${routineId}:${at}`);
@@ -351,6 +357,11 @@ export class RoutineScheduler {
 
   /** 到点做一次：没检查脚本就直接交给助手，有就先跑脚本。 */
   private async tick(routine: Routine): Promise<RoutineTick> {
+    this.ticking += 1;
+    try { return await this.runTick(routine); } finally { this.ticking -= 1; }
+  }
+
+  private async runTick(routine: Routine): Promise<RoutineTick> {
     if (!routine.check) return routine.groupId ? this.handOff(routine) : this.handToAssistant(routine);
     const result = await this.check(routine);
     if (result.outcome === "failed") return { outcome: "failed", reason: result.reason };
@@ -403,32 +414,56 @@ export class RoutineScheduler {
   dir(routine: Routine): string {
     const group = routine.groupId ? this.runtime.store.group(routine.groupId) : undefined;
     const dir = join(group ? groupDir(this.runtime.home, group.parentId ?? group.id) : assistantDir(this.runtime.home, routine.assistantId), "routines", routine.id);
-    mkdirSync(dir, { recursive: true });
-    return dir;
+    return ensureWorkDir(this.runtime.home, dir);
+  }
+
+  /** 检查脚本在哪个目录里跑，写给助手看的：在电脑上的是那边的一个目录 */
+  checkDir(routine: Routine): string {
+    const on = routine.check?.computer;
+    if (!on) return this.dir(routine);
+    const data = this.runtime.computers.hub.link(on)?.info.data;
+    return data ? `电脑 ${on} 上的 ${shownPath(posix.join(data, routine.id))}` : `电脑 ${on} 上它自己的一个目录`;
   }
 
   /** 跑一次检查脚本：退出码 0 且没输出算没变化。 */
-  private async runScript(routine: Routine, script: string): Promise<CheckResult> {
-    await this.runtime.scriptTools.start();
+  private async runScript(routine: Routine, { script, computer }: RoutineCheck): Promise<CheckResult> {
+    const { computers, scriptTools } = this.runtime;
+    const on = computer ? computers.usable(routine.assistantId).find((item) => item.id === computer) : undefined;
+    if (computer && !on) return { outcome: "failed", reason: t("电脑 {id} 已移除，或不再允许这个助手使用。", { id: computer }) };
+    const away: CheckResult = { outcome: "failed", reason: t("电脑「{name}」离线，这次没有检查。", { name: on?.name ?? "" }), away: true };
+    if (on && !on.online) return away;
+    await scriptTools.start();
     const dir = this.dir(routine);
     const calls: string[] = [];
-    const credential = this.runtime.scriptTools.issue({
+    const credential = scriptTools.issue({
       tools: async () => {
         const builtin = buildRouterTools(this.runtime, routine.assistantId, placeOf(routine), dir);
         const reserved = new Set(builtin.map((tool) => tool.name));
         const plugins = pluginToolsForAssistant(this.runtime.plugins, routine.assistantId, reserved);
         for (const tool of plugins) reserved.add(tool.name);
         const commands = pluginCommandToolsForAssistant(this.runtime.plugins, routine.assistantId, reserved);
-        return scriptToolList(builtin, !!(await boundKnowledge(this.runtime, routine.assistantId)).length, plugins, commands);
+        return this.runtime.plugins.hooks.guardTools({ assistantId: routine.assistantId, place: placeOf(routine) }, scriptToolList(builtin, !!(await boundKnowledge(this.runtime, routine.assistantId)).length, plugins, commands));
       },
       onCall: (tool) => calls.push(tool.label),
     });
     const binDirs = [join(engineDir(this.runtime.home), "bin"), ...this.runtime.plugins.binDirsForAssistant(routine.assistantId)];
-    const env = this.runtime.scriptTools.environment(
-      proxyEnvironment(scrubSubprocessEnv(process.env, this.runtime.memory, { home: this.runtime.home }), this.runtime.settings.settings.general),
-      credential.token,
-      binDirs,
-    );
+    let child: SandboxChild;
+    if (on) {
+      try {
+        const link = computers.use(routine.assistantId, on.id, true);
+        child = link.spawn("bash", ["-c", script], { cwd: "", env: await scriptTools.environmentOn(link, credential.token), detached: true, data: routine.id });
+      } catch (error) {
+        credential.revoke();
+        return computers.hub.link(on.id) ? { outcome: "failed", reason: error instanceof Error ? error.message : String(error) } : away;
+      }
+    } else {
+      const env = scriptTools.environment(
+        proxyEnvironment(scrubSubprocessEnv(process.env, this.runtime.memory, { home: this.runtime.home }), this.runtime.settings.settings.general),
+        credential.token,
+        binDirs,
+      );
+      child = sandboxFor(this.runtime.home).spawn(resolvePosixShell({ env }), ["-c", script], { cwd: dir, env, detached: true });
+    }
     return new Promise((resolve) => {
       let settled = false;
       let timedOut = false;
@@ -439,13 +474,6 @@ export class RoutineScheduler {
       const stderrChunks: Buffer[] = [];
       let killTimer: ReturnType<typeof setTimeout> | undefined;
       let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
-
-      const child = spawn(resolvePosixShell({ env }), ["-c", script], {
-        cwd: dir,
-        env,
-        detached: process.platform !== "win32",
-        stdio: ["ignore", "pipe", "pipe"],
-      });
 
       const finish = (result: CheckResult) => {
         if (settled) return;
@@ -498,7 +526,7 @@ export class RoutineScheduler {
       });
 
       child.once("error", (error) => {
-        finish({
+        finish(child.lost ? away : {
           outcome: "failed",
           reason: `无法运行检查脚本：${error.message}`,
           ...(calls.length ? { tools: calls } : {}),
@@ -506,6 +534,10 @@ export class RoutineScheduler {
       });
 
       child.once("close", (code, signal) => {
+        if (child.lost) {
+          finish(away);
+          return;
+        }
         if (timedOut) {
           finish({ outcome: "failed", reason: timeoutReason(), ...(calls.length ? { tools: calls } : {}) });
           return;
@@ -530,13 +562,21 @@ export class RoutineScheduler {
 
   /** 建好或改了检查脚本后试跑一次：第一次跑本该只记下现状；不计入检查次数。 */
   trial(routine: Routine): Promise<CheckResult> {
-    return this.runScript(routine, routine.check!.script);
+    return this.runScript(routine, routine.check!);
   }
 
   private async check(routine: Routine): Promise<CheckResult> {
-    const result = await this.runScript(routine, routine.check!.script);
+    const result = await this.runScript(routine, routine.check!);
     const current = this.runtime.store.routine(routine.id);
     if (!current) return result;
+    // 电脑离线很平常（关机、睡眠），不往对话里提醒，也不算一次检查，只在定时任务那里写明
+    if (result.away) {
+      if (current.checks?.away === result.reason) return result;
+      const next: Routine = { ...current, checks: { ...(current.checks ?? { total: 0, hits: 0 }), away: result.reason } };
+      this.runtime.store.saveRoutine(next);
+      this.runtime.bus.emit({ type: "routine", routine: next });
+      return result;
+    }
     const wasFailing = current.checks?.failing;
     const checks: RoutineChecks = {
       total: (current.checks?.total ?? 0) + 1,
@@ -624,7 +664,8 @@ export class RoutineScheduler {
     }
     // 换脚本不清计数，继续累加
     if (check === null) delete next.check;
-    else if (check !== undefined) next.check = validateCheck(check);
+    // 没写在哪里跑的不换地方
+    else if (check !== undefined) next.check = validateCheck({ computer: routine.check?.computer, ...check });
     this.runtime.store.saveRoutine(next);
     this.apply(next);
     this.runtime.bus.emit({ type: "routine", routine: next });

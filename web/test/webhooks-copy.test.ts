@@ -22,7 +22,7 @@ describe("Webhook 分栏的中英文词条", () => {
     }
     // 带占位符的那几句单独确认（正则只抓到了原文，值里的 {n} 也要在）
     expect(t("{n} 次投递", { n: 2 })).toBe("2 deliveries");
-    expect(t("删掉「{name}」？发送方会立刻收到 404。", { name: "手机脚本结束" })).toContain("手机脚本结束");
+    expect(t("删除「{name}」？发送方将立即收到 404。", { name: "手机脚本结束" })).toContain("手机脚本结束");
   });
 
   it("设置里搜 webhook 能找到这一栏", () => {

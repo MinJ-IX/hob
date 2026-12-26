@@ -367,9 +367,14 @@ describe("report_back tool", () => {
       jobIds: [],
       approvalIds: [],
     });
+    const current = vi.spyOn(hob.runtime.router, "currentDelegation").mockReturnValue("dg-active");
     const activeRes = await tool.execute("e3", { text: "先报个进度" }, undefined, undefined, undefined as never);
+    current.mockRestore();
     expect((activeRes as { isError?: boolean }).isError).toBeFalsy();
     expect(resultText(activeRes)).toBe("你在办「生活管家」转来的事，这一轮说完，结果会自动回到它那里，不用另外交回。");
+    // 事情还没办完，可这一轮是用户另外说的话：他要带的话照样交过去
+    const asideRes = await tool.execute("e3b", { text: "用户说清单里加上雨伞" }, undefined, undefined, undefined as never);
+    expect(resultText(asideRes)).toBe("已交回「生活管家」。");
 
     // 上一层助手已归档不在了
     hob.runtime.store.saveDelegation({

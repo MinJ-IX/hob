@@ -29,8 +29,10 @@ import {
 import {
   DesktopScreenError,
   DESKTOP_DEFAULT_PROXY_CAPABILITY,
+  DESKTOP_PROMOTE_CAPABILITY,
   PROXY_REQUIRES_ISOLATION_ERROR,
   UPGRADE_DESKTOP_IMAGE_ERROR,
+  UPGRADE_DESKTOP_PROMOTE_ERROR,
   type UpdateDesktopScreenPatch,
 } from "./desktop-screens.ts";
 import { activeDesktopScreenConnections, type DesktopToolSession } from "./desktop-tools.ts";
@@ -601,7 +603,7 @@ export function formatStartJobDesktopNote(runtime: HobRuntime, job: Job): string
  *   这个动作满足不了，报错并指明下一步（需要不同隔离方式请新建屏幕）。
  */
 function checkExtraParams(
-  action: "list" | "create" | "use" | "update" | "close",
+  action: "list" | "create" | "use" | "update" | "promote" | "close",
   params: Record<string, unknown>,
 ): { error?: string; ignored?: string[] } {
   if (hasForbiddenProxyCredentialKey(params)) {
@@ -616,6 +618,16 @@ function checkExtraParams(
   } else if (action === "update") {
     if (params.isolated !== undefined) {
       return { error: "update 操作不能传 isolated（屏幕的登录隔离属性在创建后不可修改；需要不同隔离方式请新建屏幕）。" };
+    }
+    for (const key of ["kind", "switch"] as const) if (params[key] !== undefined) ignored.push(key);
+  } else if (action === "promote") {
+    if (params.isolated !== undefined) {
+      return { error: "promote 操作不能传 isolated（屏幕的登录隔离属性在创建后不可修改；需要不同隔离方式请新建屏幕）。" };
+    }
+    for (const key of ["proxy", "proxy_preset", "proxy_source", "timezone", "lang"] as const) {
+      if (params[key] !== undefined) {
+        return { error: "promote 操作只将临时屏转为长期屏，不能同时修改代理、时区或语言；转正后可用 desktop_screen(action=\"update\") 修改。" };
+      }
     }
     for (const key of ["kind", "switch"] as const) if (params[key] !== undefined) ignored.push(key);
   } else if (action === "use") {
@@ -708,6 +720,7 @@ function formatScreenList(
         footer.push("提示：当前云桌面镜像不支持默认出口代理，请升级云桌面镜像后再使用。");
       }
       if (!runtime.desktopScreens.supportsScreenLocale()) footer.push(`提示：${UPGRADE_DESKTOP_LOCALE_ERROR}`);
+      if (!runtime.desktopScreens.hasCapability(DESKTOP_PROMOTE_CAPABILITY)) footer.push(`提示：${UPGRADE_DESKTOP_PROMOTE_ERROR}`);
     }
   }
   return [`云桌面屏幕列表（共 ${screens.length} 块）：`, ...lines, ...footer].join("\n");
@@ -719,9 +732,10 @@ export const ROUTER_DESKTOP_SCREEN_PARAMS = Type.Object({
     Type.Literal("create"),
     Type.Literal("use"),
     Type.Literal("update"),
+    Type.Literal("promote"),
     Type.Literal("close"),
   ], {
-    description: "操作类型：list 查看当前助手的云桌面屏幕列表与绑定状态；create 新建临时屏或长期屏；use 切换当前会话使用的屏幕（不删除数据）；update 修改长期屏幕的名称、用途、代理、时区或语言（临时屏与主屏不可修改）；close 关闭本会话临时屏或请用户确认删除长期屏。",
+    description: "操作类型：list 查看当前助手的云桌面屏幕列表与绑定状态；create 新建临时屏或长期屏；use 切换当前会话使用的屏幕（不删除数据）；update 修改长期屏幕的名称、用途、代理、时区或语言（临时屏与主屏不可修改）；promote 将本助手名下正在使用的临时屏原地转为长期屏（保留浏览器登录态、标签页与文件，解除自动销毁，需填 screen_id 与 name，可选 purpose）；close 关闭本会话临时屏或请用户确认删除长期屏。",
   }),
   kind: Type.Optional(Type.Union([
     Type.Literal("ephemeral"),
@@ -730,10 +744,10 @@ export const ROUTER_DESKTOP_SCREEN_PARAMS = Type.Object({
     description: "create 时必填：ephemeral 临时屏幕（用完关闭或会话释放时自动清理）；named 长期屏幕（持久保留浏览器登录态与标签页）。",
   })),
   name: Type.Optional(Type.String({
-    description: "create 时使用（长期屏幕必填 1–40 字，临时屏幕可选）；update 时可选更新长期屏幕名称。",
+    description: "create 时使用（长期屏幕必填 1–40 字，临时屏幕可选）；update 时可选更新长期屏幕名称；promote 时必填 1–40 字作为新长期屏幕名称。",
   })),
   purpose: Type.Optional(Type.Union([Type.String(), Type.Null()], {
-    description: "create/update 时可选，一句话说明屏幕用途（≤120 字）；update 传 null 可清除。",
+    description: "create/update/promote 时可选，一句话说明屏幕用途（≤120 字）；update/promote 传 null 可清除。",
   })),
   isolated: Type.Optional(Type.Boolean({
     default: false,
@@ -759,7 +773,7 @@ export const ROUTER_DESKTOP_SCREEN_PARAMS = Type.Object({
     description: "create 时可选，默认 true（创建后立即切换到该屏）；传 false 仅创建不切换。",
   })),
   screen_id: Type.Optional(Type.String({
-    description: "use / update / close 时必填：目标屏幕 ID；use 支持填 \"primary\" 切回主屏。主屏不可修改或删除。",
+    description: "use / update / promote / close 时必填：目标屏幕 ID；use 支持填 \"primary\" 切回主屏。主屏不可修改、转正或删除。",
   })),
 });
 
@@ -891,7 +905,6 @@ export function buildRouterDesktopScreenTool(
   runtime: HobRuntime,
   assistantId: string,
   place: Place | undefined,
-  presentApproval: (approval: Approval, signal?: AbortSignal) => Promise<void>,
 ): Tool {
   const sKey = sessionKey(assistantId, place);
   const currentDesktop = () => runtime.router.sessionDesktop(assistantId, place);
@@ -900,15 +913,15 @@ export function buildRouterDesktopScreenTool(
   return {
     name: "desktop_screen",
     label: "云桌面屏幕",
-    description: "管理当前助手的云桌面屏幕：list 列出屏幕与当前绑定；create 新建临时屏或长期屏（支持可选 proxy_preset/无认证 proxy、timezone、lang；配置代理自动启用独立登录，登录隔离创建后不可改）；use 切换当前会话屏幕（支持 \"primary\" 切回主屏，不删除数据）；update 修改长期屏的名称、用途、代理、时区或语言（须空闲无占用，临时屏与主屏不可修改）；close 关闭本会话临时屏，或对长期屏发出用户确认卡后再删除（主屏不可删）。",
+    description: "管理当前助手的云桌面屏幕：list 列出屏幕与当前绑定；create 新建临时屏或长期屏（支持可选 proxy_preset/无认证 proxy、timezone、lang；配置代理自动启用独立登录，登录隔离创建后不可改）；use 切换当前会话屏幕（支持 \"primary\" 切回主屏，不删除数据）；update 修改长期屏的名称、用途、代理、时区或语言（须空闲无占用，临时屏与主屏不可修改）；promote 将本助手名下正在使用的临时屏原地转为长期屏（保留浏览器登录态、标签页与文件，解除自动销毁，需填 screen_id 与 name，可选 purpose）；close 关闭本会话临时屏，或对长期屏发出用户确认卡后再删除（主屏不可删）。",
     parameters: ROUTER_DESKTOP_SCREEN_PARAMS,
     execute: async (_id: string, params: any, signal?: AbortSignal) => {
       if (!isDesktopEnabled(runtime)) return fail("云桌面没有开启。");
       const input = (params ?? {}) as Record<string, unknown>;
       if (hasForbiddenProxyCredentialKey(input)) return fail(INLINE_PROXY_CREDENTIALS_ERROR);
       const action = input.action;
-      if (action !== "list" && action !== "create" && action !== "use" && action !== "update" && action !== "close") {
-        return fail("action 只能是 list、create、use、update 或 close。");
+      if (action !== "list" && action !== "create" && action !== "use" && action !== "update" && action !== "promote" && action !== "close") {
+        return fail("action 只能是 list、create、use、update、promote 或 close。");
       }
 
       if (action === "list") {
@@ -1079,6 +1092,27 @@ export function buildRouterDesktopScreenTool(
             return ok(`已更新${describeMeta(result.meta, runtime)}。${effectNote}`);
           }
 
+          if (action === "promote") {
+            const rawId = typeof input.screen_id === "string" ? input.screen_id.trim() : "";
+            if (!rawId) return fail("promote 操作必须提供 screen_id。");
+            if (typeof input.name !== "string" || !input.name.trim()) {
+              return fail("promote 操作必须提供 1–40 字的长期屏幕名称（name）。");
+            }
+            if (input.purpose !== undefined && input.purpose !== null && typeof input.purpose !== "string") {
+              return fail("purpose 必须是字符串；要清除就传 null。");
+            }
+            const promoted = await runtime.desktopScreens.promoteScreen(rawId, {
+              assistantId,
+              name: input.name,
+              ...(input.purpose !== undefined ? { purpose: input.purpose as string | null } : {}),
+            }, signal);
+            const screens = runtime.desktopScreens.listForAssistant(assistantId);
+            const quotas = runtime.desktopScreens.screenQuotas();
+            const namedCount = screens.filter((m) => m.kind === "named").length;
+            const ephemeralCount = screens.filter((m) => m.kind === "ephemeral").length;
+            return ok(`已原地转为长期屏幕：${describeMeta(promoted, runtime)}。已保留当前浏览器登录态、标签页与文件，不再随任务或会话结束自动销毁。配额：长期屏幕 ${namedCount}/${quotas.namedPerAssistant}，并发临时屏幕 ${ephemeralCount}/${quotas.ephemeralPerAssistant}。`);
+          }
+
           if (action === "use") {
             const rawId = typeof input.screen_id === "string" ? input.screen_id.trim() : "";
             if (!rawId) return fail("use 操作必须提供 screen_id（屏幕 ID，或填 \"primary\" 切回主屏）。");
@@ -1200,10 +1234,7 @@ export function buildRouterDesktopScreenTool(
             },
             createdAt: new Date().toISOString(),
           };
-          runtime.store.saveApproval(approval);
-          const delegationId = runtime.router.currentDelegation(assistantId, place);
-          if (delegationId) runtime.delegations.addApproval(delegationId, approval.id);
-          await presentApproval(approval, signal);
+          await runtime.router.presentApproval(approval, signal);
           return endTurn(`已请用户确认是否删除长期屏幕「${screenName}」（${meta.id}），这一轮先到这里；用户确认后 Hob 会执行删除，取消则会保留。`);
         } catch (error) {
           return fail(errorMessage(error));
@@ -1241,6 +1272,9 @@ export function buildWorkerDesktopScreenTool(
       const action = input.action;
       if (action === "update") {
         return fail("后台任务不能修改长期屏幕或临时屏幕的环境配置；如需不同代理、时区或语言，请新建本任务专属临时屏（action=\"create\", kind=\"ephemeral\"）。");
+      }
+      if (action === "promote") {
+        return fail("后台任务不能将临时屏幕转为长期屏幕；如需保留登录态或文件，请在任务结束前提醒用户在云桌面「更多」或主对话中将其转为长期屏幕。");
       }
       if (action !== "list" && action !== "create" && action !== "use" && action !== "close") {
         return fail("action 只能是 list、create、use 或 close。");

@@ -7,8 +7,10 @@ export default defineConfig({
   root: "web",
   plugins: [react()],
   // 预打包依赖用 es2022：@novnc/novnc 顶层有 await，默认目标（chrome87 等）编不过
-  optimizeDeps: { esbuildOptions: { target: "es2022" } },
-  build: { outDir: "../dist/web", emptyOutDir: true, target: "es2022" },
+  // entries：build 里写了入口以后，开发服务默认只扫那几个网页的依赖；测试用的页面也要先打包好，否则打开时会中途刷新
+  optimizeDeps: { entries: ["**/*.html"], esbuildOptions: { target: "es2022" } },
+  // card.html 是只显示一张卡的小页面：聊天软件里的链接和手机应用打开它，不用加载整个界面
+  build: { outDir: "../dist/web", emptyOutDir: true, target: "es2022", rollupOptions: { input: ["web/index.html", "web/card.html"] } },
   server: {
     port: Number(process.env.HOB_WEB_PORT ?? 5173),
     proxy: {

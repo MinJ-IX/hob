@@ -6,7 +6,7 @@ import type { AssistantSummary, GroupSummary } from "../../../shared/types.ts";
 vi.mock("../store.ts", () => ({
   openGroup: vi.fn(),
   shallow: () => false,
-  useAppSelect: (pick: (state: unknown) => unknown) => pick({ assistants: [], groupPrefs: {} }),
+  useAppSelect: (pick: (state: unknown) => unknown) => pick({ assistants: [] }),
   closeAssistantMenu: vi.fn(),
   pinConversation: vi.fn(),
   saveListOrder: vi.fn(),

@@ -1,6 +1,7 @@
 import { Type } from "typebox";
 import type { PluginHost } from "./plugin-host.ts";
 import { pluginToolName } from "./plugin-host.ts";
+import { offersPlugin } from "./quota.ts";
 
 export function searchPluginsTool(host: PluginHost, assistantId: string) {
   return {
@@ -13,7 +14,18 @@ export function searchPluginsTool(host: PluginHost, assistantId: string) {
       const installed = host.store.list();
       const catalog = host.store.catalog();
       const sources = host.store.sources.list();
-      const entries = [...catalog.map(entry => ({ ...entry, plugin: installed.find(p => p.id === entry.id && p.source === entry.source) })), ...installed.filter(p => !catalog.some(entry => entry.id === p.id && entry.source === p.source)).map(plugin => ({ id: plugin.id, version: plugin.version, manifest: host.store.files(plugin.id).manifest, plugin, source: plugin.source, sourceName: plugin.sourceName ?? sources.find(source => source.id === plugin.source)?.name ?? (plugin.source === "custom" ? "自定义" : plugin.source), error: undefined }))];
+      const entries = [
+        ...catalog
+          .filter(entry => entry.error || offersPlugin(host.store.home, entry.manifest))
+          .map(entry => ({ ...entry, plugin: installed.find(p => p.id === entry.id && p.source === entry.source) })),
+        ...installed
+          .filter(p => !catalog.some(entry => entry.id === p.id && entry.source === p.source))
+          .filter(p => {
+            try { return offersPlugin(host.store.home, host.store.files(p.id).manifest); }
+            catch { return true; }
+          })
+          .map(plugin => ({ id: plugin.id, version: plugin.version, manifest: host.store.files(plugin.id).manifest, plugin, source: plugin.source, sourceName: plugin.sourceName ?? sources.find(source => source.id === plugin.source)?.name ?? (plugin.source === "custom" ? "自定义" : plugin.source), error: undefined })),
+      ];
       const needle = query?.trim().toLowerCase() ?? "";
       const words = needle.split(/[\s,，、]+/).filter(Boolean); // 模型常写「GitHub 查看 PR」这样的多个词，任一个词对上就算
       const rows = entries.map(entry => {

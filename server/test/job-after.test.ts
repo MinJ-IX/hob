@@ -1,8 +1,8 @@
-import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import type { Job } from "../../shared/types.ts";
 import { buildRouterTools } from "../src/router-tools.ts";
 import { call, makeHob, text, waitFor } from "./helpers.ts";
+import { fileOf, readFileSync } from "./stored-files.ts";
 
 /**
  * 假模型：对话层的回合回一句话；任务的第一次调用按 reply 交结果，交完再问就回一句话收尾
@@ -109,7 +109,7 @@ describe("任务依赖（after）", () => {
 
       const b = await hob.runtime.jobs.start("hob", { title: "再写总结", instruction: "JOB_B 写总结", after: [a.id] });
       await hob.runtime.jobs.waitIdle();
-      const said = readFileSync(hob.runtime.store.workerFile(b.id), "utf8");
+      const said = readFileSync(fileOf(hob.runtime.store.workerLog(b.id)), "utf8");
       expect(said).toContain(`「先查目录」（${a.id}）已完成，报告：${report}`);
     } finally {
       hob.close();

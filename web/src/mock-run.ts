@@ -70,6 +70,8 @@ const search = (base: number, id: string, sec: number, query: string, extra: Par
   tool(base, id, sec, "web_search", `联网搜索：${query}`, { query }, extra);
 const think = (base: number, id: string, sec: number, text: string): JobStep => ({ id, kind: "thinking", at: at(base, sec), text });
 const say = (base: number, id: string, sec: number, text: string): JobStep => ({ id, kind: "text", at: at(base, sec), from: "assistant", text });
+/** 在用户电脑上执行的步骤；那台电脑和 mock-computers 里的一致 */
+const onStudio = { computer: { id: "studio", name: "studio" } };
 const report = (base: number, id: string, sec: number): JobStep => tool(base, id, sec, "report", "提交结果", {}, { durationMs: 1000 });
 
 function longOutput(lines: number): string {
@@ -114,7 +116,7 @@ export function addRunScene(
       bash(start, "b9", 50, "node scripts/margin-by-drink.mjs --quarter q3", { durationMs: 9000, output: "拿铁      毛利 58%\n美式      毛利 71%\n抹茶拿铁  毛利 37%  ← 低于 40%\n燕麦拿铁  毛利 41%" }),
       think(start, "b10", 62, "抹茶拿铁毛利偏低，是抹茶粉的单价涨了还是配方里的量偏多？按小时再拆一次看看。"),
       read(start, "b11", 70, "data/sales/hourly-2026-q3.csv", { durationMs: 2000 }),
-      bash(start, "b12", 80, "node scripts/margin-by-hour.mjs --drink 抹茶拿铁", { running: true }),
+      bash(start, "b12", 80, "node scripts/margin-by-hour.mjs --drink 抹茶拿铁", { running: true, ...onStudio }),
     ];
     if (scene === "run-job-brief-open") db.jobs[id] = { ...db.jobs[id]!, instruction: BRIEF };
   }
@@ -143,10 +145,10 @@ export function addRunScene(
       bash(start, "d5", 12, "node scripts/normalize-names.mjs data/", { durationMs: 14000, output: "读入 3 份名单，共 1 412 行\n去掉表头和空行后 1 286 条\n身份证号格式不对的 3 条，已单独放进 out/bad-ids.csv" }),
       say(start, "d6", 30, "名字的写法有几种：全角、半角、带不带「老师」，先统一再比。"),
       edit(start, "d7", 36, "scripts/match.mjs", "const KEY = row.name;", "const KEY = row.idNo || normalizeName(row.name);", { durationMs: 2000 }),
-      bash(start, "d8", 44, "node scripts/match.mjs --out out/duplicates.csv", { durationMs: 19000, output: longOutput(120) }),
+      bash(start, "d8", 44, "node scripts/match.mjs --out out/duplicates.csv", { durationMs: 19000, output: longOutput(120), ...onStudio }),
       read(start, "d9", 70, "out/duplicates.csv", { durationMs: 1000 }),
       search(start, "d10", 80, "学校 报名 同一学生 重复 登记 处理方式", { durationMs: 4000 }),
-      bash(start, "d11", 95, "npm test -- roster", { durationMs: 41000, output: " ✓ roster/normalize.test.ts (9 tests) 212ms\n ✓ roster/match.test.ts (14 tests) 640ms\n\n Test Files  2 passed (2)\n      Tests  23 passed (23)" }),
+      bash(start, "d11", 95, "npm test -- roster", { ...onStudio, durationMs: 41000, output: " ✓ roster/normalize.test.ts (9 tests) 212ms\n ✓ roster/match.test.ts (14 tests) 640ms\n\n Test Files  2 passed (2)\n      Tests  23 passed (23)" }),
       think(start, "d12", 140, "重复的 41 组里有 4 组判断不了，要写清楚不要猜。报告按学校和班级各给一个汇总。"),
       edit(start, "d13", 150, "out/roster-report.md", "（待填）", "41 组重复，29 组是家长分别填的。", { durationMs: 3000 }),
       edit(start, "d14", 160, "out/check-roster.mjs", "// TODO", "// 复现报告里的 41 组和 4 组待定", { durationMs: 2000 }),

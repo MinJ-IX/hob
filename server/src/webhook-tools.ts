@@ -102,7 +102,7 @@ export function buildWebhookTools(
 
   const formatLine = (webhook: WebhookView): string => {
     const status = webhook.enabled ? "启用中" : "已停用";
-    const delivery = webhook.delivery === "job" ? "起任务" : "投消息";
+    const delivery = webhook.delivery === "job" ? "创建任务" : "发送消息";
     const auth = webhook.auth === "hmac" ? "HMAC-SHA256" : "Bearer";
     const limit = webhook.maxPendingRuns ?? DEFAULT_MAX_PENDING_RUNS;
     return `- ${webhook.name}（${webhook.id}）｜${status}｜${delivery}｜${auth}｜路径 ${webhook.endpointPath}｜密钥 ${webhook.secretMasked}｜单条并发 ${webhook.pendingRuns}/${limit}｜累计 ${webhook.deliveryCount} 次`;
@@ -155,7 +155,7 @@ export function buildWebhookTools(
         const lines: string[] = [
           `Webhook「${found.name}」（${found.id}）`,
           `归属助手：${nameOf(found.assistantId)}（${found.assistantId}）`,
-          `状态：${found.enabled ? "启用中" : "已停用"}｜投递方式：${found.delivery === "job" ? "起任务" : "投消息"}｜鉴权：${found.auth === "hmac" ? "HMAC-SHA256" : "Bearer"}`,
+          `状态：${found.enabled ? "启用中" : "已停用"}｜投递方式：${found.delivery === "job" ? "创建任务" : "发送消息"}｜鉴权：${found.auth === "hmac" ? "HMAC-SHA256" : "Bearer"}`,
           `入站路径：${found.endpointPath}｜密钥掩码：${found.secretMasked}`,
           `并发：单条 ${found.pendingRuns}/${found.maxPendingRuns ?? DEFAULT_MAX_PENDING_RUNS}｜助手总计 ${totalPending}/${totalLimit}｜累计投递 ${found.deliveryCount} 次`,
         ];

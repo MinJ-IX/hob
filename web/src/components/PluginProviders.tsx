@@ -36,6 +36,7 @@ import {
   submitPluginSignInCode,
   useApp,
 } from "../store.ts";
+import { hasAccount } from "../account.ts";
 import { DeviceCodeLoginCard, remainingMinutes } from "./DeviceCodeCard.tsx";
 import { Disclosure } from "./Disclosure.tsx";
 import { formatContextWindow, keylessOnly, permissionMeta, pluginPermissions, pluginReviewedVersion } from "./plugin-meta.ts";
@@ -162,6 +163,7 @@ export function PluginUpdateApprovalBanner({
   onApprove: () => void;
   onKeepDisabled: () => void;
 }) {
+  const shared = hasAccount(useApp().me);
   const version = pluginReviewedVersion(item.manifest, item.plugin.version);
   const changes = item.plugin.capabilityChanges ?? [];
   const allPerms = pluginPermissions(item.manifest, Boolean(item.providers?.length));
@@ -199,7 +201,7 @@ export function PluginUpdateApprovalBanner({
       {(orderedPerms.length > 0 || extraChanges.length > 0) ? (
         <div className="plugin-perm-list">
           {orderedPerms.map(({ slug, isNew }) => {
-            const meta = permissionMeta(slug);
+            const meta = permissionMeta(slug, shared);
             return (
               <div className="plugin-perm-row" key={slug}>
                 <span className={`hob-tag ${isNew ? "new" : "old"}`}>{isNew ? t("新增") : t("已有")}</span>
@@ -1262,7 +1264,7 @@ export function ProviderSignInCard({
         <div className="plugin-login-title">{method ? localizedMethodLabel(method) : t("登录账号")}</div>
         <div className="plugin-login-desc">
           {t("点击下方按钮发起 {name} 登录。完成后即可在「设置 → 服务商」和模型列表中使用。", { name: provider.name })}
-          {effectiveCli?.declared && !effectiveCli.installed ? ` ${t("第一次登录会先在运行 Hob 的机器上装好 {name}，要等一会儿。", { name: effectiveCli.name || t("本机客户端") })}` : null}
+          {effectiveCli?.declared && !effectiveCli.installed ? ` ${t("首次登录时，将先在运行 Hob 的机器上安装 {name}，请稍候。", { name: effectiveCli.name || t("本机客户端") })}` : null}
         </div>
         {error ? <div className="badline" role="alert">{error}</div> : null}
         <div className="plugin-actions">

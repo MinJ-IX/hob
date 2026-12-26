@@ -22,6 +22,7 @@ import { appUrl } from "../base-url.ts";
 import type { AssistantSummary, AvatarGenAttempt, AvatarGenCheck, AvatarGenRun, PixelAvatarResult } from "../../../shared/types.ts";
 import { Icon } from "../icons.tsx";
 import { Avatar } from "../sprites.tsx";
+import { canUseOwnKeys } from "../account.ts";
 import { closeSub, designAvatarSeries, patchAssistant, exportAvatarSeries, retryAvatarGen, saveSettings, setSection, useApp } from "../store.ts";
 import { PageHead, SubBack } from "./SettingsParts.tsx";
 import { useMenu } from "./use-menu.ts";
@@ -307,7 +308,7 @@ export function SeriesDetail({ id }: { id: string }) {
     return (
       <>
         <SubBack label={t("外观")} />
-        <PageHead title={id} desc={t("找不到这套头像：它被删掉了，或者提供它的插件被卸载了。")} />
+        <PageHead title={id} desc={t("找不到这套头像：已被删除，或提供它的插件已卸载。")} />
       </>
     );
   }
@@ -411,12 +412,12 @@ export function SeriesDetail({ id }: { id: string }) {
         ) : null}
       </div>
       {canGenerate && missing.length && imageOff ? (
-        <div className="note series-foot-note">{t("生成头像要用图像生成，还没配置。")}<button type="button" className="link" onClick={() => setSection("image")}>{t("去设置 → 图像生成")}</button></div>
+        <div className="note series-foot-note">{t("生成头像要用图像生成，还没配置。")}{canUseOwnKeys(s.me) ? <button type="button" className="link" onClick={() => setSection("image")}>{t("去设置 → 图像生成")}</button> : null}</div>
       ) : null}
       {menu.menu ? createPortal(
         <div className="amenu series-menu" ref={menu.box} role="menu">
           <button type="button" role="menuitem" onClick={() => { menu.close(); void exportZip(); }}>{t("导出成插件")}</button>
-          <button type="button" role="menuitem" onClick={() => { menu.close(); void remove(); }}>{t("删掉这套")}</button>
+          <button type="button" role="menuitem" onClick={() => { menu.close(); void remove(); }}>{t("删除这套")}</button>
         </div>, document.body,
       ) : null}
       {opened ? createPortal(
@@ -442,7 +443,7 @@ export function SeriesDetail({ id }: { id: string }) {
   }
 
   async function remove() {
-    if (!window.confirm(t("删掉这套系列？已生成的图、参考图都会删掉，不能恢复。"))) return;
+    if (!window.confirm(t("删除这套系列？已生成的图和参考图将一并删除，无法恢复。"))) return;
     const { error: message } = await designAvatarSeries.remove(series.id);
     if (message) setError(message);
     else closeSub();

@@ -6,6 +6,7 @@ export const runEn: Record<string, string> = {
   "已回复": "Replied",
   "思考": "Thinking",
   "提交结果": "Submit result",
+  "在 {name} 上": "on {name}",
   "查找": "Find",
   "查看目录": "List folder",
   "正在修改": "Editing",

@@ -1,0 +1,9 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`每张示例卡都放得下，不丢内容，表单不用按钮也填得完 1`] = `
+{
+  "none": 190,
+  "page": 44,
+  "reply": 52,
+}
+`;

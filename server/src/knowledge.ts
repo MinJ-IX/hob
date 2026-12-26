@@ -4,12 +4,16 @@ import { basename, dirname, extname, join, relative, resolve, sep } from "node:p
 import { fileKind, isTextKind } from "../../shared/files.ts";
 import { knowledgeGroup, type KnowledgeCollection, type KnowledgeEntry, type KnowledgeEntryView, type KnowledgeGroup, type KnowledgeOrigin, type KnowledgePage } from "../../shared/knowledge.ts";
 import type { EmbeddingSettings } from "../../shared/types.ts";
-import { embed, embeddingKey, embeddingModel } from "./embedding.ts";
+import { timed } from "./bounds.ts";
+import { embedFor, embeddingModel } from "./embedding.ts";
 import { extractChunks, UnsupportedIndex, type IndexedChunk } from "./knowledge-index.ts";
 import type { Bus } from "./bus.ts";
 import { looksText, isInPagesDir } from "./files.ts";
+import { userDb } from "./db.ts";
 import { newId } from "./ids.ts";
 import type { Store } from "./store.ts";
+import { runInSandbox } from "./sandbox/index.ts";
+import { inContainers, readInside } from "./sandbox/workspace.ts";
 
 /** 从数据目录内的相对路径推任务 id：老布局 jobs/<jid>/…，新布局 assistants/<aid>/jobs/<jid>/… */
 function jobIdFromPath(rel: string): string | undefined {
@@ -22,6 +26,21 @@ type Query = { origin?: string; collection?: string; kind?: string; assistantId?
 type Collection = Omit<KnowledgeCollection, "count">;
 type IndexFile = { model: string; dims: number; name?: string; chunks: IndexedChunk[] };
 type SearchResult = { entry: KnowledgeEntry; chunk: IndexedChunk; score: number };
+
+const EXTRACT = `
+const { extractChunks, UnsupportedIndex } = await import(process.argv[1]);
+const reply = await extractChunks(JSON.parse(process.argv[2])).then((chunks) => ({ chunks }), (error) => ({ error: error.message, unsupported: error instanceof UnsupportedIndex }));
+process.stdout.write(JSON.stringify(reply));`;
+
+/** 把文件拆成能搜的小段。服务器版在他自己的沙箱里拆：很小的 PDF 也能解开成几个 GB，在 Hob 这边解会让所有人一起停下。 */
+async function extract(home: string, { path, kind, name }: KnowledgeEntry): Promise<IndexedChunk[]> {
+  if (!inContainers()) return extractChunks({ path, kind, name });
+  const args = ["--disable-warning=ExperimentalWarning", "--input-type=module", "-e", EXTRACT, new URL("./knowledge-index.ts", import.meta.url).href, JSON.stringify({ path, kind, name })];
+  const { stdout } = await runInSandbox(home, "node", args, { cwd: "/", env: {}, timeoutMs: 120_000, maxBytes: 64 * 1024 * 1024 });
+  const reply = JSON.parse(stdout.toString()) as { chunks: IndexedChunk[]; error?: undefined } | { error: string; unsupported: boolean };
+  if (reply.error === undefined) return reply.chunks;
+  throw reply.unsupported ? new UnsupportedIndex(reply.error) : new Error(reply.error);
+}
 // 评测（knowledge-eval.mjs）：0.55 保留 19/20 相关问题，无关误附 0/8。
 // 只有关键词时不自动附：同一组题，覆盖率门槛 0.3 只附对 8/20，附错 7 次，噪音比收益大，交给模型自己调工具。
 const VECTOR_GATE = 0.55;
@@ -49,15 +68,10 @@ export class KnowledgeStore {
     return this.pending;
   }
   private read<T>(name: string): T[] {
-    const path = join(this.root, name);
-    return existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) as T[] : [];
+    return userDb(this.home).read<T[]>(`knowledge/${name}`, []);
   }
   private write(name: string, data: unknown): void {
-    const path = join(this.root, name);
-    mkdirSync(this.root, { recursive: true });
-    const tmp = `${path}.${process.pid}.tmp`;
-    writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600 });
-    renameSync(tmp, path);
+    userDb(this.home).write(`knowledge/${name}`, data);
   }
   private changed(): void {
     this.bus.emit({ type: "knowledge" });
@@ -117,9 +131,9 @@ export class KnowledgeStore {
     const model = this.model();
     const indexedName = entry.name;
     try {
-      const chunks = await extractChunks(entry);
+      const chunks = await extract(this.home, entry);
       if (!chunks.length) throw new UnsupportedIndex("文件没有可索引的文字");
-      const vectors = config.source === "openai" && chunks.length ? await embed(config, embeddingKey(this.home), chunks.map((c) => `${c.heading}\n${c.text}`)) : [];
+      const vectors = config.source !== "off" && chunks.length ? await embedFor(this.home, config, chunks.map((c) => `${c.heading}\n${c.text}`)) : [];
       await this.enqueue(() => {
         const all = this.entries();
         const current = all.find((e) => e.id === id && e.hash === hash && e.collections.length);
@@ -171,7 +185,7 @@ export class KnowledgeStore {
       return;
     }
     // ponytail: 文件上限 100 MB，目前同步读写；需要处理更大文件时改为流式哈希和复制。
-    const data = readFileSync(input.path);
+    const data = readInside(this.home, input.path);
     if (data.length > this.maxBytes) {
       console.warn("知识库跳过过大文件：", input.path);
       return;
@@ -202,7 +216,7 @@ export class KnowledgeStore {
       mkdirSync(join(this.root, "text"), { recursive: true });
       const content = data.toString("utf8");
       const text = kind === "html"
-        ? content.replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, " ").replace(/<[^>]*>/g, " ")
+        ? timed(1000, () => content.replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, " ").replace(/<[^>]*>/g, " "))
         : content;
       writeFileSync(join(this.root, "text", `${hash}.txt`), Buffer.from(text).subarray(0, 64 * 1024), { mode: 0o600 });
     }
@@ -338,9 +352,9 @@ export class KnowledgeStore {
     rankedWords.forEach((c, i) => { c.score += 1 / (60 + i + 1); });
     let vectorAvailable = false;
     const config = this.embedding();
-    if (config.source === "openai" && candidates.some((c) => c.vector)) {
+    if (config.source !== "off" && candidates.some((c) => c.vector)) {
       try {
-        const [q] = await embed(config, embeddingKey(this.home), [query]);
+        const [q] = await embedFor(this.home, config, [query]);
         const norm = Math.hypot(...q!);
         if (!norm) throw new Error("查询向量为零");
         for (const c of candidates) {

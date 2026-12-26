@@ -20,7 +20,7 @@ function okFetch(body: unknown, calls: { n: number }, status = 200): typeof fetc
   }) as unknown as typeof fetch;
 }
 
-function failingFetch(calls: { n: number }, message = "连不上"): typeof fetch {
+function failingFetch(calls: { n: number }, message = "无法连接"): typeof fetch {
   return (async () => {
     calls.n += 1;
     throw new Error(message);

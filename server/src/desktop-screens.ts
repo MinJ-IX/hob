@@ -1,6 +1,4 @@
-import { randomBytes, randomInt } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { randomInt } from "node:crypto";
 import type {
   DesktopLoginIsolation,
   DesktopScreen,
@@ -13,7 +11,7 @@ import type {
   Job,
   Place,
 } from "../../shared/types.ts";
-import { desktopScreensPath } from "./config.ts";
+import { userDb } from "./db.ts";
 import { DesktopHttpError } from "./desktop.ts";
 import {
   buildRuntimeProxyUrl,
@@ -53,10 +51,12 @@ export const SCREEN_ID_RE = /^[a-z0-9-]{1,64}$/;
 export const MULTI_SCREEN_CAPABILITIES = ["screen-delete", "screen-isolation", "screen-ephemeral"] as const;
 export const DESKTOP_KEEP_RUNNING_CAPABILITY = "screen-keep-running";
 export const DESKTOP_DEFAULT_PROXY_CAPABILITY = "screen-default-proxy";
+export const DESKTOP_PROMOTE_CAPABILITY = "screen-promote";
 export const UPGRADE_DESKTOP_IMAGE_ERROR = "当前云桌面镜像版本不支持多屏幕或独立登录，请升级 hob-desktop 镜像。";
 export const PROXY_REQUIRES_ISOLATION_ERROR = "共享登录屏不能配置本屏独立代理；如需让主屏或共享登录屏走代理，请在「设置 → 云桌面」修改默认出口代理。";
 export const UPGRADE_DESKTOP_KEEP_RUNNING_ERROR = "当前云桌面镜像版本不支持屏幕保持运行，请升级 hob-desktop 镜像。";
 export const UPGRADE_DESKTOP_DEFAULT_PROXY_ERROR = "当前云桌面镜像版本不支持云桌面默认出口代理，请升级 hob-desktop 镜像。";
+export const UPGRADE_DESKTOP_PROMOTE_ERROR = "当前云桌面镜像版本不支持将临时屏幕转为长期屏幕，请升级 hob-desktop 镜像。";
 
 const ID_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
 const ORPHAN_EPHEMERAL_STALE_MS = 5 * 60_000;
@@ -96,6 +96,8 @@ export interface StoredDesktopScreen {
   forceDelete?: boolean;
 }
 
+const SCREENS = "system/desktop-screens.json";
+
 interface DesktopScreensFile {
   version: 1;
   screens: StoredDesktopScreen[];
@@ -121,6 +123,12 @@ export interface CreateDesktopScreenInput {
   lang?: string;
   owner?: DesktopScreenOwner;
   instanceId?: string;
+}
+
+export interface PromoteDesktopScreenInput {
+  name: string;
+  purpose?: string | null;
+  assistantId?: string;
 }
 
 export interface UpdateDesktopScreenPatch {
@@ -294,7 +302,6 @@ function activityMs(screen: DesktopScreen): number {
  * - 负责能力探测、配额护栏、429 空闲屏 LRU 休眠让位、重启恢复与归档清理。
  */
 export class DesktopScreenManager {
-  private readonly filePath: string;
   private readonly screens = new Map<string, StoredDesktopScreen>();
   /** 仅持久化长期屏（named）绑定；临时屏绑定仅存内存 */
   private readonly sessionBindings = new Map<string, string>();
@@ -304,6 +311,8 @@ export class DesktopScreenManager {
   /** 按屏幕 ID 串行化 keepRunning 写请求，避免并发乱序 */
   private readonly keepRunningLocks = new Map<string, Promise<unknown>>();
   private readonly keepRunningVersion = new Map<string, number>();
+  /** 按屏幕 ID 串行化 promote 请求，防止并发转正或竞态 */
+  private readonly promoteLocks = new Map<string, Promise<unknown>>();
   private healthLoaded = false;
   private _capabilities?: string[];
   private _maxScreens?: number;
@@ -318,14 +327,12 @@ export class DesktopScreenManager {
     private readonly runtime: HobRuntime,
     private readonly env: NodeJS.ProcessEnv = process.env,
   ) {
-    this.filePath = desktopScreensPath(runtime.home);
     this.load();
   }
 
   private load(): void {
-    if (!existsSync(this.filePath)) return;
     try {
-      const parsed = JSON.parse(readFileSync(this.filePath, "utf8")) as Partial<DesktopScreensFile>;
+      const parsed = userDb(this.runtime.home).read<Partial<DesktopScreensFile> | undefined>(SCREENS, undefined);
       if (parsed?.version !== 1) return;
       if (Array.isArray(parsed.screens)) {
         for (const item of parsed.screens) {
@@ -358,12 +365,11 @@ export class DesktopScreenManager {
         }
       }
     } catch (error) {
-      console.error(`读取云桌面屏幕注册表失败（${this.filePath}）：`, error instanceof Error ? error.message : String(error));
+      console.error("读取云桌面屏幕注册表失败：", error instanceof Error ? error.message : String(error));
     }
   }
 
   private save(): void {
-    mkdirSync(dirname(this.filePath), { recursive: true });
     const data: DesktopScreensFile = {
       version: 1,
       screens: [...this.screens.values()],
@@ -372,10 +378,7 @@ export class DesktopScreenManager {
         ? { keepRunning: Object.fromEntries([...this.keepRunningScreens].sort().map((id) => [id, true])) }
         : {}),
     };
-    const tmp = `${this.filePath}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
-    writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600 });
-    chmodSync(tmp, 0o600);
-    renameSync(tmp, this.filePath);
+    userDb(this.runtime.home).write(SCREENS, data);
   }
 
   private isDesktopConfigured(): boolean {
@@ -500,6 +503,9 @@ export class DesktopScreenManager {
     return [this.primaryMeta(assistantId), ...named.map((r) => this.recordToMeta(r)), ...ephemeral.map((r) => this.recordToMeta(r))];
   }
 
+  /** 有没有屏幕要一直开着 */
+  keepsRunning(): boolean { return this.keepRunningScreens.size > 0; }
+
   isKeepRunning(screenId: string): boolean {
     const meta = this.resolve(screenId);
     return Boolean(meta && meta.kind !== "ephemeral" && this.keepRunningScreens.has(screenId));
@@ -588,6 +594,8 @@ export class DesktopScreenManager {
   }
 
   desktopVersionState(): { version?: string; needsUpdate?: boolean } {
+    // 服务器给开的那个用哪个版本由服务器定，他自己更新不了，不提醒
+    if (this.runtime.desktop.managed) return {};
     return {
       ...(this._desktopVersion !== undefined ? { version: this._desktopVersion } : {}),
       ...(this._desktopNeedsUpdate !== undefined ? { needsUpdate: this._desktopNeedsUpdate } : {}),
@@ -626,12 +634,16 @@ export class DesktopScreenManager {
     return this.hasCapability(DESKTOP_KEEP_RUNNING_CAPABILITY);
   }
 
+  supportsScreenPromote(): boolean {
+    return this.hasCapability(DESKTOP_PROMOTE_CAPABILITY);
+  }
+
   /** 按所需能力集合校验 desktopd 镜像能力；缺项时明确提示升级，绝不静默降级。 */
   async ensureCapabilities(
-    required: { multiScreen?: boolean; proxy?: boolean; defaultProxy?: boolean; locale?: boolean },
+    required: { multiScreen?: boolean; proxy?: boolean; defaultProxy?: boolean; locale?: boolean; promote?: boolean },
     signal?: AbortSignal,
   ): Promise<void> {
-    if (!required.multiScreen && !required.proxy && !required.defaultProxy && !required.locale) return;
+    if (!required.multiScreen && !required.proxy && !required.defaultProxy && !required.locale && !required.promote) return;
     if (!this.healthLoaded) {
       await this.refreshHealth(signal);
     }
@@ -646,6 +658,9 @@ export class DesktopScreenManager {
     }
     if (required.locale && !this.supportsScreenLocale()) {
       throw new DesktopScreenError(409, "desktop_upgrade_required", UPGRADE_DESKTOP_LOCALE_ERROR);
+    }
+    if (required.promote && !this.supportsScreenPromote()) {
+      throw new DesktopScreenError(409, "desktop_upgrade_required", UPGRADE_DESKTOP_PROMOTE_ERROR);
     }
   }
 
@@ -1173,6 +1188,173 @@ export class DesktopScreenManager {
     return this.recordToMeta(record);
   }
 
+  private async withPromoteLock<T>(screenId: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.promoteLocks.get(screenId) ?? Promise.resolve();
+    const run = prev.catch(() => undefined).then(fn);
+    const tracked = run.then(() => undefined, () => undefined);
+    this.promoteLocks.set(screenId, tracked);
+    try {
+      return await run;
+    } finally {
+      if (this.promoteLocks.get(screenId) === tracked) {
+        this.promoteLocks.delete(screenId);
+      }
+    }
+  }
+
+  /**
+   * 将临时云桌面屏幕（ephemeral）原地无损转为长期屏幕（named）：
+   * - 保留屏幕 ID、隔离模式、代理、时区、语言、浏览器登录态与文件区，不重启浏览器；
+   * - 先探测 desktopd 能力与调用远端 promote 接口（远端未启动过的临时屏允许 404 screen_not_found），成功后原子更新注册表；
+   * - 迁移内存中的临时会话绑定至持久化 sessionBindings，并同步将关联后台任务的 desktop.mode 改为 named。
+   */
+  async promoteScreen(
+    screenId: string,
+    input: PromoteDesktopScreenInput,
+    signal?: AbortSignal,
+  ): Promise<DesktopScreenMeta> {
+    if (!SCREEN_ID_RE.test(screenId)) {
+      throw new DesktopScreenError(400, "bad_screen_id", "屏幕 id 无效。");
+    }
+    if (typeof input.name !== "string" || input.name.includes("\0")) {
+      throw new DesktopScreenError(400, "invalid_name", "长期屏幕名称须为 1–40 字。");
+    }
+    const normalizedName = input.name.trim();
+    if (!normalizedName || charLength(normalizedName) > 40) {
+      throw new DesktopScreenError(400, "invalid_name", "长期屏幕名称须为 1–40 字。");
+    }
+    let normalizedPurpose: string | null | undefined;
+    if (input.purpose !== undefined) {
+      if (input.purpose === null || input.purpose === "") {
+        normalizedPurpose = null;
+      } else if (typeof input.purpose !== "string" || input.purpose.includes("\0")) {
+        throw new DesktopScreenError(400, "invalid_purpose", "屏幕用途说明无效。");
+      } else {
+        const trimmed = input.purpose.trim();
+        if (charLength(trimmed) > 120) {
+          throw new DesktopScreenError(400, "invalid_purpose", "屏幕用途说明不能超过 120 字。");
+        }
+        normalizedPurpose = trimmed || null;
+      }
+    }
+
+    return await this.withPromoteLock(screenId, async () => {
+      signal?.throwIfAborted();
+      const initialMeta = this.resolve(screenId);
+      if (!initialMeta) {
+        throw new DesktopScreenError(404, "screen_not_found", "屏幕不存在。");
+      }
+      if (initialMeta.kind !== "ephemeral") {
+        throw new DesktopScreenError(
+          409,
+          "screen_not_ephemeral",
+          initialMeta.kind === "primary" ? "默认主屏已是长期保留屏幕，无需转换。" : "该屏幕已是长期屏幕，无需转换。",
+        );
+      }
+      if (input.assistantId && initialMeta.assistantId !== input.assistantId) {
+        throw new DesktopScreenError(403, "screen_owner_mismatch", "不能转换其他助手的云桌面屏幕。");
+      }
+      const initialRecord = this.screens.get(screenId);
+      if (!initialRecord || initialRecord.status !== "active" || initialRecord.kind !== "ephemeral") {
+        throw new DesktopScreenError(404, "screen_not_found", "屏幕不存在。");
+      }
+      if (!this.isDesktopConfigured()) {
+        throw new DesktopScreenError(409, "desktop_not_configured", "云桌面尚未启用或未配置。");
+      }
+
+      const reqSignal = signal
+        ? AbortSignal.any([signal, AbortSignal.timeout(15_000)])
+        : AbortSignal.timeout(15_000);
+      await this.ensureCapabilities({ promote: true }, reqSignal);
+
+      // await 后复检记录未被并发删除或转正
+      const rechecked = this.screens.get(screenId);
+      if (!rechecked || rechecked.status !== "active") {
+        throw new DesktopScreenError(404, "screen_not_found", "屏幕不存在。");
+      }
+      if (rechecked.kind !== "ephemeral") {
+        throw new DesktopScreenError(409, "screen_not_ephemeral", "该屏幕已是长期屏幕，无需转换。");
+      }
+      if (input.assistantId && rechecked.assistantId !== input.assistantId) {
+        throw new DesktopScreenError(403, "screen_owner_mismatch", "不能转换其他助手的云桌面屏幕。");
+      }
+
+      const activeAssistants = new Set(this.runtime.store.assistants().map((a) => a.id));
+      const activeNamed = [...this.screens.values()].filter(
+        (record) => record.status === "active" && record.kind === "named" && activeAssistants.has(record.assistantId),
+      );
+      const quotas = this.quotas();
+      const assistantNamed = activeNamed.filter((r) => r.assistantId === rechecked.assistantId);
+      if (assistantNamed.length >= quotas.namedPerAssistant) {
+        const list = assistantNamed.map((r) => this.formatScreenSummary(r)).join("、");
+        throw new DesktopScreenError(
+          409,
+          "quota_exceeded",
+          `该助手的长期屏幕数量已达上限（${assistantNamed.length}/${quotas.namedPerAssistant} 块），请先清理不再使用的长期屏幕：${list}。`,
+        );
+      }
+      if (activeNamed.length >= quotas.namedGlobal) {
+        throw new DesktopScreenError(
+          409,
+          "quota_exceeded",
+          `全局长期屏幕数量已达上限（${activeNamed.length}/${quotas.namedGlobal} 块），请先清理不再使用的长期屏幕。`,
+        );
+      }
+
+      try {
+        await this.runtime.desktop.request(`/api/screens/${encodeURIComponent(screenId)}/promote`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ title: trimTitle(normalizedName) }),
+          signal: reqSignal,
+        });
+      } catch (error) {
+        if (!(error instanceof DesktopHttpError && error.status === 404 && error.code === "screen_not_found")) {
+          throw error;
+        }
+      }
+
+      // 远端成功后复检本地未被并发删除或改态
+      const finalRecord = this.screens.get(screenId);
+      if (!finalRecord || finalRecord.status !== "active") {
+        throw new DesktopScreenError(409, "screen_deleted", "该屏幕在转换期间已被删除。");
+      }
+      if (finalRecord.kind !== "ephemeral") {
+        return this.recordToMeta(finalRecord);
+      }
+
+      const prevOwner = finalRecord.owner ? cloneOwner(finalRecord.owner) : undefined;
+      finalRecord.kind = "named";
+      finalRecord.name = normalizedName;
+      if (normalizedPurpose === null) {
+        delete finalRecord.purpose;
+      } else if (normalizedPurpose !== undefined) {
+        finalRecord.purpose = normalizedPurpose;
+      }
+      delete finalRecord.owner;
+
+      for (const [key, boundId] of [...this.ephemeralSessionBindings.entries()]) {
+        if (boundId === screenId) {
+          this.ephemeralSessionBindings.delete(key);
+          this.sessionBindings.set(key, screenId);
+        }
+      }
+
+      this.save();
+      this.runtime.jobs?.onEphemeralScreenPromoted?.(screenId, prevOwner);
+      if (this.runtime.desktopEvents) {
+        const existingScreen = this.runtime.desktopEvents.screens.find((item) => item.id === screenId);
+        if (existingScreen) {
+          this.runtime.desktopEvents.screens = this.runtime.desktopEvents.screens.map((item) =>
+            item.id === screenId ? { ...item, ephemeral: false } : item,
+          );
+        }
+        this.runtime.desktopEvents.emit();
+      }
+      return this.recordToMeta(finalRecord);
+    });
+  }
+
   /**
    * 更新长期屏（named）的脱敏元数据与环境配置（代理、时区、语言）：
    * - 主屏与临时屏一律拒绝修改；
@@ -1609,7 +1791,7 @@ export class DesktopScreenManager {
   }
 
   hasPendingLoginApproval(screenId: string): boolean {
-    for (const approval of this.runtime.store.approvals()) {
+    for (const approval of this.runtime.store.pendingApprovals()) {
       if (approval.status !== "pending" || (!approval.login && !approval.browserHandoff)) continue;
       const target = approval.browserHandoff?.screenId ?? approval.login?.screenId ?? this.primaryScreenId(approval.assistantId);
       if (target === screenId) return true;
@@ -1684,7 +1866,8 @@ export class DesktopScreenManager {
         headers: { "content-type": "application/json" },
         body: payload,
         redactSecrets: runtimeProxy.redactSecrets,
-        signal,
+        // 桌面那头开浏览器最多自己等 30 秒，开不了沙箱还会再试一次；机器慢或跑在 gVisor 上时，第一次常常超过十秒
+        signal: signal ?? AbortSignal.timeout(60_000),
       });
       const text = await response.text();
       if (!text.trim()) return {};
@@ -1973,7 +2156,7 @@ export class DesktopScreenManager {
       approvalId: string;
     };
     const pendingRouterLoginsByScreen = new Map<string, PendingRouterLogin[]>();
-    for (const approval of this.runtime.store.approvals()) {
+    for (const approval of this.runtime.store.pendingApprovals()) {
       if (approval.status !== "pending" || (!approval.login && !approval.browserHandoff) || approval.source !== "router") continue;
       const place = placeOf(approval);
       if (!this.isRouterSessionValid(approval.assistantId, place, activeAssistants)) continue;

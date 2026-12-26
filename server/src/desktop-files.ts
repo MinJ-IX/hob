@@ -1,15 +1,13 @@
-import { randomBytes } from "node:crypto";
 import { constants, existsSync, lstatSync, realpathSync, type Stats } from "node:fs";
-import { mkdir, open, rename, unlink, type FileHandle } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
-import { Readable, Transform } from "node:stream";
-import { pipeline } from "node:stream/promises";
+import { open, readlink, type FileHandle } from "node:fs/promises";
+import { basename, isAbsolute, posix, relative, resolve, sep } from "node:path";
+import { Readable } from "node:stream";
 import type { DesktopScreenMeta } from "../../shared/types.ts";
 import { DesktopScreenError, SCREEN_ID_RE, type DesktopFileLimits } from "./desktop-screens.ts";
 import { checkSensitivePath } from "./files.ts";
 import type { HobRuntime } from "./runtime.ts";
 import { resolveUserToolsDir } from "./user-tools.ts";
-import { writablePath } from "./write-protection.ts";
+import { inContainers, realInside } from "./sandbox/workspace.ts";
 
 export const DESKTOP_FILES_CAPABILITY = "screen-files";
 export const UPGRADE_DESKTOP_FILES_ERROR = "当前云桌面镜像版本不支持桌面文件传输，请升级 hob-desktop 镜像。";
@@ -26,7 +24,6 @@ const MAX_SEGMENT_BYTES = 255;
 const MAX_DEPTH = 16;
 const RESERVED_ROOT_DIRS = new Set(["inbox", "downloads"]);
 const TEMP_FILE_RE = /^\.hob-up-[0-9a-f]+\.tmp$/i;
-const PULL_TEMP_FILE_RE = /^\.hob-pull-[0-9a-f]+\.tmp$/i;
 const INCOMPLETE_DOWNLOAD_RE = /\.(?:crdownload|part|tmp)$/i;
 const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
 const DESKTOP_FILES_ABS_RE = /^\/data\/files\/([^/]+)(?:\/(.*))?$/;
@@ -61,14 +58,6 @@ export interface DesktopFileUploadResult {
   name: string;
   size: number;
   sha256: string;
-}
-
-export interface DesktopFilePullResult {
-  localPath: string;
-  remotePath: string;
-  desktopPath: string;
-  name: string;
-  size: number;
 }
 
 export interface DesktopFileDeleteResult {
@@ -107,14 +96,6 @@ export interface PushFileOptions {
   conflict?: DesktopFileConflictMode;
   signal?: AbortSignal;
   env?: NodeJS.ProcessEnv;
-}
-
-export interface PullFileOptions {
-  cwd?: string;
-  allowedWriteRoots?: string[];
-  overwrite?: boolean;
-  allowIncomplete?: boolean;
-  signal?: AbortSignal;
 }
 
 export interface DeleteScreenFileOptions {
@@ -400,45 +381,6 @@ function checkPushLocalPath(runtime: HobRuntime, candidatePath: string, env: Nod
   }
 }
 
-function isReservedLocalCandidate(name: string): boolean {
-  return !name || name === "." || name === ".." || TEMP_FILE_RE.test(name) || PULL_TEMP_FILE_RE.test(name);
-}
-
-function pickLocalTarget(parentDir: string, originalName: string): string {
-  const initial = join(parentDir, originalName);
-  if (!lstatOrNull(initial)) return initial;
-  const { stem, ext } = splitNameAndExt(originalName);
-
-  // 按 UTF-8 完整字符边界拼装 stem' + suffix + ext'，恒保证单段文件名 <= 255 字节；
-  // 当扩展名过长挤占 stem 空间时截断扩展名，避免重命名后超长触发 ENAMETOOLONG。
-  const buildCandidate = (suffix: string): string => {
-    let budget = MAX_SEGMENT_BYTES - Buffer.byteLength(suffix, "utf8");
-    let extPart = ext;
-    if (Buffer.byteLength(extPart, "utf8") > budget) {
-      extPart = trimUtf8ToBytes(extPart, budget);
-    }
-    budget -= Buffer.byteLength(extPart, "utf8");
-    const stemPart = Buffer.byteLength(stem, "utf8") > budget ? trimUtf8ToBytes(stem, budget) : stem;
-    return `${stemPart}${suffix}${extPart}`;
-  };
-
-  for (let n = 2; n <= 10_000; n++) {
-    const candidateName = buildCandidate(`-${n}`);
-    if (isReservedLocalCandidate(candidateName)) continue;
-    const candidate = join(parentDir, candidateName);
-    if (!lstatOrNull(candidate)) return candidate;
-  }
-  // 随机后缀带非十六进制标记 "r"，避免与 .hob-pull-<hex>.tmp / .hob-up-<hex>.tmp 相撞
-  for (let attempt = 0; attempt < 64; attempt++) {
-    const rand = randomBytes(4).toString("hex");
-    const candidateName = buildCandidate(`-r${rand}`);
-    if (isReservedLocalCandidate(candidateName)) continue;
-    const candidate = join(parentDir, candidateName);
-    if (!lstatOrNull(candidate)) return candidate;
-  }
-  throw new DesktopScreenError(409, "file_exists", `目标目录同名文件过多，无法生成不冲突的文件名：${originalName}`);
-}
-
 /**
  * 校验目标屏幕存活且远端 desktopd 具备 `screen-files` 能力；
  * 能力尚未加载时主动探测一次 `/api/health`，旧镜像诚实报错提示升级，绝不静默失败。
@@ -619,7 +561,7 @@ export async function pushFileToScreen(
 
   let realLocal: string;
   try {
-    realLocal = realpathSync(resolvedLocal);
+    realLocal = realInside(runtime.home, resolvedLocal);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException)?.code;
     if (code === "ENOENT") {
@@ -646,6 +588,7 @@ export async function pushFileToScreen(
   try {
     fh = await open(realLocal, openFlags);
     const stat = await fh.stat();
+    if (inContainers() && await readlink(`/proc/self/fd/${fh.fd}`) !== realLocal) throw new DesktopScreenError(409, "changed", "文件刚刚被换掉了，再试一次。");
     if (!stat.isFile()) {
       throw new DesktopScreenError(400, "not_a_file", `只能上传普通文件，不能上传目录或特殊文件：${resolvedLocal}`);
     }
@@ -707,6 +650,7 @@ export async function openScreenFileDownload(
   const urlPath = `/api/screens/${encodeURIComponent(screenId)}/files/content?${query.toString()}`;
   const response = await runtime.desktop.request(urlPath, {
     signal: boundedSignal(options.signal, FILE_TRANSFER_TIMEOUT_MS),
+    passThrough: true,
   });
   const filename = posix.basename(relPath);
   const fallbackDesktopPath = `/data/files/${screenId}/${relPath}`;
@@ -728,142 +672,6 @@ export async function openScreenFileDownload(
     contentDisposition: formatContentDisposition(filename),
     ...(contentLength ? { contentLength } : {}),
   };
-}
-
-/**
- * 将云桌面屏幕内的文件流式拉回 Hob 本机：
- * - 支持相对路径与本屏绝对路径，拒绝跨屏绝对路径；
- * - 默认拦截 `.crdownload`/`.part`/`.tmp` 未完成下载并提醒稍后确认；
- * - 本地落盘路径必须通过 write-protection 的 writablePath 校验，写同目录临时文件后原子 rename。
- */
-export async function pullFileFromScreen(
-  runtime: HobRuntime,
-  screenId: string,
-  desktopRelPath: string,
-  localTargetPath?: string,
-  options: PullFileOptions = {},
-): Promise<DesktopFilePullResult> {
-  await ensureScreenFilesReady(runtime, screenId, options.signal);
-  const relPath = normalizeDesktopRelPath(screenId, desktopRelPath, {
-    allowEmpty: false,
-    rejectTrailingSlash: true,
-  });
-  if (RESERVED_ROOT_DIRS.has(relPath)) {
-    throw new DesktopScreenError(400, "is_directory", "不能拉取目录，请指定具体文件路径。");
-  }
-  const remoteName = posix.basename(relPath);
-  if (!options.allowIncomplete && isIncompleteDownloadName(remoteName)) {
-    throw new DesktopScreenError(
-      409,
-      "incomplete_download",
-      `文件「${remoteName}」可能仍在下载中，请稍后再用 desktop_files(action="list") 确认下载完成；如确需拉取，请传 allow_incomplete: true。`,
-    );
-  }
-
-  const baseCwd = options.cwd ?? process.cwd();
-  const allowedWriteRoots = options.allowedWriteRoots ?? [];
-  const overwrite = Boolean(options.overwrite);
-  const safeRemoteName = sanitizeUploadFilename(remoteName);
-
-  let requestedTarget: string;
-  if (!localTargetPath || !localTargetPath.trim()) {
-    requestedTarget = resolve(baseCwd, "desktop-downloads", safeRemoteName);
-  } else {
-    if (localTargetPath.includes("\0")) {
-      throw new DesktopScreenError(400, "invalid_path", "本地目标路径包含非法字符。");
-    }
-    const trimmed = localTargetPath.trim();
-    const resolvedTarget = resolve(baseCwd, trimmed);
-    if (trimmed.endsWith("/") || trimmed.endsWith(sep)) {
-      requestedTarget = join(resolvedTarget, safeRemoteName);
-    } else {
-      const existing = lstatOrNull(resolvedTarget);
-      requestedTarget = existing && !existing.isSymbolicLink() && existing.isDirectory()
-        ? join(resolvedTarget, safeRemoteName)
-        : resolvedTarget;
-    }
-  }
-
-  // 拉取前即执行写保护检查，避免越权路径发起网络请求或建目录
-  let finalTarget = writablePath(runtime.home, allowedWriteRoots, requestedTarget);
-  const existingBefore = lstatOrNull(finalTarget);
-  if (existingBefore) {
-    if (!overwrite) {
-      finalTarget = writablePath(
-        runtime.home,
-        allowedWriteRoots,
-        pickLocalTarget(dirname(finalTarget), basename(finalTarget)),
-      );
-    } else if (existingBefore.isDirectory()) {
-      throw new DesktopScreenError(409, "is_directory", `本地目标路径是目录，不能覆盖：${finalTarget}`);
-    }
-  }
-
-  const transferSignal = boundedSignal(options.signal, FILE_TRANSFER_TIMEOUT_MS);
-  const download = await openScreenFileDownload(runtime, screenId, relPath, { signal: transferSignal });
-
-  const parentDir = dirname(finalTarget);
-  await mkdir(parentDir, { recursive: true });
-  finalTarget = writablePath(runtime.home, allowedWriteRoots, finalTarget);
-
-  const tmpPath = join(parentDir, `.hob-pull-${randomBytes(8).toString("hex")}.tmp`);
-  const tmpFlags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW;
-  let fh: FileHandle | undefined;
-  let renamed = false;
-  let writtenBytes = 0;
-
-  try {
-    fh = await open(tmpPath, tmpFlags, 0o600);
-    if (download.response.body) {
-      const counter = new Transform({
-        transform(chunk: Buffer, _encoding, callback) {
-          writtenBytes += chunk.length;
-          callback(null, chunk);
-        },
-      });
-      const nodeReadable = Readable.fromWeb(download.response.body as unknown as import("node:stream/web").ReadableStream);
-      const writeStream = fh.createWriteStream({ autoClose: true });
-      await pipeline(nodeReadable, counter, writeStream, { signal: transferSignal });
-    }
-    await fh.close().catch(() => {});
-    fh = undefined;
-
-    // 落盘前再检查并发冲突与写保护，避免覆盖同名文件或目录
-    const existingAfter = lstatOrNull(finalTarget);
-    if (existingAfter) {
-      if (!overwrite) {
-        finalTarget = writablePath(
-          runtime.home,
-          allowedWriteRoots,
-          pickLocalTarget(parentDir, basename(finalTarget)),
-        );
-      } else if (existingAfter.isDirectory()) {
-        throw new DesktopScreenError(409, "is_directory", `本地目标路径是目录，不能覆盖：${finalTarget}`);
-      } else {
-        finalTarget = writablePath(runtime.home, allowedWriteRoots, finalTarget);
-      }
-    }
-
-    await rename(tmpPath, finalTarget);
-    renamed = true;
-    return {
-      localPath: finalTarget,
-      remotePath: download.relPath,
-      desktopPath: download.desktopPath,
-      name: basename(finalTarget),
-      size: writtenBytes,
-    };
-  } catch (error) {
-    if (download.response.body && !download.response.body.locked) {
-      await download.response.body.cancel().catch(() => {});
-    }
-    throw error;
-  } finally {
-    await fh?.close().catch(() => {});
-    if (!renamed) {
-      await unlink(tmpPath).catch(() => {});
-    }
-  }
 }
 
 /** 删除指定屏幕文件区内的文件或空子目录（禁止删除顶层 inbox/downloads）。 */

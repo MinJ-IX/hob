@@ -11,7 +11,16 @@ metadata:
   # 2026-12-18 核过：router-tools.ts 只给 searchTools 多传「设置 → 通用」里的代理（WebRouter 子进程用），web_search、web_fetch 的名字和参数不变，检查脚本不受影响。
   # 2026-12-21 核过：router-tools.ts 仅移除 show_page 注册，不影响 scriptToolList，检查脚本工具集合无变化。
   # 2026-12-22 核过：router-tools.ts 仅调整群转交（message_assistant）、同群/同助手话题互转（open_topic）与 report_back，不进入 scriptToolList，检查脚本工具集合无变化。
-  checked: 2026-12-22
+  # 2026-12-22 核过：router-tools.ts 只把出卡逻辑挪进 router.ts，scriptToolList 不变。
+  # 2026-12-22 核过：定时任务记录改存数据库，检查脚本的状态文件、接口和输出规则不变。
+  # 2026-12-22 核过：检查脚本改从执行接口起进程，目录、可用工具和脚本接口不变。
+  # 2026-12-22 核过：检查脚本里调用工具时，插件的钩子也会先过一遍，拦下的照普通工具报错返回；脚本接口不变。
+  # 2026-12-22 核过：script-tools.ts 只改了工具服务没起来时下次再试，tools 的用法不变。
+  # 2026-12-23 核过：定时的说法改用 shared/cron-text.ts，只影响界面文字，检查脚本不变。
+  # 2026-12-23 核过：router-tools.ts 仅改 report_back 和 open_topic 对转交状态的判断，都不进入 scriptToolList，检查脚本不受影响。
+  # 2026-12-23 核过：router-tools.ts 只改成只读还没答的审批，scriptToolList 和检查脚本不变。
+  # 2026-12-24 核过：router-tools.ts 只改主助手记完规则后的返回说明，不进入 scriptToolList，检查脚本不受影响。
+  checked: 2026-12-24 17:05
   sources: server/src/router-tools.ts server/src/routines.ts server/src/script-tools.ts
 ---
 
@@ -32,6 +41,13 @@ metadata:
 - 第一次运行还没有状态时只记下现状，不输出：这时候看到的都是早就有的东西。
 - 脚本用到的其他文件也放在这个目录，跟着定时任务走。
 
+## 在哪里运行
+
+用户接进了自己的电脑时，用 check 的 computer 选脚本在哪台上运行。要看某台电脑上的文件、仓库、服务，或者只有那台连得到的网络，就在那台上运行；看网站、调插件这类和电脑无关的，在 Hob 这边运行，电脑关着也照常检查。
+
+- 在电脑上运行时，脚本在那边也有自己的目录（在 `~/.hob-connect/data/` 下面，create_routine 会写出是哪一个），状态文件照样存在当前目录；要看的项目写完整路径。
+- 到执行时间电脑离线，这一次就不检查，也不提醒用户，连上以后从下一次接着检查。
+
 ## 调用你的工具
 
 脚本是 bash。要调用你的工具（包括插件的），用 node 运行 JS，全局对象 tools 就是你能用的工具：
@@ -40,8 +56,8 @@ metadata:
 node --input-type=module -e 'console.log(await tools.find_knowledge({ days: 1 }))'
 ```
 
-脚本里只提供可脚本化工具（联网、知识库、生图与插件工具），不含 Webhook 管理这类仅限对话的工具，也不含任何云桌面工具（如 `desktop_files`、`desktop_screen`、`desktop_exec`、`desktop_app`、窗口或浏览器命令）；不确定有哪些，用 `tools.$list()` 看。
+脚本里只提供可脚本化工具（联网、知识库、生图与插件工具），不含 Webhook 管理这类仅限对话的工具，也不含任何云桌面工具（如 `browser`、`desktop_screen`、`desktop_app` 和窗口工具）；不确定有哪些，用 `tools.$list()` 看。
 
 ## 存之前先跑一遍
 
-脚本先在你的工作目录里照着跑：第一次没有输出、只留下状态文件；再跑一次，没有新情况时还是没有输出；让它看的东西变一下（或者改一下状态文件装作变了），输出的正是你要提醒或者要处理的内容。三样都对，再把脚本全文填进 check。
+脚本先在你的工作目录里照着跑（要在某台电脑上运行的，就在那台上试）：第一次没有输出、只留下状态文件；再跑一次，没有新情况时还是没有输出；让它看的东西变一下（或者改一下状态文件装作变了），输出的正是你要提醒或者要处理的内容。三样都对，再把脚本全文填进 check。

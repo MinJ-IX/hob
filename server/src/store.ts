@@ -1,21 +1,12 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, appendFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { isDirectoryPath, listFiles, listSubdirs } from "./fs-scan.ts";
-import {
-  archiveAssistantsDir,
-  archiveGroupsDir,
-  assistantDir,
-  assistantJobsDir,
-  assistantTopicFile,
-  assistantTopicRouterPath,
-  assistantTopicRuleOverridesPath,
-  assistantTopicsDir,
-  assistantTopicStatePath,
-  groupDir,
-  groupFilesDir,
-  groupsDir,
-} from "./config.ts";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join, relative } from "node:path";
+import { setImmediate as nextTurn } from "node:timers/promises";
+import { assistantDir, assistantTopicDir, groupDir, groupFilesDir } from "./config.ts";
+import { userDb, type UserDb } from "./db.ts";
+import { importJsonFiles } from "./storage-files.ts";
 import { newId } from "./ids.ts";
+import { SessionLog } from "./session-log.ts";
+import { ensureWorkDir, relinkWorkDirs, removeWorkDirs } from "./sandbox/workspace.ts";
 import type { GroupHeadInfo, SessionHeadInfo } from "./session-tail.ts";
 import { memoryRegistry, type MemoryRegistry } from "./memory/registry.ts";
 import { isValidTopicId } from "./place.ts";
@@ -67,22 +58,6 @@ function cleanRuleOverrides(overrides: RuleOverrides): RuleOverrides {
   };
 }
 
-function writeJsonAtomic(path: string, value: unknown): void {
-  mkdirSync(dirname(path), { recursive: true });
-  const tmp = `${path}.${process.pid}.${Date.now()}.tmp`;
-  writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`);
-  renameSync(tmp, path);
-}
-
-function readJson<T>(path: string, fallback: T): T {
-  try {
-    return JSON.parse(readFileSync(path, "utf8")) as T;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return fallback;
-    throw new Error(`读取 ${path} 失败：${error instanceof Error ? error.message : String(error)}`, { cause: error });
-  }
-}
-
 type StoredRecord<T> = T & { _hobRevision?: number };
 function withoutRevision<T>(item: StoredRecord<T>): T {
   const { _hobRevision: _revision, ...value } = item;
@@ -94,19 +69,24 @@ function withoutRoutineFields(item: StoredRecord<Routine>): Routine {
   return value as Routine;
 }
 
-function readJsonl<T>(path: string): T[] {
-  if (!existsSync(path)) return [];
-  const out: T[] = [];
-  for (const line of readFileSync(path, "utf8").split("\n")) {
-    if (!line.trim()) continue;
-    try {
-      out.push(JSON.parse(line) as T);
-    } catch (error) {
-      console.error(`跳过 ${path} 中损坏的记录：`, error);
-    }
+/**
+ * 同一条记录只留最新的一份。现在的写入放在事务里，一条只会在一处；以前写到一半断电，旧数据里可能在两处都有，
+ * 那时靠 _hobRevision 和文件时间认新旧。
+ */
+function latest<T extends { id: string }>(rows: { at: number; item: StoredRecord<T> }[]): StoredRecord<T>[] {
+  const found = new Map<string, { at: number; item: StoredRecord<T> }>();
+  for (const row of rows) {
+    if (typeof row.item?.id !== "string") continue;
+    const old = found.get(row.item.id);
+    if (!old || ((row.item._hobRevision ?? 0) - (old.item._hobRevision ?? 0) || row.at - old.at) > 0) found.set(row.item.id, row);
   }
-  return out;
+  return [...found.values()].map((row) => row.item);
 }
+
+const LIVE = "assistants";
+const ARCHIVED = "archive/assistants";
+const GROUPS = "groups";
+const ARCHIVED_GROUPS = "archive/groups";
 
 export type StoredDelegation = Delegation & {
   pendingResult?: string;
@@ -167,10 +147,13 @@ export function openHandedOverTopics(store: { groups?: () => Group[] }, assistan
 }
 
 export class Store {
-  /** jobId → 任务目录（含归档助手目录里的） */
+  /** jobId → 任务目录（含归档助手目录里的），相对数据目录 */
   private jobIndex: Map<string, string> | null = null;
-  /** status === "pending" 的审批内存索引（首次读取或 saveApproval 时维护，免得 bootstrap 每次扫全部文件） */
+  /** status === "pending" 的审批内存索引（首次读取或 saveApproval 时维护，免得 bootstrap 每次读全部审批） */
   private pendingApprovalMap: Map<string, Approval> | null = null;
+  private get db(): UserDb {
+    return userDb(this.home);
+  }
   /** 任务保存后的回调，供 JobManager 同步维护内存活动任务表。 */
   onJobChange?: (job: Job) => void;
 
@@ -181,7 +164,8 @@ export class Store {
 
   init(locale?: Locale): void {
     mkdirSync(join(this.home, "assistants"), { recursive: true });
-    if (!locale || existsSync(join(this.home, "rules.json"))) return;
+    importJsonFiles(this.home);
+    if (!locale || this.db.has("rules.json")) return;
     const changedAt = new Date().toISOString();
     const defaults = [
       "删除或覆盖文件、数据和备份之前，先问我。",
@@ -197,7 +181,7 @@ export class Store {
 
   /** Apply the defaults that depend on the first interface language. */
   initializeDefaults(locale: Locale): void {
-    if (existsSync(join(this.home, "rules.json"))) return;
+    if (this.db.has("rules.json")) return;
     this.init(locale);
     const primary = this.assistant("hob");
     if (primary && ((locale === "en" && primary.duty === "主助手") || (locale === "zh-CN" && primary.duty === "Main assistant"))) {
@@ -205,41 +189,23 @@ export class Store {
     }
   }
 
-  /** 启动时先检查系统数据；单条任务和日志记录在各自列表中跳过并记录。 */
+  /** 启动时先检查还是文件的那几份配置；数据库里的在导入时已经逐份核对过。 */
   validate(): void {
     this.globalRules();
-    for (const file of ["config.json", "settings.json", "secrets.json", "push.json", "seeded.json", "moves.json", "stars.json"]) {
-      readJson(join(this.home, "system", file), null);
-    }
-    for (const path of ["knowledge/entries.json", "knowledge/collections.json", ...this.memory.allConfigFiles()]) readJson(join(this.home, path), null);
-    for (const root of [join(this.home, "assistants"), archiveAssistantsDir(this.home)]) {
-      for (const id of listSubdirs(root)) {
-        for (const name of ["profile.json", "rules.json", "state.json", "approvals.json", "cards.json", "routines.json", "drafts.json", "delegations.json"]) {
-          readJson(join(root, id, name), null);
-        }
-        const topics = join(root, id, "topics");
-        for (const topic of listSubdirs(topics)) {
-          for (const name of ["topic.json", "rule-overrides.json", "state.json"]) readJson(join(topics, topic, name), null);
-        }
+    for (const path of ["system/config.json", "system/moves.json", ...this.memory.allConfigFiles()]) {
+      const file = join(this.home, path);
+      if (!existsSync(file)) continue;
+      try {
+        JSON.parse(readFileSync(file, "utf8"));
+      } catch (error) {
+        throw new Error(`读取 ${file} 失败：${error instanceof Error ? error.message : String(error)}`, { cause: error });
       }
-    }
-    const archivedGroups = archiveGroupsDir(this.home);
-    for (const folder of listSubdirs(archivedGroups)) {
-      const dir = join(archivedGroups, folder);
-      for (const name of ["group.json", "rules.json", "state.json", "cards.json", "routines.json"]) readJson(join(dir, name), null);
-      const topics = join(dir, "topics");
-      for (const topic of listSubdirs(topics)) {
-        for (const name of ["group.json", "rule-overrides.json", "state.json"]) readJson(join(topics, topic, name), null);
-      }
-    }
-    for (const id of this.groupIds()) {
-      for (const name of ["group.json", "rules.json", "rule-overrides.json", "state.json", "cards.json", "routines.json"]) readJson(join(groupDir(this.home, id), name), null);
     }
   }
 
   stars(): StarredMessage[] {
-    const stars = readJson<unknown>(join(this.home, "system", "stars.json"), []);
-    if (!Array.isArray(stars)) throw new Error("收藏文件格式无效");
+    const stars = this.db.read<unknown>("system/stars.json", []);
+    if (!Array.isArray(stars)) throw new Error("收藏数据格式无效");
     return stars as StarredMessage[];
   }
 
@@ -247,25 +213,24 @@ export class Store {
     const all = this.stars();
     const existing = all.find((item) => item.conversation.kind === star.conversation.kind && item.conversation.id === star.conversation.id && item.itemId === star.itemId);
     if (existing) return existing;
-    writeJsonAtomic(join(this.home, "system", "stars.json"), [...all, star]);
+    this.db.write("system/stars.json", [...all, star]);
     return star;
   }
 
   deleteStar(conversation: ConversationRef, itemId: string): void {
     const all = this.stars();
     const next = all.filter((item) => item.conversation.kind !== conversation.kind || item.conversation.id !== conversation.id || item.itemId !== itemId);
-    if (next.length !== all.length) writeJsonAtomic(join(this.home, "system", "stars.json"), next);
+    if (next.length !== all.length) this.db.write("system/stars.json", next);
   }
 
   globalRules(): Rule[] {
-    const path = join(this.home, "rules.json");
-    const rules = readJson<unknown>(path, []);
-    if (!Array.isArray(rules)) throw new Error(`全局规则文件格式无效：${path}`);
+    const rules = this.db.read<unknown>("rules.json", []);
+    if (!Array.isArray(rules)) throw new Error("全局规则的数据格式无效");
     return normalizeRules(rules);
   }
 
   saveGlobalRules(rules: Rule[]): void {
-    writeJsonAtomic(join(this.home, "rules.json"), rules.map(cleanRule));
+    this.db.write("rules.json", rules.map(cleanRule));
   }
 
   // ---------- 助手 ----------
@@ -274,31 +239,19 @@ export class Store {
   }
 
   assistants(): Assistant[] {
-    const root = join(this.home, "assistants");
-    const out: Assistant[] = [];
-    for (const id of listSubdirs(root)) {
-      const profile = this.assistant(id);
-      if (profile) out.push(profile);
-    }
+    const out = this.db.items<Assistant>("profile.json", LIVE).map((row) => row.item);
     // 主助手永远在最前：新装时自带的助手和它同一毫秒建出来，按时间排会被目录顺序排到前面
     return out.sort((a, b) => Number(Boolean(b.primary)) - Number(Boolean(a.primary)) || (a.createdAt ?? "").localeCompare(b.createdAt ?? ""));
   }
 
   assistant(id: string): Assistant | undefined {
-    const profile = readJson<Assistant | null>(join(this.assistantDir(id), "profile.json"), null);
-    if (!profile) return undefined;
-    return profile;
+    return this.db.read<Assistant | null>(`${LIVE}/${id}/profile.json`, null) ?? undefined;
   }
 
   /** 归档目录里的助手档案。 */
   archivedAssistants(): Assistant[] {
-    const root = archiveAssistantsDir(this.home);
-    const out: Assistant[] = [];
-    for (const folder of listSubdirs(root)) {
-      const profile = readJson<Assistant | null>(join(root, folder, "profile.json"), null);
-      if (profile && typeof profile.id === "string" && typeof profile.name === "string") out.push(profile);
-    }
-    return out;
+    return this.db.items<Assistant | null>("profile.json", ARCHIVED)
+      .flatMap(({ item }) => (item && typeof item.id === "string" && typeof item.name === "string" ? [item] : []));
   }
 
   /** 从归档目录查已归档助手的名字，给「对方已经不在了」的提示用。 */
@@ -308,52 +261,73 @@ export class Store {
   }
 
   saveAssistant(assistant: Assistant): void {
-    writeJsonAtomic(join(this.assistantDir(assistant.id), "profile.json"), assistant);
+    // 会话、任务和文件还在助手的目录里
+    mkdirSync(join(this.home, LIVE, assistant.id), { recursive: true });
+    this.db.write(`${LIVE}/${assistant.id}/profile.json`, assistant);
   }
 
   deleteAssistant(id: string): void {
+    this.db.removeDir(`${LIVE}/${id}`);
+    removeWorkDirs(this.home, this.assistantDir(id));
     rmSync(this.assistantDir(id), { recursive: true, force: true });
     this.jobIndex = null;
     this.pendingApprovalMap = null;
   }
 
+  /** 新建话题没成功时撤掉：记录和目录一起删。 */
+  deleteAssistantTopic(aid: string, tid: string): void {
+    this.db.removeDir(`${LIVE}/${aid}/topics/${tid}`);
+    rmSync(assistantTopicDir(this.home, aid, tid), { recursive: true, force: true });
+  }
+
   /**
    * 归档助手：整个助手目录（含自己的任务、定时、审批、文件）移进 archive/assistants/<id>-<时间>/。
-   * 同盘 rename，不复制也不删数据。
+   * 同盘 rename，不复制也不删数据；数据库里的记录跟着换到同一个目录名下。
    */
   archiveAssistant(id: string, name: string, routines: Routine[] = []): string {
-    if (routines.length) writeJsonAtomic(join(this.assistantDir(id), "routines.json"), routines);
-    const target = join(archiveAssistantsDir(this.home), name);
-    mkdirSync(dirname(target), { recursive: true });
-    renameSync(this.assistantDir(id), target);
+    const target = join(this.home, ARCHIVED, name);
+    this.db.transaction(() => {
+      if (routines.length) this.db.write(`${LIVE}/${id}/routines.json`, routines);
+      this.moveDir(`${LIVE}/${id}`, `${ARCHIVED}/${name}`);
+    });
     // 任务跟着搬走了，索引要重建
     this.jobIndex = null;
     this.pendingApprovalMap = null;
     return target;
   }
 
+  /** 一个目录的记录和文件一起搬。放在事务里：文件搬不动，记录也不动。 */
+  private moveDir(from: string, to: string): void {
+    this.db.transaction(() => {
+      this.db.moveDir(from, to);
+      mkdirSync(dirname(join(this.home, to)), { recursive: true });
+      // 有的助手、话题只有记录，还没有任何文件
+      if (existsSync(join(this.home, from))) renameSync(join(this.home, from), join(this.home, to));
+      relinkWorkDirs(this.home, join(this.home, from), join(this.home, to));
+    });
+  }
+
   state(id: string): AssistantState {
-    return readJson<AssistantState>(join(this.assistantDir(id), "state.json"), {});
+    return this.db.read<AssistantState>(`${LIVE}/${id}/state.json`, {});
   }
 
   /** 只改给出的字段，别的照旧。 */
   saveState(id: string, patch: AssistantState): void {
-    writeJsonAtomic(join(this.assistantDir(id), "state.json"), { ...this.state(id), ...patch });
+    this.db.write(`${LIVE}/${id}/state.json`, { ...this.state(id), ...patch });
   }
 
-  routerFile(id: string): string {
-    return join(this.assistantDir(id), "router.jsonl");
+  routerLog(id: string): SessionLog {
+    return new SessionLog(this.home, `${LIVE}/${id}/router.jsonl`);
   }
 
   assistantTopics(aid: string): AssistantTopic[] {
-    const root = assistantTopicsDir(this.home, aid);
     const out: AssistantTopic[] = [];
-    for (const name of listSubdirs(root)) {
+    for (const name of this.db.dirs(`${LIVE}/${aid}/topics`, "topic.json")) {
       try {
         const topic = this.assistantTopic(aid, name);
         if (topic) out.push(topic);
       } catch (error) {
-        console.error(`跳过损坏的话题目录 ${aid}/${name}：`, error);
+        console.error(`跳过损坏的话题 ${aid}/${name}：`, error);
       }
     }
     return out.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
@@ -361,21 +335,22 @@ export class Store {
 
   assistantTopic(aid: string, tid: string): AssistantTopic | undefined {
     if (!isValidTopicId(tid)) return undefined;
-    const file = assistantTopicFile(this.home, aid, tid);
-    const raw = readJson<unknown>(file, null);
+    const path = `${LIVE}/${aid}/topics/${tid}/topic.json`;
+    const raw = this.db.read<unknown>(path, null);
     if (raw === null) return undefined;
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-      throw new Error(`话题文件格式无效：${file}`);
+      throw new Error(`话题的数据格式无效：${path}`);
     }
     const obj = raw as Record<string, unknown>;
     if (typeof obj.id !== "string" || typeof obj.assistantId !== "string" || typeof obj.name !== "string" || typeof obj.createdAt !== "string") {
-      throw new Error(`话题文件格式无效：${file}`);
+      throw new Error(`话题的数据格式无效：${path}`);
     }
     return raw as AssistantTopic;
   }
 
   saveAssistantTopic(topic: AssistantTopic): void {
-    writeJsonAtomic(assistantTopicFile(this.home, topic.assistantId, topic.id), topic);
+    mkdirSync(join(this.home, LIVE, topic.assistantId, "topics", topic.id), { recursive: true });
+    this.db.write(`${LIVE}/${topic.assistantId}/topics/${topic.id}/topic.json`, topic);
   }
 
   assistantTopicById(tid: string): AssistantTopic | undefined {
@@ -387,25 +362,25 @@ export class Store {
     return undefined;
   }
 
-  assistantTopicRouterFile(aid: string, tid: string): string {
-    return assistantTopicRouterPath(this.home, aid, tid);
+  assistantTopicLog(aid: string, tid: string): SessionLog {
+    return new SessionLog(this.home, `${LIVE}/${aid}/topics/${tid}/router.jsonl`);
   }
 
   assistantTopicState(aid: string, tid: string): AssistantState {
-    return readJson<AssistantState>(assistantTopicStatePath(this.home, aid, tid), {});
+    return this.db.read<AssistantState>(`${LIVE}/${aid}/topics/${tid}/state.json`, {});
   }
 
   /** 只改给出的字段，别的照旧。 */
   saveAssistantTopicState(aid: string, tid: string, patch: AssistantState): void {
-    writeJsonAtomic(assistantTopicStatePath(this.home, aid, tid), { ...this.assistantTopicState(aid, tid), ...patch });
+    this.db.write(`${LIVE}/${aid}/topics/${tid}/state.json`, { ...this.assistantTopicState(aid, tid), ...patch });
   }
 
   rules(id: string): Rule[] {
-    return normalizeRules(readJson<unknown>(join(this.assistantDir(id), "rules.json"), []));
+    return normalizeRules(this.db.read<unknown>(`${LIVE}/${id}/rules.json`, []));
   }
 
   saveRules(id: string, rules: Rule[]): void {
-    writeJsonAtomic(join(this.assistantDir(id), "rules.json"), rules.map(cleanRule));
+    this.db.write(`${LIVE}/${id}/rules.json`, rules.map(cleanRule));
   }
 
   groupMatches(filter: string, groupId?: string, exact = false): boolean {
@@ -420,28 +395,28 @@ export class Store {
   groupParentRules(id: string): Rule[] {
     const group = this.group(id);
     if (!group) throw new Error("群不存在");
-    return normalizeRules(readJson<unknown>(join(groupDir(this.home, group.parentId ?? group.id), "rules.json"), []));
+    return normalizeRules(this.db.read<unknown>(`${GROUPS}/${group.parentId ?? group.id}/rules.json`, []));
   }
 
   private parseRuleOverrides(path: string, rawParent: unknown): RuleOverrides {
-    const raw = readJson<unknown>(path, null);
+    const raw = this.db.read<unknown>(path, null);
     if (raw === null) return emptyRuleOverrides();
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-      throw new Error(`话题规则覆盖文件格式无效：${path}`);
+      throw new Error(`话题规则覆盖的数据格式无效：${path}`);
     }
     return normalizeRuleOverrides(raw, rawParent);
   }
 
   assistantTopicRuleOverrides(aid: string, tid: string): RuleOverrides {
     if (!isValidTopicId(tid)) throw new Error("话题不存在");
-    const rawParent = readJson<unknown>(join(this.assistantDir(aid), "rules.json"), []);
-    return this.parseRuleOverrides(assistantTopicRuleOverridesPath(this.home, aid, tid), rawParent);
+    const rawParent = this.db.read<unknown>(`${LIVE}/${aid}/rules.json`, []);
+    return this.parseRuleOverrides(`${LIVE}/${aid}/topics/${tid}/rule-overrides.json`, rawParent);
   }
 
   saveAssistantTopicRuleOverrides(aid: string, tid: string, overrides: RuleOverrides): void {
     const topic = this.assistantTopic(aid, tid);
     if (!topic || topic.assistantId !== aid || topic.id !== tid) throw new Error("话题不存在");
-    writeJsonAtomic(assistantTopicRuleOverridesPath(this.home, aid, tid), cleanRuleOverrides(overrides));
+    this.db.write(`${LIVE}/${aid}/topics/${tid}/rule-overrides.json`, cleanRuleOverrides(overrides));
   }
 
   assistantTopicConfigHost(aid: string, tid: string): TopicConfigHost {
@@ -485,25 +460,25 @@ export class Store {
   groupRuleOverrides(id: string): RuleOverrides {
     const group = this.group(id);
     const rawParent = group
-      ? readJson<unknown>(join(groupDir(this.home, group.parentId ?? group.id), "rules.json"), [])
+      ? this.db.read<unknown>(`${GROUPS}/${group.parentId ?? group.id}/rules.json`, [])
       : [];
-    return this.parseRuleOverrides(join(groupDir(this.home, id), "rule-overrides.json"), rawParent);
+    return this.parseRuleOverrides(`${GROUPS}/${id}/rule-overrides.json`, rawParent);
   }
 
   saveGroupRuleOverrides(id: string, overrides: RuleOverrides): void {
     const group = this.group(id);
     if (!group?.parentId) throw new Error("话题不存在");
-    writeJsonAtomic(join(groupDir(this.home, id), "rule-overrides.json"), cleanRuleOverrides(overrides));
+    this.db.write(`${GROUPS}/${id}/rule-overrides.json`, cleanRuleOverrides(overrides));
   }
 
   groupTopicConfigHost(tid: string): TopicConfigHost {
-    const own = readJson<Group | null>(join(groupDir(this.home, tid), "group.json"), null);
+    const own = this.db.read<Group | null>(`${GROUPS}/${tid}/group.json`, null);
     if (!own?.parentId) throw new Error("话题不存在");
     const parentId = own.parentId;
     return {
       parentRules: () => this.groupParentRules(parentId),
       readOverrides: () => {
-        const cur = readJson<Group | null>(join(groupDir(this.home, tid), "group.json"), null);
+        const cur = this.db.read<Group | null>(`${GROUPS}/${tid}/group.json`, null);
         return cur?.overrides ?? {};
       },
       writeOverrides: (next) => {
@@ -527,24 +502,20 @@ export class Store {
   saveGroupRules(id: string, rules: Rule[]): void {
     const group = this.group(id);
     if (!group) throw new Error("群不存在");
-    writeJsonAtomic(join(groupDir(this.home, group.parentId ?? group.id), "rules.json"), rules.map(cleanRule));
+    this.db.write(`${GROUPS}/${group.parentId ?? group.id}/rules.json`, rules.map(cleanRule));
   }
 
   worklog(id: string, limit = 30): WorklogEntry[] {
-    return readJsonl<WorklogEntry>(join(this.assistantDir(id), "worklog.jsonl")).slice(-limit).reverse();
+    return this.db.lines<WorklogEntry>(`${LIVE}/${id}/worklog.jsonl`, limit).reverse();
   }
 
   addWorklog(id: string, entry: WorklogEntry): void {
-    const dir = this.assistantDir(id);
-    mkdirSync(dir, { recursive: true });
-    appendFileSync(join(dir, "worklog.jsonl"), `${JSON.stringify(entry)}\n`);
+    this.db.append(`${LIVE}/${id}/worklog.jsonl`, entry);
   }
 
   // ---------- 群 ----------
-  /** 群目录名（只认有 group.json 的）。 */
   private groupIds(): string[] {
-    const root = groupsDir(this.home);
-    return listSubdirs(root).filter((id) => existsSync(join(root, id, "group.json")));
+    return this.db.dirs(GROUPS, "group.json");
   }
 
   groups(): Group[] {
@@ -555,14 +526,14 @@ export class Store {
 
   /**
    * 读一个群。话题带 parentId，读出来时补上所属群的成员、群主和负责什么，
-   * 再把话题的 overrides 叠上去；视图另外保留 overrides 原值。旧 workflow 字段保留在文件里但不进入视图。
+   * 再把话题的 overrides 叠上去；视图另外保留 overrides 原值。旧 workflow 字段保留在存的数据里但不进入视图。
    */
   group(id: string): Group | undefined {
-    const own = readJson<Group | null>(join(groupDir(this.home, id), "group.json"), null);
+    const own = this.db.read<Group | null>(`${GROUPS}/${id}/group.json`, null);
     if (!own) return undefined;
     if (!own.parentId) return own;
-    const parent = readJson<Group | null>(join(groupDir(this.home, own.parentId), "group.json"), null);
-    // 所属的群不在了（目录坏了）：当这个话题不存在，别处拿不到缺成员、缺群主的数据
+    const parent = this.db.read<Group | null>(`${GROUPS}/${own.parentId}/group.json`, null);
+    // 所属的群不在了：当这个话题不存在，别处拿不到缺成员、缺群主的数据
     if (!parent) return undefined;
     const overrides: TopicOverrides = own.overrides ?? (own.replyMode ? { replyMode: own.replyMode } : {});
     const layered = layerOverrides(parent, overrides);
@@ -605,7 +576,8 @@ export class Store {
       }
       return Object.keys(cleaned).length ? cleaned : undefined;
     };
-    const path = join(groupDir(this.home, group.id), "group.json");
+    const path = `${GROUPS}/${group.id}/group.json`;
+    mkdirSync(join(this.home, GROUPS, group.id), { recursive: true });
     if (!group.parentId) {
       const out = { ...group };
       const models = cleanModels(out.models);
@@ -614,10 +586,10 @@ export class Store {
       const memberModels = cleanMemberModels(out.memberModels);
       if (memberModels) out.memberModels = memberModels;
       else delete out.memberModels;
-      writeJsonAtomic(path, out);
+      this.db.write(path, out);
       return;
     }
-    const existing = readJson<Record<string, unknown> | null>(path, null);
+    const existing = this.db.read<Record<string, unknown> | null>(path, null);
     const legacyReplyMode = existing
       ? existing.replyMode === "owner" || existing.replyMode === "all"
         ? existing.replyMode
@@ -639,7 +611,7 @@ export class Store {
     if (ovModels) overrides.models = ovModels;
     const ovMemberModels = cleanMemberModels(rawOverrides.memberModels);
     if (ovMemberModels) overrides.memberModels = ovMemberModels;
-    writeJsonAtomic(path, {
+    this.db.write(path, {
       id: group.id,
       parentId: group.parentId,
       name: group.name,
@@ -658,14 +630,11 @@ export class Store {
   /** 老数据里的群话题补一次 overrides（已经有 overrides 键的不再处理）。 */
   migrateTopicOverrides(): void {
     for (const id of this.groupIds()) {
-      const path = join(groupDir(this.home, id), "group.json");
-      const own = readJson<Record<string, unknown> | null>(path, null);
+      const path = `${GROUPS}/${id}/group.json`;
+      const own = this.db.read<Record<string, unknown> | null>(path, null);
       if (!own || typeof own.parentId !== "string" || !own.parentId) continue;
       if (Object.prototype.hasOwnProperty.call(own, "overrides")) continue;
-      const parent = readJson<Record<string, unknown> | null>(
-        join(groupDir(this.home, own.parentId), "group.json"),
-        null,
-      );
+      const parent = this.db.read<Record<string, unknown> | null>(`${GROUPS}/${own.parentId}/group.json`, null);
       if (!parent) continue;
       const parentReplyMode = parent.replyMode ?? "owner";
       const overrides: TopicOverrides = {};
@@ -673,7 +642,7 @@ export class Store {
         overrides.replyMode = own.replyMode as GroupReplyMode;
       }
       const { replyMode: _removed, ...rest } = own;
-      writeJsonAtomic(path, { ...rest, overrides });
+      this.db.write(path, { ...rest, overrides });
     }
   }
 
@@ -682,42 +651,29 @@ export class Store {
    * 话题跟着放进去，各自一个目录。
    */
   archiveGroup(id: string, name: string, topics: string[] = []): string {
-    const target = join(archiveGroupsDir(this.home), name);
-    mkdirSync(dirname(target), { recursive: true });
-    renameSync(groupDir(this.home, id), target);
-    if (topics.length) {
-      const root = join(target, "topics");
-      mkdirSync(root, { recursive: true });
-      for (const topic of topics) renameSync(groupDir(this.home, topic), join(root, topic));
-    }
-    return target;
+    this.db.transaction(() => {
+      this.moveDir(`${GROUPS}/${id}`, `${ARCHIVED_GROUPS}/${name}`);
+      for (const topic of topics) this.moveDir(`${GROUPS}/${topic}`, `${ARCHIVED_GROUPS}/${name}/topics/${topic}`);
+    });
+    return join(this.home, ARCHIVED_GROUPS, name);
   }
 
   groupState(id: string): GroupState {
-    return readJson<GroupState>(join(groupDir(this.home, id), "state.json"), {});
+    return this.db.read<GroupState>(`${GROUPS}/${id}/state.json`, {});
   }
 
   /** 只改给出的字段，别的照旧。 */
   saveGroupState(id: string, patch: GroupState): void {
-    writeJsonAtomic(join(groupDir(this.home, id), "state.json"), { ...this.groupState(id), ...patch });
+    this.db.write(`${GROUPS}/${id}/state.json`, { ...this.groupState(id), ...patch });
   }
 
-  groupTimelineFile(id: string): string {
-    return join(groupDir(this.home, id), "timeline.jsonl");
+  groupTimeline(id: string): SessionLog {
+    return new SessionLog(this.home, `${GROUPS}/${id}/timeline.jsonl`);
   }
 
-  /** 一个成员在这个群里的会话文件。 */
-  groupMemberFile(id: string, assistantId: string): string {
-    return join(groupDir(this.home, id), "members", `${assistantId}.jsonl`);
-  }
-
-  /** 这个群里所有成员的会话文件。 */
-  groupMemberFiles(id: string): { assistantId: string; file: string }[] {
-    const root = join(groupDir(this.home, id), "members");
-    return listFiles(root)
-      .filter((name) => name.endsWith(".jsonl"))
-      .sort()
-      .map((name) => ({ assistantId: name.slice(0, -".jsonl".length), file: join(root, name) }));
+  /** 一个成员在这个群里的会话。 */
+  groupMemberLog(id: string, assistantId: string): SessionLog {
+    return new SessionLog(this.home, `${GROUPS}/${id}/members/${assistantId}.jsonl`);
   }
 
   groupFiles(id: string, kind?: "uploads" | "images"): string {
@@ -729,7 +685,7 @@ export class Store {
    */
   groupItems(id: string): GroupItem[] {
     const items = new Map<string, GroupItem>();
-    for (const line of readJsonl<GroupItem>(this.groupTimelineFile(id))) {
+    for (const line of this.groupTimeline(id).lines<GroupItem>()) {
       if (typeof line?.id !== "string" || !line.id) continue;
       items.set(line.id, line);
     }
@@ -737,54 +693,38 @@ export class Store {
   }
 
   appendGroupItem(id: string, item: GroupItem): void {
-    const file = this.groupTimelineFile(id);
-    mkdirSync(dirname(file), { recursive: true });
-    appendFileSync(file, `${JSON.stringify(item)}\n`);
+    this.groupTimeline(id).append(item);
   }
 
   // ---------- 定时和审批：跟着所属助手 ----------
-  /** 每个助手目录下的一份记录文件（含归档目录里的），有就给路径。 */
-  private recordFiles(name: string, archived: boolean): string[] {
-    const out: string[] = [];
-    const live = join(this.home, "assistants");
-    for (const id of listSubdirs(live)) {
-      const file = join(live, id, name);
-      if (existsSync(file)) out.push(file);
-    }
-    if (!archived) return out;
-    const root = archiveAssistantsDir(this.home);
-    for (const folder of listSubdirs(root)) {
-      const file = join(root, folder, name);
-      if (existsSync(file)) out.push(file);
-    }
-    return out;
+  /** 每个助手名下的这种记录，在的排前面；archived 时带上归档助手的。 */
+  private assistantItems<T>(name: string, archived: boolean): { dir: string; at: number; item: StoredRecord<T> }[] {
+    return [...this.db.items<StoredRecord<T>>(name, LIVE), ...(archived ? this.db.items<StoredRecord<T>>(name, ARCHIVED) : [])];
   }
 
-  /** 写这个助手的记录文件：助手归档了就跟到归档目录，不然就地建。 */
-  private ownerFile(assistantId: string, name: string): string {
-    const live = this.assistantDir(assistantId);
-    if (existsSync(join(live, "profile.json"))) return join(live, name);
-    const root = archiveAssistantsDir(this.home);
-    for (const folder of listSubdirs(root)) {
-      const dir = join(root, folder);
-      const profile = readJson<{ id?: unknown }>(join(dir, "profile.json"), {});
-      if (profile.id === assistantId) return join(dir, name);
-    }
-    return join(live, name);
+  /** 这个助手的记录放哪个目录：助手归档了就跟到归档目录。 */
+  private ownerDir(assistantId: string): string {
+    const live = `${LIVE}/${assistantId}`;
+    if (this.db.has(`${live}/profile.json`)) return live;
+    return this.db.items<{ id?: unknown } | null>("profile.json", ARCHIVED).find(({ item }) => item?.id === assistantId)?.dir ?? live;
+  }
+
+  /** 一条记录只放在一处：换了主人，原来那处的就拿掉。 */
+  private putOwned(dir: string, name: string, item: { id: string }): void {
+    this.db.transaction(() => {
+      for (const old of this.db.itemsById(name, item.id)) {
+        if (old.dir !== dir && !old.dir.startsWith(`${ARCHIVED_GROUPS}/`)) this.db.removeItem(`${old.dir}/${name}`, item.id);
+      }
+      this.db.putItem(`${dir}/${name}`, item);
+    });
   }
 
   routines(): Routine[] {
-    const files = [...this.recordFiles("routines.json", false), ...this.groupIds().flatMap((id) => {
-      const group = this.group(id);
-      return group && !group.parentId ? [join(groupDir(this.home, id), "routines.json")] : [];
-    })];
-    const found = new Map<string, { item: StoredRecord<Routine>; modified: bigint }>();
-    for (const file of files) for (const item of readJson<StoredRecord<Routine>[]>(file, [])) {
-      const modified = statSync(file, { bigint: true }).mtimeNs;
-      const old = found.get(item.id);
-      if (!old || (item._hobRevision ?? 0) > (old.item._hobRevision ?? 0) || ((item._hobRevision ?? 0) === (old.item._hobRevision ?? 0) && modified > old.modified)) found.set(item.id, { item, modified });
-    }
-    return [...found.values()].map(({ item }) => withoutRoutineFields(item));
+    const topics = new Set(this.db.items<Group>("group.json", GROUPS).filter(({ item }) => item.parentId).map(({ dir }) => dir));
+    return latest<Routine>([
+      ...this.assistantItems<Routine>("routines.json", false),
+      ...this.db.items<StoredRecord<Routine>>("routines.json", GROUPS).filter(({ dir }) => !topics.has(dir)),
+    ]).map(withoutRoutineFields);
   }
 
   routine(id: string): Routine | undefined {
@@ -794,83 +734,36 @@ export class Store {
   saveRoutine(routine: Routine): void {
     const group = routine.groupId ? this.group(routine.groupId) : undefined;
     if (routine.groupId && !group) throw new Error("群不存在");
-    const target = group ? join(groupDir(this.home, group.parentId ?? group.id), "routines.json") : this.ownerFile(routine.assistantId, "routines.json");
-    const files = [...new Set([target, ...this.recordFiles("routines.json", true), ...this.groupIds().map((id) => join(groupDir(this.home, id), "routines.json"))])];
-    const records = files.map((file) => ({ file, list: readJson<StoredRecord<Routine>[]>(file, []) }));
-    const revision = 1 + Math.max(0, ...records.flatMap(({ list }) => list.filter((item) => item.id === routine.id).map((item) => item._hobRevision ?? 0)));
-    const list = records.find(({ file }) => file === target)!.list.filter((r) => r.id !== routine.id);
-    const clean = routine as Routine & { skill?: unknown; userWords?: unknown };
-    const { skill: _skill, userWords: _userWords, ...withoutRemovedFields } = clean;
-    list.push({ ...withoutRemovedFields, _hobRevision: revision });
-    writeJsonAtomic(target, list);
-    for (const { file, list: old } of records) {
-      if (file === target) continue;
-      const next = old.filter((r) => r.id !== routine.id);
-      if (next.length !== old.length) writeJsonAtomic(file, next);
-    }
+    this.putOwned(group ? `${GROUPS}/${group.parentId ?? group.id}` : this.ownerDir(routine.assistantId), "routines.json", withoutRoutineFields(routine));
   }
 
-  /** 只从还在的助手里拿掉；归档目录里那份是历史，留着。 */
+  /** 只从还在的助手和群里拿掉；归档目录里那份是历史，留着。 */
   deleteRoutine(id: string): void {
-    for (const file of [...this.recordFiles("routines.json", false), ...this.groupIds().map((gid) => join(groupDir(this.home, gid), "routines.json"))]) {
-      const list = readJson<Routine[]>(file, []);
-      const next = list.filter((r) => r.id !== id);
-      if (next.length !== list.length) writeJsonAtomic(file, next);
-    }
+    this.db.transaction(() => {
+      for (const { dir } of this.db.itemsById("routines.json", id)) {
+        if (!dir.startsWith("archive/")) this.db.removeItem(`${dir}/routines.json`, id);
+      }
+    });
   }
 
   // ---------- 通用卡片 ----------
-  private cardFiles(): string[] {
-    const assistants = this.recordFiles("cards.json", true);
-    const groups = this.groupIds().map((id) => join(groupDir(this.home, id), "cards.json"));
-    return [...new Set([...assistants, ...groups])];
-  }
-
-  private cardOwnerFile(card: CardRecord): string {
-    if (card.groupId && this.group(card.groupId)) return join(groupDir(this.home, card.groupId), "cards.json");
-    return this.ownerFile(card.owner.assistantId, "cards.json");
-  }
-
   cards(): CardRecord[] {
-    const found = new Map<string, { item: StoredRecord<CardRecord>; modified: bigint }>();
-    for (const file of this.cardFiles()) for (const item of readJson<StoredRecord<CardRecord>[]>(file, [])) {
-      if (!item || typeof item.id !== "string") continue;
-      const modified = statSync(file, { bigint: true }).mtimeNs;
-      const old = found.get(item.id);
-      if (!old || (item._hobRevision ?? 0) > (old.item._hobRevision ?? 0) || ((item._hobRevision ?? 0) === (old.item._hobRevision ?? 0) && modified > old.modified)) found.set(item.id, { item, modified });
-    }
-    return [...found.values()].map(({ item }) => withoutRevision(item));
+    return latest<CardRecord>([...this.assistantItems<CardRecord>("cards.json", true), ...this.db.items<StoredRecord<CardRecord>>("cards.json", GROUPS)])
+      .map(withoutRevision<CardRecord>);
   }
 
   card(id: string): CardRecord | undefined {
-    return this.cards().find((item) => item.id === id);
+    return latest<CardRecord>(this.db.itemsById<StoredRecord<CardRecord>>("cards.json", id).filter(({ dir }) => !dir.startsWith(`${ARCHIVED_GROUPS}/`)))
+      .map(withoutRevision<CardRecord>)[0];
   }
 
   saveCard(card: CardRecord): void {
-    const target = this.cardOwnerFile(card);
-    const files = [...new Set([...this.cardFiles(), target])];
-    const records = files.map((file) => ({ file, list: readJson<StoredRecord<CardRecord>[]>(file, []) }));
-    const revision = 1 + Math.max(0, ...records.flatMap(({ list }) => list.filter((item) => item.id === card.id).map((item) => item._hobRevision ?? 0)));
-    const owner = records.find(({ file }) => file === target)!;
-    const list = owner.list.filter((item) => item.id !== card.id);
-    list.push({ ...card, _hobRevision: revision });
-    writeJsonAtomic(target, list);
-    for (const { file, list: old } of records) {
-      if (file === target) continue;
-      const next = old.filter((item) => item.id !== card.id);
-      if (next.length !== old.length) writeJsonAtomic(file, next);
-    }
+    this.putOwned(card.groupId && this.group(card.groupId) ? `${GROUPS}/${card.groupId}` : this.ownerDir(card.owner.assistantId), "cards.json", card);
   }
 
   // ---------- 审批 ----------
   approvals(): Approval[] {
-    const found = new Map<string, { item: StoredRecord<Approval>; modified: bigint }>();
-    for (const file of this.recordFiles("approvals.json", true)) for (const item of readJson<StoredRecord<Approval>[]>(file, [])) {
-      const modified = statSync(file, { bigint: true }).mtimeNs;
-      const old = found.get(item.id);
-      if (!old || (item._hobRevision ?? 0) > (old.item._hobRevision ?? 0) || ((item._hobRevision ?? 0) === (old.item._hobRevision ?? 0) && modified > old.modified)) found.set(item.id, { item, modified });
-    }
-    return [...found.values()].map(({ item }) => withoutRevision(item));
+    return latest<Approval>(this.assistantItems<Approval>("approvals.json", true)).map(withoutRevision<Approval>);
   }
 
   pendingApprovals(): Approval[] {
@@ -885,35 +778,20 @@ export class Store {
   }
 
   approval(id: string): Approval | undefined {
-    return this.approvals().find((a) => a.id === id);
+    return latest<Approval>(this.db.itemsById<StoredRecord<Approval>>("approvals.json", id)).map(withoutRevision<Approval>)[0];
   }
 
   saveApproval(approval: Approval): void {
-    const target = this.ownerFile(approval.assistantId, "approvals.json");
-    const files = [...new Set([target, ...this.recordFiles("approvals.json", true)])];
-    const records = files.map((file) => ({ file, list: readJson<StoredRecord<Approval>[]>(file, []) }));
-    const revision = 1 + Math.max(0, ...records.flatMap(({ list }) => list.filter((item) => item.id === approval.id).map((item) => item._hobRevision ?? 0)));
-    const list = records.find(({ file }) => file === target)!.list.filter((a) => a.id !== approval.id);
-    list.push({ ...approval, _hobRevision: revision });
-    writeJsonAtomic(target, list);
+    this.putOwned(this.ownerDir(approval.assistantId), "approvals.json", approval);
     if (this.pendingApprovalMap) {
       if (approval.status === "pending") this.pendingApprovalMap.set(approval.id, approval);
       else this.pendingApprovalMap.delete(approval.id);
     }
-    for (const { file, list: old } of records) {
-      if (file === target) continue;
-      const next = old.filter((a) => a.id !== approval.id);
-      if (next.length !== old.length) writeJsonAtomic(file, next);
-    }
   }
 
   // ---------- 委派 ----------
-  private hobFile(name: string): string {
-    return join(this.assistantDir("hob"), name);
-  }
-
   internalDelegations(): StoredDelegation[] {
-    return readJson<StoredDelegation[]>(this.hobFile("delegations.json"), []);
+    return this.db.read<StoredDelegation[]>(`${LIVE}/hob/delegations.json`, []);
   }
 
   delegations(): Delegation[] {
@@ -929,14 +807,12 @@ export class Store {
   }
 
   saveDelegation(delegation: StoredDelegation): void {
-    const all = this.internalDelegations().filter((item) => item.id !== delegation.id);
-    all.push(delegation);
-    writeJsonAtomic(this.hobFile("delegations.json"), all);
+    this.db.putItem(`${LIVE}/hob/delegations.json`, delegation);
   }
 
   // ---------- 草稿 ----------
   drafts(): Draft[] {
-    return readJson<Draft[]>(this.hobFile("drafts.json"), []);
+    return this.db.read<Draft[]>(`${LIVE}/hob/drafts.json`, []);
   }
 
   draft(id: string): Draft | undefined {
@@ -944,65 +820,53 @@ export class Store {
   }
 
   saveDraft(draft: Draft): void {
-    const all = this.drafts().filter((d) => d.id !== draft.id);
-    all.push(draft);
-    writeJsonAtomic(this.hobFile("drafts.json"), all);
+    this.db.putItem(`${LIVE}/hob/drafts.json`, draft);
   }
 
   // ---------- 任务 ----------
-  /** 所有任务目录的根：在的助手和归档的助手都算。 */
-  private jobRoots(): string[] {
-    const out: string[] = [];
-    const live = join(this.home, "assistants");
-    for (const id of listSubdirs(live)) out.push(assistantJobsDir(this.home, id));
-    const archived = archiveAssistantsDir(this.home);
-    for (const folder of listSubdirs(archived)) out.push(join(archived, folder, "jobs"));
-    return out.filter((dir) => isDirectoryPath(dir));
-  }
-
+  /** 任务 id → 目录（在的助手和归档的助手都算），相对数据目录。 */
   private rebuildJobIndex(): Map<string, string> {
     const index = new Map<string, string>();
-    for (const root of this.jobRoots()) {
-      for (const id of listSubdirs(root).sort()) {
-        const dir = join(root, id);
-        if (existsSync(join(dir, "job.json"))) index.set(id, dir);
-      }
+    for (const root of [LIVE, ARCHIVED]) {
+      for (const dir of this.db.allDirs(root, "job.json")) index.set(dir.slice(dir.lastIndexOf("/") + 1), dir);
     }
     this.jobIndex = index;
     return index;
   }
 
   private findJobDir(id: string): string | undefined {
-    const hit = (this.jobIndex ?? this.rebuildJobIndex()).get(id);
-    if (hit) return hit;
-    return this.rebuildJobIndex().get(id);
+    return (this.jobIndex ?? this.rebuildJobIndex()).get(id) ?? this.rebuildJobIndex().get(id);
   }
 
   jobDir(id: string): string {
-    return this.findJobDir(id) ?? join(this.home, "assistants", "hob", "jobs", id);
+    return join(this.home, this.findJobDir(id) ?? `${LIVE}/hob/jobs/${id}`);
   }
 
   jobs(): Job[] {
+    return [LIVE, ARCHIVED].flatMap((root) => this.db.items<Job | null>("job.json", root))
+      .flatMap(({ item }) => (item ? [item] : []))
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  }
+
+  /** 同上，一个一个读，中间让别的请求先跑：上千个任务从磁盘上一口气读完要一秒左右。 */
+  async jobsGently(): Promise<Job[]> {
     const out: Job[] = [];
-    for (const dir of this.rebuildJobIndex().values()) {
-      try {
-        const job = readJson<Job | null>(join(dir, "job.json"), null);
-        if (job) out.push(job);
-      } catch (error) {
-        console.error(error);
-      }
+    for (const dir of [LIVE, ARCHIVED].flatMap((root) => this.db.allDirs(root, "job.json"))) {
+      const job = this.db.read<Job | null>(`${dir}/job.json`, null);
+      if (job) out.push(job);
+      await nextTurn();
     }
     return out.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   }
 
   job(id: string): Job | undefined {
     const dir = this.findJobDir(id);
-    return dir ? readJson<Job | null>(join(dir, "job.json"), null) ?? undefined : undefined;
+    return dir ? this.db.read<Job | null>(`${dir}/job.json`, null) ?? undefined : undefined;
   }
 
   saveJob(job: Job): void {
-    const dir = this.findJobDir(job.id) ?? join(assistantJobsDir(this.home, job.assistantId), job.id);
-    writeJsonAtomic(join(dir, "job.json"), job);
+    const dir = this.findJobDir(job.id) ?? `${LIVE}/${job.assistantId}/jobs/${job.id}`;
+    this.db.write(`${dir}/job.json`, job);
     this.jobIndex ??= new Map();
     this.jobIndex.set(job.id, dir);
     this.onJobChange?.(job);
@@ -1015,8 +879,8 @@ export class Store {
     return path;
   }
 
-  workerFile(jobId: string): string {
-    return join(this.jobDir(jobId), "worker.jsonl");
+  workerLog(jobId: string): SessionLog {
+    return new SessionLog(this.home, `${relative(this.home, this.jobDir(jobId))}/worker.jsonl`);
   }
 
   /** 任务过程里超长输出的全文：落在任务目录下，页面按路径去拉。 */
@@ -1031,52 +895,38 @@ export class Store {
 
   /** 只返回任务工作目录路径，不创建目录（列文件、清理扫描用）。 */
   workDirPath(jobId: string, assistantId = "hob"): string {
-    return join(this.findJobDir(jobId) ?? join(assistantJobsDir(this.home, assistantId), jobId), "work");
+    return join(this.home, this.findJobDir(jobId) ?? `${LIVE}/${assistantId}/jobs/${jobId}`, "work");
   }
 
   /**
    * 本机任务的默认工作目录：产出文件只能落在这里。
-   * 建任务时 job.json 还没写，任务目录还找不到，用 assistantId 定归属（不然会落到主助手名下）。
+   * 建任务时记录还没写，任务目录还找不到，用 assistantId 定归属（不然会落到主助手名下）。
    */
   workDir(jobId: string, assistantId = "hob"): string {
-    const path = this.workDirPath(jobId, assistantId);
-    mkdirSync(path, { recursive: true });
-    return path;
+    return ensureWorkDir(this.home, this.workDirPath(jobId, assistantId));
   }
 
   /** 旧群补充说明归档；助手和草稿的说明保留。 */
   migrateInstructions(): void {
-    const archive = (path: string): void => {
-      const record = readJson<Record<string, unknown> | null>(path, null);
-      if (!record || !Object.prototype.hasOwnProperty.call(record, "instructions")) return;
-      const instructions = record.instructions;
-      const { instructions: _instructions, ...rest } = record;
+    for (const { dir, item } of this.db.items<Record<string, unknown> | null>("group.json")) {
+      if (!item || !Object.prototype.hasOwnProperty.call(item, "instructions")) continue;
+      const { instructions, ...rest } = item;
       if (typeof instructions === "string" && instructions.trim()) {
-        const archived = join(dirname(path), "instructions.archived.md");
+        const archived = join(this.home, dir, "instructions.archived.md");
+        mkdirSync(dirname(archived), { recursive: true });
         if (!existsSync(archived)) writeFileSync(archived, instructions);
       }
-      writeJsonAtomic(path, rest);
-    };
-    const groupRoots = [groupsDir(this.home), archiveGroupsDir(this.home)];
-    for (const root of groupRoots) {
-      for (const folder of listSubdirs(root)) {
-        const dir = join(root, folder);
-        archive(join(dir, "group.json"));
-        const topics = join(dir, "topics");
-        for (const topic of listSubdirs(topics)) archive(join(topics, topic, "group.json"));
-      }
+      this.db.write(`${dir}/group.json`, rest);
     }
-    const draftPath = this.hobFile("drafts.json");
-    const drafts = readJson<Record<string, unknown>[]>(draftPath, []);
+    const drafts = this.db.read<Record<string, unknown>[]>(`${LIVE}/hob/drafts.json`, []);
     if (drafts.some((draft) => draft.instructions !== undefined && typeof draft.instructions !== "string")) {
-      writeJsonAtomic(draftPath, drafts.map((draft) => {
+      this.db.write(`${LIVE}/hob/drafts.json`, drafts.map((draft) => {
         if (draft.instructions === undefined || typeof draft.instructions === "string") return draft;
         const { instructions: _instructions, ...rest } = draft;
         return rest;
       }));
     }
   }
-
 
   /** 从已创建的草稿补全旧助手的详细职责，不覆盖已有值。 */
   migrateAssistantDuties(): void {

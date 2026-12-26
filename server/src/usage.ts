@@ -1,7 +1,7 @@
-// 消耗：不另外记账，直接从会话文件里 assistant 消息的 usage 统计（见 docs/architecture.md“消耗”）。
-// 读会话文件时直接按 30 分钟 UTC 槽位累加进汇总桶并持久化到 HOB_HOME/cache/usage-rollup.json，原始记录读完即丢。
-import { createReadStream, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
-import { basename, dirname, join, relative } from "node:path";
+// 消耗：不另外记账，直接从会话记录里 assistant 消息的 usage 统计（见 docs/architecture.md“消耗”）。
+// 读会话时直接按 30 分钟 UTC 槽位累加进汇总桶并持久化到 HOB_HOME/cache/usage-rollup.json，原始记录读完即丢。
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { configuredBackgroundModels } from "../../shared/background.ts";
 import type {
   Settings,
@@ -16,9 +16,10 @@ import type {
   UsageSource,
   UsageView,
 } from "../../shared/types.ts";
-import { backgroundUsageFile } from "./background-usage.ts";
+import { BACKGROUND_USAGE } from "./background-usage.ts";
+import { userDb, type LogStat } from "./db.ts";
 import { cacheDir } from "./config.ts";
-import { isFilePath, listFiles, listSubdirs } from "./fs-scan.ts";
+import { SessionLog } from "./session-log.ts";
 import type { SettingsStore } from "./settings.ts";
 import type { Store } from "./store.ts";
 import type { UsagePrices as PriceTable } from "./usage-prices.ts";
@@ -30,8 +31,8 @@ import type { UsagePrices as PriceTable } from "./usage-prices.ts";
  */
 const SLOT_MS = 30 * 60_000;
 const CACHE_FILE = "usage-rollup.json";
-const CACHE_VERSION = 1;
-/** 会话文件桶步长：[slot, srcIdx, provIdx, modIdx, requests, input, output, cacheRead, cacheWrite] */
+const CACHE_VERSION = 2;
+/** 会话桶步长：[slot, srcIdx, provIdx, modIdx, requests, input, output, cacheRead, cacheWrite] */
 const FILE_STRIDE = 9;
 /** 后台用量桶步长：[slot, asstIdx, srcIdx, provIdx, modIdx, requests, input, output, cacheRead, cacheWrite] */
 const BG_STRIDE = 10;
@@ -79,26 +80,26 @@ interface DeltaBucket {
   cacheWrite: number;
 }
 
-/** 一个会话文件的缓存：大小和修改时间没变就不重读，变长时只读追加的那一段；桶按 FILE_STRIDE 扁平存放。 */
+/** 一份会话的缓存：没变就不重读，变长时只读加上的那几行；桶按 FILE_STRIDE 扁平存放。 */
 interface CachedFile {
-  size: number;
-  mtimeMs: number;
-  offset: number; // 已读到的字节位置（只到最后一个完整换行，半行留着下次读）
+  /** 已经读到哪儿，见 LogStat */
+  rev: number;
+  seq: number;
   assistantId: string;
   assistantName: string;
   source: UsageSource;
   since?: number;
-  /** 读到文件末尾时，这一轮算谁的：主对话里主动联系的算 proactive，定时唤醒的算 routine，别的一律 chat */
+  /** 读到末尾时，这一轮算谁的：主对话里主动联系的算 proactive，定时唤醒的算 routine，别的一律 chat */
   mode: FileMode;
-  /** 读到文件末尾时会话使用的模型（compaction 条目没有自带 provider/model 时用它） */
+  /** 读到末尾时会话使用的模型（compaction 条目没有自带 provider/model 时用它） */
   model?: SessionModel;
   buckets: number[];
 }
 
 interface CachedBackground {
-  size: number;
-  mtimeMs: number;
-  offset: number;
+  /** 已经读到哪儿，见 LogStat */
+  rev: number;
+  seq: number;
   buckets: number[];
 }
 
@@ -110,7 +111,7 @@ interface SessionModel {
 }
 
 interface Target {
-  file: string;
+  path: string;
   assistantId: string;
   assistantName: string;
   source: UsageSource;
@@ -118,29 +119,15 @@ interface Target {
   since?: number;
 }
 
-interface SerializedCacheFile {
-  size: number;
-  mtimeMs: number;
-  offset: number;
-  assistantId: string;
-  assistantName: string;
-  source: UsageSource;
-  since?: number;
-  mode: FileMode;
-  model?: SessionModel;
-  buckets: number[];
-}
-
 interface RollupCachePayload {
   version: number;
   sources: UsageSource[];
   providers: string[];
   models: string[];
-  files: Record<string, SerializedCacheFile>;
+  files: Record<string, CachedFile>;
   background?: {
-    size: number;
-    mtimeMs: number;
-    offset: number;
+    rev: number;
+    seq: number;
     assistants: string[];
     buckets: number[];
   };
@@ -305,29 +292,23 @@ function readLine(
   };
 }
 
-/** 从 start 字节起流式读完整的行并直接按 30 分钟 UTC 槽位累加，原始记录读完即丢。 */
+/** 从 after 后面读完，直接按 30 分钟 UTC 槽位累加，原始记录读完即丢。 */
 async function readUsageBuckets(
-  file: string,
-  start: number,
+  log: SessionLog,
+  after: number,
   defaultSource: UsageSource,
   startMode: FileMode,
   startModel?: SessionModel,
   since?: number,
-): Promise<{ offset: number; deltas: DeltaBucket[]; mode: FileMode; model?: SessionModel }> {
+): Promise<{ seq: number; deltas: DeltaBucket[]; mode: FileMode; model?: SessionModel }> {
   const deltas = new Map<string, DeltaBucket>();
   let mode = startMode;
   let model = startModel;
-  let pending: Buffer = Buffer.alloc(0);
-  let read = start;
-  for await (const chunk of createReadStream(file, { start })) {
-    const buffer = chunk as Buffer;
-    read += buffer.length;
-    pending = pending.length ? Buffer.concat([pending, buffer]) : buffer;
-    let from = 0;
-    for (let at = pending.indexOf(0x0a); at !== -1; at = pending.indexOf(0x0a, from)) {
-      const line = pending.toString("utf8", from, at);
-      from = at + 1;
-      const parsed = readLine(line, defaultSource, mode, model);
+  let seq = after;
+  for await (const batch of log.scan(after)) {
+    for (const line of batch) {
+      seq = line.seq;
+      const parsed = readLine(line.data, defaultSource, mode, model);
       mode = parsed.mode;
       model = parsed.model;
       const record = parsed.record;
@@ -355,77 +336,60 @@ async function readUsageBuckets(
       bucket.cacheRead += record.cacheRead;
       bucket.cacheWrite += record.cacheWrite;
     }
-    pending = pending.subarray(from);
   }
-  return { offset: read - pending.length, deltas: [...deltas.values()], mode, ...(model ? { model } : {}) };
+  return { seq, deltas: [...deltas.values()], mode, ...(model ? { model } : {}) };
 }
 
-function readBackgroundLine(line: string): UsageRecord | undefined {
-  if (!line.trim()) return undefined;
-  try {
-    const raw = JSON.parse(line) as Record<string, unknown>;
-    const source = raw.source;
-    const at = typeof raw.at === "string" ? Date.parse(raw.at) : NaN;
-    if (!BG_SOURCES.has(String(source)) || typeof raw.assistantId !== "string" || typeof raw.provider !== "string" || typeof raw.model !== "string" || !Number.isFinite(at)) {
-      return undefined;
-    }
-    return {
-      at,
-      source: source as UsageSource,
-      assistantId: raw.assistantId,
-      provider: raw.provider,
-      model: raw.model,
-      input: num(raw.input),
-      output: num(raw.output),
-      cacheRead: num(raw.cacheRead),
-      cacheWrite: num(raw.cacheWrite),
-    };
-  } catch {
+function backgroundRecord(raw: Record<string, unknown> | null): UsageRecord | undefined {
+  const at = typeof raw?.at === "string" ? Date.parse(raw.at) : NaN;
+  if (!raw || !BG_SOURCES.has(String(raw.source)) || typeof raw.assistantId !== "string" || typeof raw.provider !== "string" || typeof raw.model !== "string" || !Number.isFinite(at)) {
     return undefined;
   }
+  return {
+    at,
+    source: raw.source as UsageSource,
+    assistantId: raw.assistantId,
+    provider: raw.provider,
+    model: raw.model,
+    input: num(raw.input),
+    output: num(raw.output),
+    cacheRead: num(raw.cacheRead),
+    cacheWrite: num(raw.cacheWrite),
+  };
 }
 
-async function readBackgroundBuckets(file: string, start: number): Promise<{ offset: number; deltas: DeltaBucket[] }> {
+/** seq 大于 after 的后台用量，按槽位累加。 */
+function readBackgroundBuckets(home: string, after: number): DeltaBucket[] {
   const deltas = new Map<string, DeltaBucket>();
-  let pending: Buffer = Buffer.alloc(0);
-  let read = start;
-  for await (const chunk of createReadStream(file, { start })) {
-    const buffer = chunk as Buffer;
-    read += buffer.length;
-    pending = pending.length ? Buffer.concat([pending, buffer]) : buffer;
-    let from = 0;
-    for (let at = pending.indexOf(0x0a); at !== -1; at = pending.indexOf(0x0a, from)) {
-      const line = pending.toString("utf8", from, at);
-      from = at + 1;
-      const record = readBackgroundLine(line);
-      if (!record?.assistantId) continue;
-      const slot = Math.floor(record.at / SLOT_MS);
-      const key = `${slot}\u0000${record.assistantId}\u0000${record.source}\u0000${record.provider}\u0000${record.model}`;
-      let bucket = deltas.get(key);
-      if (!bucket) {
-        bucket = {
-          slot,
-          assistantId: record.assistantId,
-          source: record.source,
-          provider: record.provider,
-          model: record.model,
-          requests: 0,
-          input: 0,
-          output: 0,
-          cacheRead: 0,
-          cacheWrite: 0,
-        };
-        deltas.set(key, bucket);
-      }
-      bucket.requests += 1;
-      bucket.input += record.input;
-      bucket.output += record.output;
-      bucket.cacheRead += record.cacheRead;
-      bucket.cacheWrite += record.cacheWrite;
+  for (const { data } of userDb(home).chunk(BACKGROUND_USAGE, { after }, Infinity).lines) {
+    const line = JSON.parse(data) as Record<string, unknown> | null;
+    const record = backgroundRecord(line);
+    if (!record?.assistantId) continue;
+    const slot = Math.floor(record.at / SLOT_MS);
+    const key = `${slot}\u0000${record.assistantId}\u0000${record.source}\u0000${record.provider}\u0000${record.model}`;
+    let bucket = deltas.get(key);
+    if (!bucket) {
+      bucket = {
+        slot,
+        assistantId: record.assistantId,
+        source: record.source,
+        provider: record.provider,
+        model: record.model,
+        requests: 0,
+        input: 0,
+        output: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+      };
+      deltas.set(key, bucket);
     }
-    pending = pending.subarray(from);
+    bucket.requests += 1;
+    bucket.input += record.input;
+    bucket.output += record.output;
+    bucket.cacheRead += record.cacheRead;
+    bucket.cacheWrite += record.cacheWrite;
   }
-  return { offset: read - pending.length, deltas: [...deltas.values()] };
+  return [...deltas.values()];
 }
 
 function mergeFileBuckets(
@@ -519,22 +483,19 @@ function slotToDayKeyer(timezone: string): (slot: number) => string {
 }
 
 /** 所有任务的会话目录：在的助手和归档的助手都算。 */
-function jobSessionDirs(home: string): string[] {
-  const out: string[] = [];
-  const roots = [
-    ...listSubdirs(join(home, "assistants")).map((id) => join(home, "assistants", id, "jobs")),
-    ...listSubdirs(join(home, "archive", "assistants")).map((folder) => join(home, "archive", "assistants", folder, "jobs")),
-  ];
-  for (const root of roots) for (const id of listSubdirs(root)) out.push(join(root, id));
-  return out;
-}
-
-function readJson(path: string): Record<string, unknown> | undefined {
-  try {
-    return JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
-  } catch {
-    return undefined;
-  }
+/** 这份日志是谁的哪种会话；不是会话的（群时间线、工作记录、动态本身）没有。 */
+function sessionOf(path: string): { archived: boolean; source: UsageSource; folder?: string; memberId?: string; jobId?: string; since?: number } | undefined {
+  const archived = path.startsWith("archive/");
+  const parts = path.slice(archived ? "archive/".length : 0, -".jsonl".length).split("/");
+  const name = parts.at(-1)!;
+  if (parts[0] === "groups") return parts.at(-2) === "members" ? { archived, source: "chat", memberId: name } : undefined;
+  if (parts[0] !== "assistants") return undefined;
+  if (name === "router") return { archived, source: "chat", folder: parts[1]! };
+  // 动态每一轮的会话单独一份：用量算动态，不算对话
+  if (parts[2] === "feed") return { archived, source: "feed", folder: parts[1]! };
+  if (parts[2] !== "jobs") return undefined;
+  if (name === "worker") return { archived, source: "job", jobId: parts[3]! };
+  return parts[4] === "sediment" ? { archived, source: "sediment", jobId: parts[3]!, since: Number(name) } : undefined;
 }
 
 function modelIdFromRef(ref: string | undefined): string | undefined {
@@ -575,7 +536,7 @@ function isValidNumberArray(raw: unknown, stride: number): raw is number[] {
 }
 
 /**
- * 消耗统计：扫出全部会话文件（助手对话、助手话题、归档助手的对话、群会话、任务的会话），
+ * 消耗统计：扫出全部会话（助手对话、助手话题、归档助手的对话、群会话、任务的会话），
  * 读到就按 30 分钟 UTC 槽位累加进桶，并把汇总结果与文件读取位置原子存盘到 HOB_HOME/cache/usage-rollup.json。
  */
 export class UsageService {
@@ -585,12 +546,15 @@ export class UsageService {
   private providers = new StringTable();
   private models = new StringTable();
   private bgAssistants = new StringTable();
-  private background: CachedBackground = { size: 0, mtimeMs: 0, offset: 0, buckets: [] };
+  private background: CachedBackground = { rev: 0, seq: 0, buckets: [] };
   private cacheLoaded = false;
   private cachePersisted = false;
   private scanning?: Promise<void>;
-  /** 读过几次会话文件（文件没变时不该再读，测试用它看这条） */
+  private priceTimer?: NodeJS.Timeout;
+  /** 读过几次会话（没变时不该再读，测试用它看这条） */
   reads = 0;
+  /** 价格表里查不到的模型的单价，别处放进来（auth/sharing.ts 的 attached） */
+  sharedPrices: Record<string, TokenPrice> = {};
 
   constructor(
     private readonly options: {
@@ -608,14 +572,18 @@ export class UsageService {
   }
 
   /**
-   * 启动后先扫一遍会话文件；服务不等它。
+   * 启动后先扫一遍会话；服务不等它。
    * models.dev 数据启动时拉一次，之后每 6 小时看一眼（一天内拉过就不拉）。
    */
   warmup(): void {
     void this.scan().catch(() => {});
     const loadPrices = () => void this.options.prices.ensure().then(() => this.options.onPricesLoaded?.()).catch(() => {});
     loadPrices();
-    setInterval(loadPrices, 6 * 3600_000).unref();
+    this.priceTimer = setInterval(loadPrices, 6 * 3600_000).unref();
+  }
+
+  stop(): void {
+    clearInterval(this.priceTimer);
   }
 
   async view(options?: { range?: UsageRange; now?: number }): Promise<UsageView> {
@@ -636,7 +604,8 @@ export class UsageService {
       : Number.NEGATIVE_INFINITY;
 
     const dayOf = slotToDayKeyer(timezone);
-    const { fetchedAt, error, prices: priceTable } = this.options.prices.table();
+    const { fetchedAt, error, prices: listed } = this.options.prices.table();
+    const priceTable = { ...listed, ...this.sharedPrices };
     const overrides = this.options.settings.settings.usage?.prices ?? {};
     const resolvedPriceCache = new Map<string, TokenPrice | null>();
     const getPrice = (modelId: string): TokenPrice | null => {
@@ -758,7 +727,7 @@ export class UsageService {
   /** 一个模型现在的单价（`PUT /api/usage/price` 的返回用）。 */
   async priceOf(model: string): Promise<UsageModelPrice | null> {
     await this.options.prices.ensure();
-    return modelPrice(model, this.options.prices.table().prices, this.options.settings.settings.usage?.prices ?? {});
+    return modelPrice(model, { ...this.options.prices.table().prices, ...this.sharedPrices }, this.options.settings.settings.usage?.prices ?? {});
   }
 
   private async scan(): Promise<void> {
@@ -798,12 +767,11 @@ export class UsageService {
     const models = new StringTable(raw.models);
     const files = new Map<string, CachedFile>();
 
-    for (const [rel, entry] of Object.entries(raw.files)) {
+    for (const [path, entry] of Object.entries(raw.files)) {
       if (!entry || typeof entry !== "object") return;
       if (
-        typeof entry.size !== "number"
-        || typeof entry.mtimeMs !== "number"
-        || typeof entry.offset !== "number"
+        typeof entry.rev !== "number"
+        || typeof entry.seq !== "number"
         || typeof entry.assistantId !== "string"
         || typeof entry.assistantName !== "string"
         || !VALID_SOURCES.has(String(entry.source))
@@ -824,10 +792,9 @@ export class UsageService {
       const model = entry.model && typeof entry.model.provider === "string" && typeof entry.model.model === "string"
         ? { provider: entry.model.provider, model: entry.model.model }
         : undefined;
-      files.set(join(this.options.home, rel), {
-        size: entry.size,
-        mtimeMs: entry.mtimeMs,
-        offset: entry.offset,
+      files.set(path, {
+        rev: entry.rev,
+        seq: entry.seq,
         assistantId: entry.assistantId,
         assistantName: entry.assistantName,
         source: entry.source,
@@ -839,13 +806,12 @@ export class UsageService {
     }
 
     let bgAssistants = new StringTable();
-    let background: CachedBackground = { size: 0, mtimeMs: 0, offset: 0, buckets: [] };
-    if (raw.background) {
+    let background: CachedBackground = { rev: 0, seq: 0, buckets: [] };
+    if (raw.background !== undefined) {
       const b = raw.background;
       if (
-        typeof b.size !== "number"
-        || typeof b.mtimeMs !== "number"
-        || typeof b.offset !== "number"
+        typeof b.rev !== "number"
+        || typeof b.seq !== "number"
         || !Array.isArray(b.assistants)
         || !b.assistants.every((a) => typeof a === "string")
         || !isValidNumberArray(b.buckets, BG_STRIDE)
@@ -863,7 +829,7 @@ export class UsageService {
         }
       }
       bgAssistants = new StringTable(b.assistants);
-      background = { size: b.size, mtimeMs: b.mtimeMs, offset: b.offset, buckets: b.buckets };
+      background = { rev: b.rev, seq: b.seq, buckets: b.buckets };
     }
 
     this.sources = sources;
@@ -876,33 +842,17 @@ export class UsageService {
   }
 
   private saveCache(): void {
-    const files: Record<string, SerializedCacheFile> = {};
-    for (const [absPath, entry] of this.files.entries()) {
-      files[relative(this.options.home, absPath)] = {
-        size: entry.size,
-        mtimeMs: entry.mtimeMs,
-        offset: entry.offset,
-        assistantId: entry.assistantId,
-        assistantName: entry.assistantName,
-        source: entry.source,
-        ...(entry.since !== undefined ? { since: entry.since } : {}),
-        mode: entry.mode,
-        ...(entry.model ? { model: entry.model } : {}),
-        buckets: entry.buckets,
-      };
-    }
     const payload: RollupCachePayload = {
       version: CACHE_VERSION,
       sources: this.sources.list,
       providers: this.providers.list,
       models: this.models.list,
-      files,
-      ...(this.background.size > 0 || this.background.buckets.length > 0
+      files: Object.fromEntries(this.files),
+      ...(this.background.seq > 0 || this.background.buckets.length > 0
         ? {
             background: {
-              size: this.background.size,
-              mtimeMs: this.background.mtimeMs,
-              offset: this.background.offset,
+              rev: this.background.rev,
+              seq: this.background.seq,
               assistants: this.bgAssistants.list,
               buckets: this.background.buckets,
             },
@@ -921,9 +871,9 @@ export class UsageService {
     if (!this.cacheLoaded) {
       this.loadCache();
     } else if (this.cachePersisted && !existsSync(this.cachePath)) {
-      // 运行期间缓存被删掉：清空内存桶并从源会话文件重建
+      // 运行期间缓存被删掉：清空内存桶并从会话重建
       this.files.clear();
-      this.background = { size: 0, mtimeMs: 0, offset: 0, buckets: [] };
+      this.background = { rev: 0, seq: 0, buckets: [] };
       this.sources = new StringTable<UsageSource>();
       this.providers = new StringTable();
       this.models = new StringTable();
@@ -931,90 +881,38 @@ export class UsageService {
       this.cachePersisted = false;
     }
 
-    const home = this.options.home;
+    const { home, store } = this.options;
     const seen = new Set<string>();
     const assistants = new Map<string, UsageAssistant>();
     let dirty = false;
 
-    for (const id of listSubdirs(join(home, "assistants"))) {
-      const file = join(home, "assistants", id, "router.jsonl");
-      const hasRouter = isFilePath(file);
-      const topics = listSubdirs(join(home, "assistants", id, "topics"))
-        .map((tid) => join(home, "assistants", id, "topics", tid, "router.jsonl"))
-        .filter((path) => isFilePath(path));
-      const feeds = listFiles(join(home, "assistants", id, "feed")).filter((entry) => entry.endsWith(".jsonl"));
-      if (!hasRouter && !topics.length && !feeds.length) continue;
-      const name = this.options.store.assistant(id)?.name ?? id;
-      assistants.set(id, { id, name, archived: false });
-      if (hasRouter && await this.sync({ file, assistantId: id, assistantName: name, source: "chat" }, seen)) dirty = true;
-      for (const topicFile of topics) {
-        if (await this.sync({ file: topicFile, assistantId: id, assistantName: name, source: "chat" }, seen)) dirty = true;
+    // 在的助手先认，归档的、群里的、任务里的后认：同一个 id 用在的那个的名字
+    const rank = (session: { archived: boolean; folder?: string }) => (session.folder ? 0 : 2) + (session.archived ? 1 : 0);
+    const sessions = userDb(home).allLogs()
+      .flatMap((stat) => { const session = sessionOf(stat.path); return session ? [{ stat, session }] : []; })
+      .sort((a, b) => rank(a.session) - rank(b.session));
+    for (const { stat, session } of sessions) {
+      const cached = this.files.get(stat.path);
+      let id: string | undefined;
+      let name: string | undefined;
+      if (session.folder) {
+        // 归档目录名是 <助手 id>-<归档时间>，id 从归档里的档案读
+        const profile = session.archived ? userDb(home).read<{ id?: unknown; name?: unknown } | undefined>(`archive/assistants/${session.folder}/profile.json`, undefined) : store.assistant(session.folder);
+        id = typeof profile?.id === "string" && profile.id ? profile.id : session.folder;
+        name = typeof profile?.name === "string" && profile.name ? profile.name : id;
+        if (!assistants.has(id)) assistants.set(id, { id, name, archived: session.archived });
+      } else {
+        // 群会话、任务都记在成员助手名下
+        const job = session.jobId && !cached ? store.job(session.jobId) : undefined;
+        id = session.memberId ?? cached?.assistantId ?? job?.assistantId;
+        if (!id) continue;
+        const live = store.assistant(id);
+        name = live?.name ?? assistants.get(id)?.name ?? cached?.assistantName ?? job?.assistantName ?? id;
+        if (!assistants.has(id)) assistants.set(id, { id, name, archived: !live });
       }
-      // 动态每一轮的会话单独一份：用量算动态，不算对话
-      for (const feed of feeds) {
-        if (await this.sync({ file: join(home, "assistants", id, "feed", feed), assistantId: id, assistantName: name, source: "feed" }, seen)) dirty = true;
-      }
-    }
-
-    const archiveRoot = join(home, "archive", "assistants");
-    for (const folder of listSubdirs(archiveRoot)) {
-      const file = join(archiveRoot, folder, "router.jsonl");
-      const hasRouter = isFilePath(file);
-      const topics = listSubdirs(join(archiveRoot, folder, "topics"))
-        .map((tid) => join(archiveRoot, folder, "topics", tid, "router.jsonl"))
-        .filter((path) => isFilePath(path));
-      const feeds = listFiles(join(archiveRoot, folder, "feed")).filter((entry) => entry.endsWith(".jsonl"));
-      if (!hasRouter && !topics.length && !feeds.length) continue;
-      // 归档目录名是 <助手 id>-<归档时间>，id 从归档里的档案读
-      const profile = readJson(join(archiveRoot, folder, "profile.json"));
-      const id = typeof profile?.id === "string" && profile.id ? profile.id : folder;
-      const name = typeof profile?.name === "string" && profile.name ? profile.name : id;
-      if (!assistants.has(id)) assistants.set(id, { id, name, archived: true });
-      if (hasRouter && await this.sync({ file, assistantId: id, assistantName: name, source: "chat" }, seen)) dirty = true;
-      for (const topicFile of topics) {
-        if (await this.sync({ file: topicFile, assistantId: id, assistantName: name, source: "chat" }, seen)) dirty = true;
-      }
-      for (const feed of feeds) {
-        if (await this.sync({ file: join(archiveRoot, folder, "feed", feed), assistantId: id, assistantName: name, source: "feed" }, seen)) dirty = true;
-      }
-    }
-
-    // 群会话（groups/<gid>/members/<aid>.jsonl，归档群也算）：记在成员助手名下，算对话
-    const groupRoots = [
-      ...listSubdirs(join(home, "groups")).map((gid) => ({ root: join(home, "groups", gid), archived: false })),
-      ...listSubdirs(join(home, "archive", "groups")).map((folder) => ({ root: join(home, "archive", "groups", folder), archived: true })),
-    ];
-    for (const { root: dir } of groupRoots) {
-      for (const file of listFiles(join(dir, "members"))) {
-        if (!file.endsWith(".jsonl")) continue;
-        const path = join(dir, "members", file);
-        const assistantId = file.slice(0, -".jsonl".length);
-        const live = this.options.store.assistant(assistantId);
-        const name = assistants.get(assistantId)?.name ?? live?.name ?? assistantId;
-        if (!assistants.has(assistantId)) assistants.set(assistantId, { id: assistantId, name, archived: !live });
-        if (await this.sync({ file: path, assistantId, assistantName: name, source: "chat" }, seen)) dirty = true;
-      }
-    }
-
-    for (const jobDir of jobSessionDirs(home)) {
-      const file = join(jobDir, "worker.jsonl");
-      if (!isFilePath(file)) continue;
-      const cached = this.files.get(file);
-      const job = cached ? undefined : this.options.store.job(basename(jobDir));
-      const assistantId = cached?.assistantId ?? job?.assistantId;
-      if (!assistantId) continue;
-      const live = this.options.store.assistant(assistantId);
-      const name = live?.name ?? cached?.assistantName ?? job?.assistantName ?? assistantId;
-      if (!assistants.has(assistantId)) assistants.set(assistantId, { id: assistantId, name, archived: !live });
-      if (await this.sync({ file, assistantId, assistantName: name, source: "job" }, seen)) dirty = true;
-      for (const sediment of listFiles(join(jobDir, "sediment"))) {
-        if (sediment.endsWith(".jsonl")) {
-          const since = Number(sediment.slice(0, -".jsonl".length));
-          if (await this.sync({ file: join(jobDir, "sediment", sediment), assistantId, assistantName: name, source: "sediment", since }, seen)) {
-            dirty = true;
-          }
-        }
-      }
+      seen.add(stat.path);
+      const since = session.since;
+      if (await this.sync({ path: stat.path, assistantId: id, assistantName: name, source: session.source, ...(since !== undefined ? { since } : {}) }, stat)) dirty = true;
     }
 
     for (const file of [...this.files.keys()]) {
@@ -1024,7 +922,7 @@ export class UsageService {
       }
     }
 
-    if (await this.syncBackground(assistants)) dirty = true;
+    if (this.syncBackground(assistants)) dirty = true;
     this.assistants = assistants;
 
     if (dirty || (!this.cachePersisted && (this.files.size > 0 || this.background.buckets.length > 0))) {
@@ -1037,36 +935,15 @@ export class UsageService {
   }
 
   /** 后台功能单独调模型的用量（推荐提问、首页推荐、话题起名、头像标志物、头像构思）：增量读入并按槽位累加。 */
-  private async syncBackground(assistants: Map<string, UsageAssistant>): Promise<boolean> {
-    const file = backgroundUsageFile(this.options.home);
-    let stat;
-    try {
-      stat = statSync(file);
-    } catch {
-      if (this.background.size === 0 && this.background.buckets.length === 0) return false;
-      this.background = { size: 0, mtimeMs: 0, offset: 0, buckets: [] };
-      return true;
-    }
-    if (stat.size === this.background.size && stat.mtimeMs === this.background.mtimeMs) {
+  private syncBackground(assistants: Map<string, UsageAssistant>): boolean {
+    const { rev, seq } = userDb(this.options.home).logStat(BACKGROUND_USAGE) ?? { rev: 0, seq: 0 };
+    if (rev === this.background.rev && seq === this.background.seq) {
       this.collectBackgroundAssistants(assistants);
       return false;
     }
-    const appendFrom = stat.size > this.background.size ? this.background.offset : 0;
-    let parsed;
-    try {
-      parsed = await readBackgroundBuckets(file, appendFrom);
-    } catch {
-      this.collectBackgroundAssistants(assistants);
-      return false;
-    }
-    const baseBuckets = appendFrom ? this.background.buckets : [];
-    const buckets = mergeBgBuckets(baseBuckets, parsed.deltas, this.bgAssistants, this.sources, this.providers, this.models);
-    this.background = {
-      size: stat.size,
-      mtimeMs: stat.mtimeMs,
-      offset: parsed.offset,
-      buckets,
-    };
+    const from = rev === this.background.rev && seq > this.background.seq ? this.background : { seq: 0, buckets: [] };
+    const deltas = readBackgroundBuckets(this.options.home, from.seq);
+    this.background = { rev, seq, buckets: mergeBgBuckets(from.buckets, deltas, this.bgAssistants, this.sources, this.providers, this.models) };
     this.collectBackgroundAssistants(assistants);
     return true;
   }
@@ -1084,49 +961,32 @@ export class UsageService {
     }
   }
 
-  private async sync(target: Target, seen: Set<string>): Promise<boolean> {
-    seen.add(target.file);
-    let stat;
-    try {
-      stat = statSync(target.file);
-    } catch {
-      return this.files.delete(target.file);
-    }
-    if (!stat.isFile()) return this.files.delete(target.file);
-    const cached = this.files.get(target.file);
-    const usable = cached
+  private async sync(target: Target, stat: LogStat): Promise<boolean> {
+    const cached = this.files.get(target.path);
+    // 旧的行没变过，才能从上次的位置接着读；主动联系/定时唤醒状态和当前模型也接着上次的
+    const from = cached
+      && cached.rev === stat.rev
+      && cached.seq <= stat.seq
       && cached.assistantId === target.assistantId
       && cached.source === target.source
-      && cached.since === target.since;
-    if (usable && cached.size === stat.size && cached.mtimeMs === stat.mtimeMs) {
-      if (cached.assistantName !== target.assistantName) {
-        cached.assistantName = target.assistantName;
-        return true;
-      }
-      return false;
+      && cached.since === target.since ? cached : undefined;
+    if (from?.seq === stat.seq) {
+      if (from.assistantName === target.assistantName) return false;
+      from.assistantName = target.assistantName;
+      return true;
     }
-    // 会话文件只往后写：变长时接着上次的位置读，否则整份重读；主动联系/定时唤醒状态和当前模型也跟着接着上次的状态
-    const appendFrom = usable && stat.size > cached.size ? cached.offset : 0;
     let parsed;
     try {
-      parsed = await readUsageBuckets(
-        target.file,
-        appendFrom,
-        target.source,
-        appendFrom && cached ? cached.mode : "chat",
-        appendFrom && cached ? cached.model : undefined,
-        target.since,
-      );
-    } catch {
+      parsed = await readUsageBuckets(new SessionLog(this.options.home, target.path), from?.seq ?? 0, target.source, from?.mode ?? "chat", from?.model, target.since);
+    } catch (error) {
+      console.error(`读取会话用量失败（${target.path}）：`, error);
       return false; // 读不了就留着上次的记录，不当成 0
     }
     this.reads += 1;
-    const baseBuckets = appendFrom && cached ? cached.buckets : [];
-    const buckets = mergeFileBuckets(baseBuckets, parsed.deltas, this.sources, this.providers, this.models);
-    this.files.set(target.file, {
-      size: stat.size,
-      mtimeMs: stat.mtimeMs,
-      offset: parsed.offset,
+    const buckets = mergeFileBuckets(from?.buckets ?? [], parsed.deltas, this.sources, this.providers, this.models);
+    this.files.set(target.path, {
+      rev: stat.rev,
+      seq: parsed.seq,
       assistantId: target.assistantId,
       assistantName: target.assistantName,
       source: target.source,

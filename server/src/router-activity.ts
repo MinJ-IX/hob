@@ -3,7 +3,7 @@ import { commandSummary } from "../../shared/command.ts";
 import { redactWebhookSecrets } from "../../shared/redact.ts";
 import { basename } from "node:path";
 import { memoryRegistry, type MemoryRegistry } from "./memory/registry.ts";
-import { browserCommandLabel, desktopFilesLabel, desktopScreenLabel, mcpToolDisplay, shellWords } from "./transcript.ts";
+import { browserCommandLabel, browserToolLabel, copyFilesLabel, desktopFilesLabel, desktopScreenLabel, mcpToolDisplay, shellWords } from "./transcript.ts";
 import { desktopActionLabel, desktopScreenshotLabel, desktopWindowLabel } from "./desktop-windows.ts";
 
 /** 识别常见命令的用途；认不出来时返回 undefined，交回原命令展示。 */
@@ -71,6 +71,7 @@ export function activityLabel(
       labelText = browserCommandLabel(command) ?? bashCommandLabel(command, withValue) ?? withValue(t("正在运行"), command);
       break;
     }
+    case "browser": labelText = browserToolLabel(args); break;
     case "desktop_exec": labelText = withValue(t("云桌面运行"), commandSummary(value("command")).split(/\r?\n/, 1)[0]?.trim() ?? ""); break;
     case "edit": labelText = withValue(t("正在修改"), basename(value("path"))); break;
     case "write": labelText = withValue(t("正在写入"), basename(value("path"))); break;
@@ -120,6 +121,7 @@ export function activityLabel(
       else labelText = t("查看桌面应用");
       break;
     }
+    case "copy_files": labelText = copyFilesLabel(args); break;
     case "desktop_files": labelText = desktopFilesLabel(args); break;
     case "desktop_screen": labelText = desktopScreenLabel(args); break;
     case "generate_image": labelText = t("生成图片"); break;
@@ -127,6 +129,8 @@ export function activityLabel(
     case "show_settings": labelText = t("查看设置"); break;
     case "update_settings": labelText = t("修改设置"); break;
     case "request_secret": labelText = t("请求填写密钥"); break;
+    case "connect_computer": labelText = t("准备接入电脑"); break;
+    case "connect_channel": labelText = t("准备接入聊天渠道"); break;
     case "search_market_apps": labelText = withValue(t("搜索市场应用"), value("query")); break;
     case "install_market_app": labelText = withValue(t("准备安装应用"), value("appId")); break;
     case "show_app_env": labelText = t("查看应用环境变量"); break;
@@ -144,20 +148,4 @@ export function activityLabel(
   }
   const safeLabel = redactWebhookSecrets(labelText);
   return [...safeLabel].length > 24 ? `${[...safeLabel].slice(0, 23).join("")}…` : safeLabel;
-}
-
-/**
- * 思考中那一行：模型当前思考的最后一段压成一行（照 Pix 的 Codex 模式，只在想的时候显示，不进对话记录）。
- * 最后一段太短（如「写吧。」）就带上前一段；太长就留最新的尾巴，前面用 … 代替。
- */
-export function thinkingLine(thinking: string): string | undefined {
-  const parts = redactWebhookSecrets(thinking)
-    .split(/\n+/)
-    .map((part) => part.replace(/^\s*(?:[-*#>]+|\d+[.)])\s*/, "").replace(/\*\*|__|`/g, "").replace(/\s+/g, " ").trim())
-    .filter(Boolean);
-  let line = parts.pop();
-  if (!line) return undefined;
-  while ([...line].length < 12 && parts.length) line = `${parts.pop()} ${line}`;
-  const chars = [...line];
-  return chars.length > 110 ? `…${chars.slice(-109).join("")}` : line;
 }

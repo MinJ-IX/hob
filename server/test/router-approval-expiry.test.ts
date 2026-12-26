@@ -425,6 +425,56 @@ describe("路由审批过期与隔离", () => {
     }
   });
 
+  it.each(["单聊", "群"] as const)("%s：用户的新消息还排着、助手没读到时不出卡；读到以后重新出的卡能点", async (where) => {
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const group = where === "群" ? hob.runtime.groups.create({ name: "采购群", purpose: "比价", ownerId: "hob", members: ["hob"] }) : undefined;
+      const say = (words: string) => group ? hob.runtime.groups.send(group.id, { text: words }) : hob.runtime.router.send("hob", { text: words });
+      const session = () => (hob.runtime.router as any).routers.get(group ? `hob@${group.id}` : "hob")?.session;
+      const contexts: string[] = [];
+      hob.faux.setResponses([
+        async () => {
+          // 助手正在想下一步，用户又发来一条；这一步接着就要出卡
+          await say("供应商换成第二家");
+          await waitFor(() => session().pendingMessageCount > 0);
+          return fauxAssistantMessage([fauxToolCall("ask_user", { title: "向第一家下单吗？", options: [{ label: "下单" }, { label: "先不" }] })]);
+        },
+        (context: any) => {
+          contexts.push(JSON.stringify(context.messages));
+          return fauxAssistantMessage([fauxToolCall("ask_user", { title: "向第二家下单吗？", options: [{ label: "下单" }, { label: "先不" }] })]);
+        },
+      ] as any);
+      await say("比完价就准备下单");
+      await waitFor(() => hob.runtime.store.approvals().some((item) => item.title === "向第二家下单吗？"));
+      await waitFor(() => !session().isStreaming);
+
+      expect(contexts[0]).toContain("这张卡没有发出");
+      expect(contexts[0]).toContain("供应商换成第二家");
+      // 没发出去的那张不留下任何痕迹，留下的这张能点
+      expect(hob.runtime.store.approvals().map((item) => [item.title, item.status])).toEqual([["向第二家下单吗？", "pending"]]);
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("用户没选就发来新消息：旧卡失效，并随这条消息告诉助手一次", async () => {
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      await runAskUser(hob, "hob", undefined, "周末去爬山吗？");
+      const prompts: string[] = [];
+      const reply = (context: any) => { prompts.push(JSON.stringify(context.messages.at(-1))); return text("好的。"); };
+      hob.faux.setResponses([reply, reply] as any);
+      await hob.runtime.router.send("hob", { text: "先看看天气" });
+      await hob.runtime.router.waitIdle("hob");
+      await hob.runtime.router.send("hob", { text: "再看看路况" });
+      await hob.runtime.router.waitIdle("hob");
+      expect(prompts[0]).toContain("还没有选「周末去爬山吗？」");
+      expect(prompts[1]).not.toContain("周末去爬山吗？");
+    } finally {
+      hob.close();
+    }
+  });
+
   it("异步 userInitiated 事件（pushEventNow）不误过期事件排队后新创建的有效 router 审批", async () => {
     const hob = makeHob({}, { memory: "off" });
     try {

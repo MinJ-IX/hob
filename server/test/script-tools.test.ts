@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { createServer } from "node:http";
 import { promisify } from "node:util";
+import { tmpdir } from "node:os";
 import { describe, expect, it } from "vitest";
 import { Type } from "typebox";
 import { ScriptToolCredentials, scriptToolList } from "../src/script-tools.ts";
@@ -14,7 +15,7 @@ const run = promisify(execFile);
 
 describe("script tools", () => {
   it("loads tools in node, keeps NODE_OPTIONS, and revokes credentials", async () => {
-    const service = new ScriptToolCredentials();
+    const service = new ScriptToolCredentials(tmpdir());
     await service.start();
     const calls: string[] = [];
     const tool = { name: "web_search", label: "搜索", description: "搜索", parameters: Type.Object({ query: Type.String() }), execute: async (_id: string, args: { query: string }) => ({ content: [{ type: "text" as const, text: args.query }], details: undefined }) };
@@ -39,7 +40,7 @@ describe("script tools", () => {
       response.writeHead(200, { "content-type": "application/json" });
       response.end(JSON.stringify({ results: [{ title: `标题 ${query}`, url: "https://example.test/", content: "摘要" }] }));
     });
-    const service = new ScriptToolCredentials();
+    const service = new ScriptToolCredentials(tmpdir());
     try {
       await new Promise<void>((resolve, reject) => { fake.once("error", reject); fake.listen(31823, "127.0.0.1", resolve); });
       await service.start();
@@ -63,7 +64,7 @@ describe("script tools", () => {
       const job = { id: "t-test", assistantId: "hob", cwd: hob.home };
       const store = Object.create(hob.runtime.store) as typeof hob.runtime.store;
       store.job = () => job as never;
-      const text = "在 Hob 里运行的 node 脚本可以用全局对象 tools 调用你能用的工具，包括插件的：await tools.名字({ 参数 })，tools.$list() 列出有哪些。一次要调很多次、要从大量结果里筛出一部分、或者要写成定时检查时，写成脚本：中间结果不进对话，只有你输出的内容回来。只调一两次，直接调工具。";
+      const text = "在 Hob 这边运行的 node 脚本可以用全局对象 tools 调用你能用的工具，包括插件的：await tools.名字({ 参数 })，tools.$list() 列出有哪些。一次要调很多次、要从大量结果里筛出一部分、或者要写成定时检查时，写成脚本：中间结果不进对话，只有你输出的内容回来。只调一两次，直接调工具。";
       expect(buildSystemPrompt(store, "hob", settings)).toContain(text);
       expect(buildWorkerPrompt(store, "t-test", settings)).toContain(text);
       expect(buildSystemPrompt(store, "hob", { ...settings, abilities: { exec: false, write: true, image: true } })).not.toContain(text);

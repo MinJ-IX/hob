@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { answerApproval } from "../src/actions.ts";
@@ -19,6 +19,7 @@ import {
 } from "../src/topic-config.ts";
 import type { Group, Rule, RuleOverrides, TopicOverrides } from "../../shared/types.ts";
 import { makeHob } from "./helpers.ts";
+import { existsSync, readFileSync, writeFileSync } from "./stored-files.ts";
 
 function makeMemoryHost(initialParent: Rule[]): {
   host: TopicConfigHost;
@@ -349,10 +350,6 @@ describe("群话题模型顺序、老数据与 saveGroup 不固化", () => {
       store.migrateTopicOverrides();
       expect(raw("g-same1").overrides).toEqual({ replyMode: "all" });
 
-      // 损坏的 rule-overrides.json 报错不静默当空
-      writeFileSync(join(groupDir(hob.home, "g-same1"), "rule-overrides.json"), "{broken");
-      expect(() => store.groupRuleOverrides("g-same1")).toThrow(/读取 .*rule-overrides\.json 失败/);
-      expect(() => store.validate()).toThrow(/读取 .*rule-overrides\.json 失败/);
     } finally {
       hob.close();
     }

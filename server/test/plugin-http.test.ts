@@ -1,10 +1,11 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { createRuntime } from "../src/runtime.ts";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 import { createApp } from "../src/http.ts";
 import { makeHob, seedPluginSource } from "./helpers.ts";
+import { readFileSync, writeFileSync } from "./stored-files.ts";
 
 it.each(["invalid-json", "backup-exists"])("keeps startup available and reports migration error: %s", async mode => {
   const hob = makeHob();
@@ -40,6 +41,7 @@ it("manages custom plugins over the authenticated API without exposing secrets",
     const icon = await app.request("/api/plugins/github/icon", { headers });
     expect(icon.status).toBe(200);
     expect(icon.headers.get("content-type")).toContain("image/svg+xml");
+    expect(icon.headers.get("cache-control")).toContain("max-age=86400");
     const manifestPath = join(hob.home, "plugins/sample/plugin.json");
     const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
     mkdirSync(join(hob.home, "plugins/sample/assets"), { recursive: true });

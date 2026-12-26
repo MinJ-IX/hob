@@ -10,6 +10,7 @@ import { isDirectoryPath, isOsMetadataFile, listSubdirs } from "./fs-scan.ts";
 import { generalSkillsDir, hobBuiltinSkillFile, skillDirOf, visibleSkills } from "./skills.ts";
 import { inspectSkill } from "./sediment.ts";
 import type { HobRuntime } from "./runtime.ts";
+import { sandboxFor } from "./sandbox/index.ts";
 
 interface SaveInput { name: string; from?: string; edits?: { file?: string; old: string; new: string }[]; general?: boolean; assistantId?: string }
 const inside = (root: string, path: string) => { const rel = relative(root, path); return !rel || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)); };
@@ -18,6 +19,20 @@ function noLinks(path: string, name: string, prefix = ""): void {
   const stat = lstatSync(path);
   if (stat.isSymbolicLink()) throw new Error(`没存上：「${name}」里不能有符号链接：${prefix}。改好以后再存。`);
   if (stat.isDirectory()) for (const entry of readdirSync(path)) noLinks(join(path, entry), name, prefix ? `${prefix}/${entry}` : entry);
+}
+
+/** 服务器版：技能文件夹在用户的程序能改的地方，先由容器整份送出来，再查、再存，查的和存的是同一份。 */
+async function fromSandbox<T>(runtime: HobRuntime, cwd: string, input: SaveInput, roots: string[] | undefined, save: (input: SaveInput, roots?: string[]) => T): Promise<T> {
+  const sandbox = sandboxFor(runtime.home);
+  if (sandbox.kind === "local" || !input.from) return save(input, roots);
+  const cache = join(runtime.home, "cache");
+  mkdirSync(cache, { recursive: true });
+  const copy = mkdtempSync(join(cache, "skill-"));
+  try {
+    const from = join(copy, "skill");
+    await sandbox.copyOut(resolve(cwd, input.from), from);
+    return save({ ...input, from }, [copy]);
+  } finally { rmSync(copy, { recursive: true, force: true }); }
 }
 
 /** 不异步让出事件循环：查找、校验和提交一份技能按调用顺序执行。 */
@@ -133,7 +148,7 @@ export function saveSkillTool(runtime: HobRuntime, assistantId: string, place: P
         const target = !jobId && !group && runtime.store.assistant(assistantId)?.primary ? params.assistantId || assistantId : assistantId;
         if (!runtime.store.assistant(target)) throw new Error(`没有这个助手：${target}`);
         const origin: SkillOrigin = jobId ? { kind: "job", jobId } : { kind: "assistant", assistantId, ...(groupId ? { groupId } : {}) };
-        const saved = saveSkillDirectory(runtime, target, group, cwd, params, origin, allowedFromDirs);
+        const saved = await fromSandbox(runtime, cwd, params, allowedFromDirs, (input, roots) => saveSkillDirectory(runtime, target, group, cwd, input, origin, roots));
         if (jobId) runtime.jobs.recordSavedSkill(jobId, { name: saved.name, title: saved.title, version: saved.version, updated: saved.updated });
         runtime.bus.emit({ type: "skills", assistantId: target });
         await runtime.router.addItem(assistantId, { kind: "note", icon: "skill", text: t("已存技能「{title}」第 {version} 版", { title: saved.title, version: saved.version }) }, place);

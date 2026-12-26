@@ -1,10 +1,18 @@
-import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { BackupCategory, StorageCategoryKey } from "../../shared/types.ts";
+import { existingDb } from "./db.ts";
 import { isDirectoryPath, listSubdirs } from "./fs-scan.ts";
+import { dataFilesOnDisk } from "./storage-map.ts";
+import { VAULT_BACKUP_PREFIX } from "./passwords.ts";
+import { DESKTOP_DIR, SANDBOX_TRASH } from "./sandbox/wire.ts";
+import { originalPath, scanDir, workDirTarget } from "./sandbox/workspace.ts";
 
 export const ALWAYS_SKIP_NAMES = new Set(["node_modules", ".venv", "__pycache__"]);
-export const ROOT_SKIP_NAMES = new Set(["cache", "local", ".restore-pending"]);
+/** 下载来的运行环境（Bun）：跟机器的系统走，少了会自动重新下载，不备份，也不算进「设置和密钥」 */
+const isRuntime = (relPosix: string) => /^system\/runtime(?:\/|$)/.test(relPosix);
+/** desktop 是服务器给他开的云桌面的数据：里面有浏览器登录状态，不进导出包，也不往别处存；整机备份（hob.sh）里有 */
+export const ROOT_SKIP_NAMES = new Set(["cache", "local", "users", DESKTOP_DIR, ".restore-pending"]);
 export const ROOT_SKIP_PREFIXES = ["backup-", ".backup-stage-", ".plugin-stage-", ".restore-pending-stage-"];
 
 export function isInside(root: string, target: string): boolean {
@@ -25,14 +33,14 @@ export function tryRealpath(target: string): string {
 }
 
 export function isJobWorkSubpath(relPosix: string): boolean {
-  const parts = relPosix.split("/");
+  const parts = originalPath(relPosix).split("/");
   if (parts[0] === "assistants" && parts[2] === "jobs" && parts[4] === "work") return true;
   if (parts[0] === "archive" && parts[1] === "assistants" && parts[3] === "jobs" && parts[5] === "work") return true;
   return false;
 }
 
 export function isAssistantWorkSubpath(relPosix: string): boolean {
-  const parts = relPosix.split("/");
+  const parts = originalPath(relPosix).split("/");
   if (parts[0] === "assistants" && parts.length >= 3 && parts[2] === "work") return true;
   if (parts[0] === "archive" && parts[1] === "assistants" && parts.length >= 4 && parts[3] === "work") return true;
   return false;
@@ -57,7 +65,11 @@ export function isExcludedHomePath(relPosix: string, options: HomeExclusionOptio
   const top = parts[0]!;
   if (ROOT_SKIP_NAMES.has(top)) return true;
   if (ROOT_SKIP_PREFIXES.some((prefix) => top.startsWith(prefix))) return true;
-  if (relPosix === "system/hob.lock") return true;
+  // 数据库的内容按原来的 JSON 文件打包和恢复，不搬数据库文件本身；主密钥只留在本机
+  if (/^system\/(?:hob\.lock(?:\.db)?|hob\.db(?:-wal|-shm|-journal)?|master-key)$/.test(relPosix)) return true;
+  if (top === "system" && parts[1]?.startsWith(VAULT_BACKUP_PREFIX)) return true;
+  if (isRuntime(relPosix)) return true;
+  if (top === "workspace" && parts[1]?.startsWith(SANDBOX_TRASH)) return true;
 
   if (options.realPath && options.excludeRealDirs?.some((ex) => isInside(ex, options.realPath!))) {
     return true;
@@ -73,7 +85,7 @@ export function isExcludedHomePath(relPosix: string, options: HomeExclusionOptio
 const APP_ENTRIES = new Set(["apps.json", "app-icons", "app-code", "app-data", "app-releases"]);
 
 export function categoryForHomePath(relPosix: string): BackupCategory | undefined {
-  const parts = relPosix.split("/");
+  const parts = originalPath(relPosix).split("/");
   const top = parts[0];
   if (!top) return undefined;
   if (top === "knowledge") return "knowledge";
@@ -112,9 +124,10 @@ export function storageCategoryForHomePath(relPosix: string): StorageCategoryKey
   const parts = relPosix.split("/").filter(Boolean);
   const top = parts[0];
   if (top === "cache") return "cache";
-  if (top?.startsWith("backup-")) return "backups";
+  if (top?.startsWith("backup-") || (top === "system" && parts[1]?.startsWith(VAULT_BACKUP_PREFIX))) return "backups";
   if (isJobWorkSubpath(relPosix)) return "jobWork";
   if (isAssistantWorkSubpath(relPosix)) return "assistantWork";
+  if (isRuntime(relPosix)) return "other";
   return categoryForHomePath(relPosix) ?? "other";
 }
 
@@ -144,72 +157,73 @@ function readJsonSafe<T>(path: string): T | undefined {
   }
 }
 
+/** 各个目录里叫这个名字的数据：先看数据库；还没搬进去的（恢复到一半、刚升级没启动过）看文件。 */
+function dataNamed<T>(home: string, name: string): { dir: string; value: T | undefined }[] {
+  const db = existingDb(home);
+  const dirs = db?.allDirs("", name) ?? [];
+  const known = new Set(dirs);
+  const files = dataFilesOnDisk(home).filter((path) => path.endsWith(`/${name}`)).map((path) => path.slice(0, -name.length - 1)).filter((dir) => !known.has(dir));
+  return [
+    ...dirs.map((dir) => ({ dir, value: db!.read<T | undefined>(`${dir}/${name}`, undefined) })),
+    ...files.map((dir) => ({ dir, value: readJsonSafe<T>(join(home, dir, name)) })),
+  ];
+}
+
 export function discoverApps(home: string): AppEntry[] {
   const out: AppEntry[] = [];
   const seen = new Set<string>();
-  const scanAssistantDir = (assistantsRoot: string) => {
-    for (const name of listSubdirs(assistantsRoot)) {
-      const appsFile = join(assistantsRoot, name, "apps.json");
-      const list = readJsonSafe<Array<{ id?: unknown; name?: unknown; assistantId?: unknown; dir?: unknown }>>(appsFile);
-      if (!Array.isArray(list)) continue;
-      for (const item of list) {
-        const id = typeof item?.id === "string" ? item.id.trim() : "";
-        const dir = typeof item?.dir === "string" ? item.dir.trim() : "";
-        const assistantId = typeof item?.assistantId === "string" && item.assistantId.trim()
-          ? item.assistantId.trim()
-          : name;
-        const appName = typeof item?.name === "string" ? item.name : id;
-        if (!id || !dir) continue;
-        const key = `${assistantId}:${id}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        out.push({ id, assistantId, name: appName, dir: resolve(dir) });
-      }
+  for (const { dir: owner, value: list } of dataNamed<Array<{ id?: unknown; name?: unknown; assistantId?: unknown; dir?: unknown }>>(home, "apps.json")) {
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      const id = typeof item?.id === "string" ? item.id.trim() : "";
+      const dir = typeof item?.dir === "string" ? item.dir.trim() : "";
+      const assistantId = typeof item?.assistantId === "string" && item.assistantId.trim()
+        ? item.assistantId.trim()
+        : owner.slice(owner.lastIndexOf("/") + 1);
+      const appName = typeof item?.name === "string" ? item.name : id;
+      if (!id || !dir) continue;
+      const key = `${assistantId}:${id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({ id, assistantId, name: appName, dir: resolve(dir) });
     }
-  };
-  scanAssistantDir(join(home, "assistants"));
-  scanAssistantDir(join(home, "archive", "assistants"));
+  }
   return out;
 }
 
 export function discoverDeliverables(home: string): JobDeliverable[] {
   const all: JobDeliverable[] = [];
-  const scanRoot = (assistantsRoot: string, archived: boolean) => {
-    for (const aName of listSubdirs(assistantsRoot)) {
-      const jobsDir = join(assistantsRoot, aName, "jobs");
-      for (const jName of listSubdirs(jobsDir)) {
-        const jobDir = join(jobsDir, jName);
-        const jobJson = readJsonSafe<{ id?: unknown; assistantId?: unknown; files?: unknown }>(join(jobDir, "job.json"));
-        if (!jobJson || !Array.isArray(jobJson.files) || jobJson.files.length === 0) continue;
-        const workDir = join(jobDir, "work");
-        if (!isDirectoryPath(workDir)) continue;
-        const workRealDir = tryRealpath(workDir);
-        const assistantId = typeof jobJson.assistantId === "string" ? jobJson.assistantId : aName;
-        const jobId = typeof jobJson.id === "string" ? jobJson.id : jName;
-        for (const rawFile of jobJson.files) {
-          if (typeof rawFile !== "string" || !rawFile.trim()) continue;
-          const abs = resolve(rawFile.trim());
-          if (!existsSync(abs)) continue;
-          const realPath = tryRealpath(abs);
-          if (!isInside(workRealDir, realPath)) continue;
-          const relFromWork = normalizePosix(relative(workRealDir, realPath));
-          if (!relFromWork || relFromWork.startsWith("..")) continue;
-          const relFromHome = normalizePosix(relative(home, join(workDir, relFromWork)));
-          all.push({
-            assistantId,
-            jobId,
-            workRealDir,
-            realPath,
-            relFromWork,
-            relFromHome,
-            ...(archived ? { archived: true, archiveFolder: aName } : {}),
-          });
-        }
-      }
+  for (const { dir, value: job } of dataNamed<{ id?: unknown; assistantId?: unknown; files?: unknown }>(home, "job.json")) {
+    if (!job || !Array.isArray(job.files) || job.files.length === 0) continue;
+    // assistants/<助手>/jobs/<任务>，归档的前面多一层 archive
+    const parts = dir.split("/");
+    const archived = parts[0] === "archive";
+    const [owner, , jobDir] = parts.slice(archived ? 2 : 1) as [string, string, string];
+    const workDir = join(home, dir, "work");
+    if (!isDirectoryPath(workDir)) continue;
+    const workRealDir = tryRealpath(workDir);
+    const assistantId = typeof job.assistantId === "string" ? job.assistantId : owner;
+    const jobId = typeof job.id === "string" ? job.id : jobDir;
+    for (const rawFile of job.files) {
+      if (typeof rawFile !== "string" || !rawFile.trim()) continue;
+      const abs = resolve(rawFile.trim());
+      if (!existsSync(abs)) continue;
+      const realPath = tryRealpath(abs);
+      if (!isInside(workRealDir, realPath)) continue;
+      const relFromWork = normalizePosix(relative(workRealDir, realPath));
+      if (!relFromWork || relFromWork.startsWith("..")) continue;
+      const relFromHome = normalizePosix(relative(home, join(workDirTarget(home, workDir) ?? workDir, relFromWork)));
+      all.push({
+        assistantId,
+        jobId,
+        workRealDir,
+        realPath,
+        relFromWork,
+        relFromHome,
+        ...(archived ? { archived: true, archiveFolder: owner } : {}),
+      });
     }
-  };
-  scanRoot(join(home, "assistants"), false);
-  scanRoot(join(home, "archive", "assistants"), true);
+  }
   return all;
 }
 
@@ -221,6 +235,9 @@ export interface WalkedNode {
   mtime: Date;
   size: number;
   linkname?: string;
+  /** 不是磁盘上的文件，内容在这里（数据库里的数据） */
+  /** 不来自文件的内容（数据库里的数据） */
+  content?: () => Iterable<Buffer>;
 }
 
 export interface WalkResult {
@@ -229,24 +246,42 @@ export interface WalkResult {
   rawBytes: number;
 }
 
+function ignoreGone<T>(read: () => T): T | undefined {
+  try {
+    return read();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
+/** onUnreadable：哪个目录读不了（没有权限、正好被换掉）就告诉它，接着扫别的；不给就抛错。 */
 export function walkTree(
   root: string,
   shouldSkip: (relPosix: string, name: string, fullPath: string, realPath: string, isDir: boolean) => boolean,
+  onUnreadable?: (relPosix: string, error: unknown) => void,
 ): WalkResult {
   const nodes: WalkedNode[] = [];
   let fileCount = 0;
   let rawBytes = 0;
 
   const visit = (dir: string, relDir: string) => {
-    const dirents = readdirSync(dir, { withFileTypes: true });
-    dirents.sort((a, b) => a.name.localeCompare(b.name));
-    for (const dirent of dirents) {
-      const fullPath = join(dir, dirent.name);
-      const relPosix = relDir ? `${relDir}/${dirent.name}` : dirent.name;
-      const stat = lstatSync(fullPath);
+    // 扫的时候还在用：刚列出来就被删掉的跳过
+    let entries: ReturnType<typeof scanDir>;
+    try {
+      entries = ignoreGone(() => scanDir(dir)) ?? [];
+    } catch (error) {
+      if (!onUnreadable) throw error;
+      onUnreadable(relDir, error);
+      return;
+    }
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    for (const { name, stat, link } of entries) {
+      const fullPath = join(dir, name);
+      const relPosix = relDir ? `${relDir}/${name}` : name;
       const isDirectory = stat.isDirectory();
       const realPath = isDirectory ? tryRealpath(fullPath) : resolve(fullPath);
-      if (shouldSkip(relPosix, dirent.name, fullPath, realPath, isDirectory)) continue;
+      if (shouldSkip(relPosix, name, fullPath, realPath, isDirectory)) continue;
       if (isDirectory) {
         nodes.push({
           relPosix,
@@ -258,7 +293,6 @@ export function walkTree(
         });
         visit(fullPath, relPosix);
       } else if (stat.isSymbolicLink()) {
-        // 延迟或交由调用方读取 readlink
         nodes.push({
           relPosix,
           fullPath,
@@ -266,6 +300,7 @@ export function walkTree(
           mode: stat.mode & 0o777,
           mtime: stat.mtime,
           size: 0,
+          linkname: link,
         });
         fileCount += 1;
       } else if (stat.isFile()) {
@@ -292,7 +327,7 @@ export function calculateAssistantWorkBytes(home: string): number {
   const assistantsRoot = join(home, "assistants");
   let total = 0;
   for (const name of listSubdirs(assistantsRoot, { followSymlinks: false })) {
-    const workDir = join(assistantsRoot, name, "work");
+    const linked = join(assistantsRoot, name, "work"), workDir = workDirTarget(home, linked) ?? linked;
     if (!isDirectoryPath(workDir, { followSymlinks: false })) continue;
     const walked = walkTree(workDir, (_rel, entryName) => ALWAYS_SKIP_NAMES.has(entryName));
     total += walked.rawBytes;

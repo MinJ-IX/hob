@@ -1,8 +1,8 @@
-import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import type { Assistant, Group, GroupItem, Job } from "../../shared/types.ts";
 import { buildRouterTools } from "../src/router-tools.ts";
 import { call, makeHob, text, waitFor, type TestHob } from "./helpers.ts";
+import { existsSync, fileOf, readFileSync } from "./stored-files.ts";
 
 const MODELS = [{ id: "faux-1" }, { id: "faux-2" }];
 const ROSTER = [{ ref: "hob-faux/faux-1", note: "" }, { ref: "hob-faux/faux-2", note: "" }];
@@ -89,15 +89,15 @@ describe("群里派任务可以指定成员", () => {
       expect(card).toMatchObject({ speaker: "ops", jobId: job.id });
 
       await hob.runtime.jobs.waitIdle();
-      await waitFor(() => userTexts(hob.runtime.store.groupMemberFile(topic.id, "hob")).some((line) => line.includes(`「运维」的任务「查磁盘」`)));
+      await waitFor(() => userTexts(fileOf(hob.runtime.store.groupMemberLog(topic.id, "hob"))).some((line) => line.includes(`「运维」的任务「查磁盘」`)));
       await waitFor(() => groupItems(hob, topic.id).some((item) => item.kind === "assistant" && item.speaker === "hob"));
 
       // 结果回到话题里群主的会话，带着执行人这个事实
-      const event = userTexts(hob.runtime.store.groupMemberFile(topic.id, "hob")).find((line) => line.includes("[hob-event] 「运维」的任务「查磁盘」"))!;
+      const event = userTexts(fileOf(hob.runtime.store.groupMemberLog(topic.id, "hob"))).find((line) => line.includes("[hob-event] 「运维」的任务「查磁盘」"))!;
       expect(event).toContain("已完成");
       // 成员在话题里没有收到这条事件，单聊里也没有这张卡和这次的结果
-      expect(userTexts(hob.runtime.store.groupMemberFile(topic.id, "ops"))).toEqual([]);
-      expect(existsSync(hob.runtime.store.routerFile("ops"))).toBe(false);
+      expect(userTexts(fileOf(hob.runtime.store.groupMemberLog(topic.id, "ops")))).toEqual([]);
+      expect(existsSync(fileOf(hob.runtime.store.routerLog("ops")))).toBe(false);
       expect(hob.runtime.router.items("hob").items.some((item) => item.kind === "job")).toBe(false);
     } finally { hob.close(); }
   });
@@ -153,7 +153,7 @@ describe("群里派任务可以指定成员", () => {
       await hob.runtime.jobs.reply(job.id, "顺便把 /var/log 也检查一下", "user");
       expect(rememberSpy).toHaveBeenCalledWith("hob", expect.stringContaining("顺便把 /var/log 也检查一下"), { groupId: topic.id });
       await hob.runtime.jobs.waitIdle();
-      expect(existsSync(hob.runtime.store.groupMemberFile(topic.id, "ops"))).toBe(false);
+      expect(existsSync(fileOf(hob.runtime.store.groupMemberLog(topic.id, "ops")))).toBe(false);
     } finally { hob.close(); }
   });
 
@@ -179,8 +179,8 @@ describe("群里派任务可以指定成员", () => {
         routineId: routine.id,
       });
       await hob.runtime.jobs.waitIdle();
-      await waitFor(() => userTexts(hob.runtime.store.groupMemberFile(group.id, "hob")).some((line) => line.includes(`定时任务「每日巡检」（${job.id}）`)));
-      expect(userTexts(hob.runtime.store.groupMemberFile(group.id, "ops"))).toEqual([]);
+      await waitFor(() => userTexts(fileOf(hob.runtime.store.groupMemberLog(group.id, "hob"))).some((line) => line.includes(`定时任务「每日巡检」（${job.id}）`)));
+      expect(userTexts(fileOf(hob.runtime.store.groupMemberLog(group.id, "ops")))).toEqual([]);
     } finally { hob.close(); }
   });
 });

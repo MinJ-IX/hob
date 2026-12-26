@@ -272,6 +272,7 @@ export function summarizeToolResultOneLine(input: PruneStubInput): string {
   const totalChars = spill?.totalChars ?? input.text.length;
   switch (input.toolName) {
     case "bash":
+    case "browser":
     case "desktop_exec":
       return summarizeShellTool(input, body, totalChars);
     case "read":

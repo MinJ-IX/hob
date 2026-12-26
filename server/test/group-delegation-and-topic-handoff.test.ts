@@ -180,7 +180,7 @@ describe("群/群话题向群外助手转交（message_assistant）", () => {
     }
   });
 
-  it("退回（hand_back）、中途 report_back 与用户接管（takeOver）都回到原群话题", async () => {
+  it("退回（hand_back）、中途 report_back 与用户停止都回到原群话题", async () => {
     const { hob, group } = setupTeam();
     try {
       const topic = hob.runtime.groups.createTopic(group.id, "差旅报销", "po");
@@ -189,7 +189,7 @@ describe("群/群话题向群外助手转交（message_assistant）", () => {
         text("已收到退回"),
         text("补充报销凭证已核验"),
         text("已收到补充进展"),
-        text("用户接手已记录"),
+        text("停止已记录"),
       ]);
 
       const dg = await hob.runtime.delegations.start("po", "legal", "核验报销单", [], undefined, undefined, { fromGroupId: topic.id });
@@ -206,9 +206,9 @@ describe("群/群话题向群外助手转交（message_assistant）", () => {
       expect(hob.runtime.store.group(topic.id)?.closedAt).toBeUndefined();
       expect(hob.runtime.router.items("po").items).toHaveLength(0);
 
-      // 用户接管 takeOver 回到原群话题
+      // 用户停掉，也回到原群话题
       hob.runtime.store.saveDelegation({
-        id: "dg-takeover",
+        id: "dg-stopped",
         from: "po",
         to: "finance",
         fromGroupId: topic.id,
@@ -217,9 +217,9 @@ describe("群/群话题向群外助手转交（message_assistant）", () => {
         createdAt: new Date().toISOString(),
         jobIds: [],
       });
-      hob.runtime.delegations.takeOver("finance");
-      await waitFor(() => Boolean(hob.runtime.store.delegation("dg-takeover")?.reportedAt));
-      expect(hob.runtime.store.delegation("dg-takeover")?.status).toBe("takenOver");
+      await hob.runtime.delegations.stop("dg-stopped");
+      await waitFor(() => Boolean(hob.runtime.store.delegation("dg-stopped")?.reportedAt));
+      expect(hob.runtime.store.delegation("dg-stopped")?.status).toBe("interrupted");
       expect(hob.runtime.router.items("po").items).toHaveLength(0);
     } finally {
       hob.close();

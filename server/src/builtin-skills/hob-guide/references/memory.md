@@ -9,11 +9,11 @@ Hob 的长期记忆让所有助手共用同一份记忆库：记住用户的背�
 ## 在哪
 
 - **记忆设置**：设置 → 记忆。
-- **后台功能入口跳转**：设置 → 后台功能 → 底部「记忆自动记 → 记忆设置」也可直接跳到设置 → 记忆。
+- **后台功能入口跳转**：设置 → 后台功能 → 底部「自动记忆 → 记忆设置」也可直接跳到设置 → 记忆。
 
 ## 怎么用
 
-1. **选择提供者（设置 → 记忆）**：
+1. **选择提供者（设置 → 记忆）**：几个人一起用的服务器上，主人以外的人用本地记忆，这一页没有别的可选。以前就接好 Kioku 或 Lore 的继续有效，可以换回本地，换回以后不能再接。
    - **本地记忆**：无需外部服务，由 `@tea-agent/pi-agent-memory` 驱动并强制锁定为纯本地模式（不发起任何外呼网络请求），数据保存在 `HOB_HOME/system/memory` 的 `MEMORY.md` 及每日日志中，使用内置 SQLite FTS5 关键词检索与每轮自动召回（动态召回注入用户上下文以保持提示词缓存稳定，并关闭文件监听与后台自动沉淀/Dream：`PI_MEMORY_BACKEND=local`、`PI_MEMORY_RECALL_INJECT=user`、`PI_MEMORY_WATCH=0`、`PI_MEMORY_AUTO_CAPTURE=0`、`PI_MEMORY_AUTO_DREAM=0`、`PI_MEMORY_IMPORT_LEGACY=1`，同时屏蔽 `PI_MEMORY_EMBEDDING_*` / `PI_MEMORY_CAPTURE_EXTRACTOR_*` / `MEM0_*`）；首次加载时会自动幂等迁移旧版 `pi-memory` 数据并备份为 `MEMORY.pi-memory.bak`，点选保存即可启用。
    - **Kioku**：填写服务地址，然后点「通过浏览器授权登录」（设备授权）或展开「手动填写 API Key」，完成后点「测试连接」并保存启用。
      - 接好 Kioku 后，可从这里看到权限（读写/只读）、允许场域、版本、「在 Kioku 中管理记忆」入口，以及待整理记忆提醒。
@@ -26,7 +26,7 @@ Hob 的长期记忆让所有助手共用同一份记忆库：记住用户的背�
 ## 助手能代办什么
 
 - **查看与切换提供者**：主助手可用 `show_settings` 查看当前记忆配置，并用 `update_settings`（`memory` 块）切换提供者（本地记忆 / Kioku / Lore / 关闭）或修改服务地址。
-- **密钥处理**：需要填写 Kioku API Key 或 Lore API Token 时，助手调用 `request_secret` 让你在卡片上填并安全存入 `secrets.json`，不经过聊天。
+- **密钥处理**：需要填写 Kioku API Key 或 Lore API Token 时，助手调用 `request_secret` 让你在卡片上填，加密保存在本机，不经过聊天。
 - **记忆操作**：使用本地记忆时，助手可用本地记忆工具进行检索、列举、读取、历史查询、写入、日志记录、更新和遗忘；接好 Kioku 时，助手可用 `kioku_boot`、`kioku_search`、`kioku_get`、`kioku_history`、`kioku_browse`、`kioku_create`、`kioku_update`、`kioku_delete` 等工具读写记忆；启用 Lore 时使用 Lore 工具与 Lore 技能。
 - **只能界面做的事**：Kioku 的「通过浏览器授权登录」设备授权流程、Kioku「一键导入到 Kioku」、Lore「从本机导入」、以及被 `HOB_KIOKU_URL` / `HOB_KIOKU_API_KEY` 部署变量锁为只读时的修改。
 

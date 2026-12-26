@@ -1,10 +1,11 @@
-import { describe, expect, it, afterEach } from "vitest";
+import { describe, expect, it, afterEach, vi } from "vitest";
 import { setLocale } from "../../shared/i18n.ts";
 import type { Approval } from "../../shared/types.ts";
 import { buildRouterTools } from "../src/router-tools.ts";
 import { activityLabel } from "../src/router-activity.ts";
 import { pushApproval, pushInteractiveCard, type PushPayload } from "../src/push.ts";
 import { createApp } from "../src/http.ts";
+import { userError } from "../src/user-facing.ts";
 import { makeHob, call, text } from "./helpers.ts";
 
 afterEach(() => setLocale("zh-CN"));
@@ -19,7 +20,7 @@ describe("server user-facing translations", () => {
         body: JSON.stringify({ password: "wrong" }),
       });
       expect(response.status).toBe(401);
-      expect(await response.json()).toEqual({ error: "Incorrect password." });
+      expect(await response.json()).toEqual({ error: "Incorrect password.", code: "auth.wrong_password" });
     } finally {
       hob.close();
     }
@@ -141,4 +142,15 @@ describe("server user-facing translations", () => {
       hob.close();
     }
   });
+});
+
+it("程序自己的错不原样给用户看：换成一句看得懂的，原文进日志；服务商回的英文照旧", () => {
+  const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  for (const message of ["Cannot read properties of undefined (reading 'id')", "Cannot assign to read only property 'text' of object '#<_Response>'", "x.map is not a function"]) {
+    expect(userError(message)).toMatch(/[\u4e00-\u9fff]|inside Hob/);
+    expect(log).toHaveBeenLastCalledWith(expect.anything(), message);
+  }
+  expect(userError("fetch failed")).toBe("网络未连接，请检查网络或代理设置后重试。");
+  expect(userError("The model is not available in your region")).toBe("The model is not available in your region");
+  log.mockRestore();
 });

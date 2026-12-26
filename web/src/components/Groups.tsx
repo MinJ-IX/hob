@@ -5,6 +5,7 @@ import { createPortal } from "react-dom";
 import type { AssistantSummary, GroupSummary } from "../../../shared/types.ts";
 import { plainText } from "../../../shared/plain-text.ts";
 import { Icon } from "../icons.tsx";
+import { ChannelBadge } from "../channel-icons.tsx";
 import { Avatar, markIcon, type AvatarMark } from "../sprites.tsx";
 import { fmtList } from "../util.ts";
 import { openGroup, shallow, useAppSelect, type State } from "../store.ts";
@@ -13,7 +14,7 @@ import { useRowToPin, type PinDragTarget } from "./PinDrag.ts";
 import { t } from "../../../shared/i18n.ts";
 
 const pickAssistants = (s: State) => ({ assistants: s.assistants });
-const pickGroupRow = (s: State) => ({ assistants: s.assistants, groupPrefs: s.groupPrefs });
+const pickGroupRow = (s: State) => ({ assistants: s.assistants });
 
 /** 群的成员助手，群主排第一（叠放时在最上面）；归档了的助手不在里面。 */
 export function membersOf(g: GroupSummary, assistants: AssistantSummary[]): AssistantSummary[] {
@@ -55,10 +56,9 @@ export function groupPreview(g: GroupRowData | GroupSummary, assistants: Assista
 }
 
 /** 首页那行群头像上的标记：有话题等你回答优先，其次有人在忙。 */
-function groupMark(g: GroupRowData | GroupSummary): "busy" | "ask" | "done" | undefined {
+function groupMark(g: GroupRowData | GroupSummary): "busy" | "ask" | undefined {
   if ("waiting" in g && g.waiting) return "ask";
-  if (g.busy.length) return "busy";
-  return g.unread > 0 ? "done" : undefined;
+  return g.busy.length ? "busy" : undefined;
 }
 
 /** 置顶区里的群头像：叠放头像 + 群名 + 人数。 */
@@ -74,11 +74,19 @@ export function GroupPin({ g, sel, size = 52, drag }: { g: GroupRowData; sel?: b
       }}
     >
       {drag ? <Icon name="grip" size={14} className="grip" /> : null}
-      <GroupCluster g={g} assistants={s.assistants} size={size} mark={groupMark(g)} />
+      <span className="pin-face">
+        <GroupCluster g={g} assistants={s.assistants} size={size} mark={groupMark(g)} />
+        {g.waiting ? null : <UnreadCount n={g.unread} />}
+      </span>
       <div className="nm">{g.name}</div>
       <div className="sub">{t("{n} 位成员", { n: g.members.length })}</div>
     </button>
   );
+}
+
+/** 未读条数：列表行里在时间下面，置顶头像上压在右上角的边上。头像上的对勾只说最近一件事做完了，平常的新消息没有它。 */
+export function UnreadCount({ n }: { n: number }) {
+  return n > 0 ? <span className="topic-unread" role="img" aria-label={t("{n} 条未读", { n })}>{n > 99 ? "99+" : n}</span> : null;
 }
 
 /**
@@ -86,15 +94,15 @@ export function GroupPin({ g, sel, size = 52, drag }: { g: GroupRowData; sel?: b
  */
 export function GroupRow({ g, size = 42, sel, reorder = false, allowPin = true }: { g: GroupRowData; size?: number; sel?: boolean; reorder?: boolean; allowPin?: boolean }) {
   const s = useAppSelect(pickGroupRow, shallow);
-  const prefs = s.groupPrefs[g.id];
-  const toPin = useRowToPin({ id: g.id, pinned: Boolean(prefs?.pinned), hidden: false }, reorder);
+  const pinned = Boolean(g.pinnedAt);
+  const toPin = useRowToPin({ id: g.id, pinned, hidden: false }, reorder);
   return (
     <>
-      <div className={`list-row home-row group-row${sel ? " sel" : ""}`} data-row={allowPin && !prefs?.pinned ? g.id : undefined}>
+      <div className={`list-row home-row group-row${sel ? " sel" : ""}`} data-row={allowPin && !pinned ? g.id : undefined}>
         <button
-          className={`gline${reorder && allowPin && !prefs?.pinned ? " reorderable" : ""}`}
+          className={`gline${reorder && allowPin && !pinned ? " reorderable" : ""}`}
           onPointerDown={(e) => {
-            if (allowPin && !prefs?.pinned) toPin.onPointerDown(e);
+            if (allowPin && !pinned) toPin.onPointerDown(e);
           }}
           onClick={() => {
             if (allowPin && toPin.takeMoved()) return;
@@ -104,16 +112,21 @@ export function GroupRow({ g, size = 42, sel, reorder = false, allowPin = true }
           <GroupCluster g={g} assistants={s.assistants} size={size} mark={groupMark(g)} />
           <div className="main">
             <div className="l1">
-              <span className="nm">
-                {g.name}
-                <span className="gcountb">{g.members.length}</span>
+              <span className="nm-wrap">
+                <span className="nm">
+                  {g.name}
+                  <span className="gcountb">{g.members.length}</span>
+                </span>
+                {g.channel ? <ChannelBadge platform={g.channel.platform} /> : null}
               </span>
               <span className="tm">{fmtList(g.last?.at)}</span>
             </div>
-            <div className="pv">{groupPreview(g, s.assistants)}</div>
+            <div className="l2">
+              <div className="pv">{groupPreview(g, s.assistants)}</div>
+              {g.waiting ? null : <UnreadCount n={g.unread} />}
+            </div>
           </div>
-          {!g.waiting && g.unread > 0 ? <span className="topic-unread">{g.unread > 99 ? "99+" : g.unread}</span> : null}
-          {reorder && !prefs?.pinned ? <Icon name="grip" size={14} className="grip list-grip" /> : null}
+          {reorder && !pinned ? <Icon name="grip" size={14} className="grip list-grip" /> : null}
         </button>
         {toPin.ghost ? createPortal(
           <div className={`pin-ghost${toPin.ghost.over ? " over" : ""}`} style={{ left: toPin.ghost.x, top: toPin.ghost.y }}>

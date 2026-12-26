@@ -31,7 +31,7 @@ import { lookupFile } from "./files.ts";
 import { newId } from "./ids.ts";
 import { imageConfigured } from "./image.ts";
 import { savedBackgroundModel } from "../../shared/background.ts";
-import { NO_MODEL_NOTE, backgroundModelPick, conversationPick } from "./models.ts";
+import { NoModelError, backgroundModelPick, conversationPick, noModelNote } from "./models.ts";
 import { completeWithUsage } from "./background-usage.ts";
 import type { HobRuntime } from "./runtime.ts";
 import { textOfContent } from "./transcript.ts";
@@ -169,6 +169,7 @@ export class AvatarSeriesDesigner {
       conversationPick(models, BLANK_ASSISTANT);
       return undefined;
     } catch (error) {
+      if (error instanceof NoModelError) return noModelNote(this.runtime.home);
       return error instanceof Error ? error.message : String(error);
     }
   }
@@ -230,7 +231,7 @@ export class AvatarSeriesDesigner {
     const id = newUserSeriesId();
     const series = newDesignedSeries(id, { ...checked, createdAt: new Date().toISOString() });
     const faces = this.facesInUse();
-    if (!faces.length) return { error: t("还没有助手，先建一个再设计头像。"), status: 400 };
+    if (!faces.length) return { error: t("暂无助手，请先创建助手再设计头像。"), status: 400 };
     const refs = this.copyRefs(id, checked.refs);
     if (refs.error) return { error: refs.error, status: 400 };
     series.design = { ...(series.design as AvatarSeriesDesign), refs: refs.paths };
@@ -274,7 +275,7 @@ export class AvatarSeriesDesigner {
     const series = this.read(id);
     if (!series || series.design?.status !== "draft" || series.design.step !== "cast") return { error: t("这套系列不在构思这一步。"), status: 400 };
     if (series.design.casting) return { error: t("正在构思。"), status: 409 };
-    if (series.design.source) return { error: t("这套沿用了另一套的图，不能重新想。"), status: 400 };
+    if (series.design.source) return { error: t("这套沿用了另一套的图，不能重新构思。"), status: 400 };
     const reason = this.cannotGenerateReason();
     if (reason) return { error: reason, status: 400 };
     this.write({ ...series, design: { ...series.design, casting: true, error: undefined } });
@@ -365,7 +366,7 @@ export class AvatarSeriesDesigner {
     try {
       await this.runtime.models.get();
       const picked = backgroundModelPick("assist", this.runtime.settings.settings.models, this.runtime.models, { thinking: "off" });
-      if (!picked) return { ok: false, error: t("构思失败：{reason}", { reason: NO_MODEL_NOTE }) };
+      if (!picked) return { ok: false, error: t("构思失败：{reason}", { reason: noModelNote(this.runtime.home) }) };
       const model = await this.runtime.pi.model(picked.ref);
       const piRuntime = await this.runtime.pi.runtime();
       const response = await completeWithUsage(
@@ -415,7 +416,7 @@ export class AvatarSeriesDesigner {
   drawBase(id: string): { error?: string; status?: number } {
     const series = this.read(id);
     if (!series || series.design?.status !== "draft" || series.design.step !== "cast") return { error: t("这套系列不在定基准这一步。"), status: 400 };
-    if (!series.design.roles?.length) return { error: t("先看构思表再开始画。"), status: 400 };
+    if (!series.design.roles?.length) return { error: t("请先查看构思表，再开始绘制。"), status: 400 };
     if (!series.design.styleText) return { error: t("还缺一句画风描述。"), status: 400 };
     const reason = this.cannotGenerateReason();
     if (reason) return { error: reason, status: 400 };
@@ -430,7 +431,7 @@ export class AvatarSeriesDesigner {
   recastReset(id: string): { error?: string; status?: number } {
     const series = this.read(id);
     if (!series || series.design?.status !== "draft") return { error: t("这套系列不在设计中。"), status: 400 };
-    if (series.design.step !== "cast") return { error: t("只有看构思这一步能重新想。"), status: 400 };
+    if (series.design.step !== "cast") return { error: t("仅可在查看构思阶段重新构思。"), status: 400 };
     this.dropSamples(series);
     const cleared = this.read(id);
     if (!cleared?.design) return { error: t("这套系列不在了。"), status: 404 };
@@ -453,7 +454,7 @@ export class AvatarSeriesDesigner {
     const drawn = latest?.status === "done" && latest.characterId
       ? series.characters.find((character) => character.id === latest.characterId)
       : undefined;
-    if (!drawn) return { error: t("主助手的头像还没画好。"), status: 400 };
+    if (!drawn) return { error: t("主助手的头像尚未绘制完成。"), status: 400 };
     const design = series.design;
     this.write({ ...series, hob: drawn.id, design: { ...design, base: drawn.id, step: "drawing", error: undefined } });
     void this.queueRest(id);
@@ -502,7 +503,7 @@ export class AvatarSeriesDesigner {
     if (!this.roleOf(updated, face)) return { error: t("构思表里没有这个头像。"), status: 400 };
     if (!updated.design?.styleText) return { error: t("还缺一句画风描述。"), status: 400 };
     const step = updated.design.step;
-    if (step === "cast") return { error: t("先开始画主助手的头像。"), status: 400 };
+    if (step === "cast") return { error: t("请先绘制主助手的头像。"), status: 400 };
     if (step === "base" && face !== this.mainFaceId()) return { error: t("先定下基准再画其余的。"), status: 400 };
     if (step === "drawing" && !updated.design.base) return { error: t("先定下基准再画其余的。"), status: 400 };
     const reason = this.cannotGenerateReason();

@@ -2,21 +2,27 @@
 // 存储：动态和用户反应 HOB_HOME/feed/posts.jsonl，关注清单 feed/watch.json，待判断的新东西 feed/candidates.jsonl；
 // 每日一轮和判断会话的记录都在 assistants/<id>/feed/。
 // 巡查自己走 15 分钟节拍；安静时段只推迟判断，不推迟巡查。
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
 import { Cron } from "croner";
 import { Type } from "typebox";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { Assistant, FeedLink, FeedPost, FeedSettings, FeedWatchGroup, FeedWatchItem, FeedWatchKind, FeedWatchView } from "../../shared/types.ts";
 import { feedSettings } from "../../shared/feed.ts";
 import { assistantDir } from "./config.ts";
+import { SessionLog } from "./session-log.ts";
+import { userDb, type UserDb } from "./db.ts";
 import { assistantForPlace, backgroundModelPick, compactionSummaryOptions } from "./models.ts";
 import type { HobRuntime } from "./runtime.ts";
-import { WebSearch, searchTools, webFetchTool } from "./search.ts";
+import { WebSearch, givenSearch, searchTools, webFetchTool } from "./search.ts";
 import { agoText, nowText } from "./time.ts";
 import { newId } from "./ids.ts";
-import { fetchViaGenericHtml } from "@juicesharp/rpiv-web-tools/providers/fetch-helpers.ts";
+import { imageFetcher } from "./channels/picture.ts";
+import { webThumbnail, type Thumb } from "./thumbs.ts";
+import { readText, timed } from "./bounds.ts";
+import { fetchPage } from "./page-text.ts";
 import { failureReason } from "./failure-reason.ts";
+import { limitsOf } from "./quota.ts";
 import {
   CANDIDATE_DAYS,
   CANDIDATE_SUMMARY_CHARS,
@@ -138,25 +144,10 @@ export function assistantFeedDir(home: string, assistantId: string): string {
   return join(assistantDir(home, assistantId), "feed");
 }
 
-function feedDir(home: string): string {
-  return join(home, "feed");
-}
-
-function postsFile(home: string): string {
-  return join(feedDir(home), "posts.jsonl");
-}
-
-function stateFile(home: string): string {
-  return join(feedDir(home), "state.json");
-}
-
-function watchFile(home: string): string {
-  return join(feedDir(home), "watch.json");
-}
-
-function candidatesFile(home: string): string {
-  return join(feedDir(home), "candidates.jsonl");
-}
+const POSTS = "feed/posts.jsonl";
+const STATE = "feed/state.json";
+const WATCH = "feed/watch.json";
+const CANDIDATES = "feed/candidates.jsonl";
 
 function localDate(timezone: string, at: Date): string {
   return new Intl.DateTimeFormat("sv-SE", { timeZone: timezone, year: "numeric", month: "2-digit", day: "2-digit" }).format(at);
@@ -168,20 +159,6 @@ function localClock(timezone: string, at: Date): string {
 
 /** 对话记录只读末尾这么多：要的是最近 24 小时，主对话的记录能有几十 MB，整份读太慢。 */
 const ROUTER_TAIL_BYTES = 4 * 1024 * 1024;
-
-/** 文件最后 ROUTER_TAIL_BYTES 里的完整行（开头那半行丢掉）。 */
-function recentLines(file: string): string[] {
-  const size = statSync(file).size;
-  if (size <= ROUTER_TAIL_BYTES) return readFileSync(file, "utf8").split("\n");
-  const fd = openSync(file, "r");
-  try {
-    const buffer = Buffer.alloc(ROUTER_TAIL_BYTES);
-    readSync(fd, buffer, 0, ROUTER_TAIL_BYTES, size - ROUTER_TAIL_BYTES);
-    return buffer.toString("utf8").split("\n").slice(1);
-  } finally {
-    closeSync(fd);
-  }
-}
 
 /** 会话记录里一条 assistant 消息的文字：只看 text 部分。 */
 function assistantMessageText(content: unknown): string {
@@ -254,12 +231,14 @@ export async function fetchFeedLink(rawUrl: string, fetchImpl: typeof fetch = fe
     if (!response.ok) throw new Error(`网页返回 ${response.status}${response.statusText ? ` ${response.statusText}` : ""}。`);
     const type = response.headers.get("content-type") ?? "";
     if (type && !type.includes("text/html") && !type.includes("application/xhtml")) throw new Error(`这个地址不是网页（${type}）。`);
-    const html = (await response.text()).slice(0, FETCH_MAX_BYTES);
-    const title = metaContent(html, "og:title") ?? clean(/<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)?.[1]);
-    if (!title) throw new Error("这一页没有标题，没法做成链接块。");
-    const site = metaContent(html, "og:site_name") ?? page.hostname.replace(/^www\./, "");
-    const image = absoluteImage(metaContent(html, "og:image") ?? metaContent(html, "twitter:image"), page);
-    return { site, title, url: page.toString(), ...(image ? { image } : {}) };
+    const html = await readText(response, FETCH_MAX_BYTES);
+    return timed(1000, () => {
+      const title = metaContent(html, "og:title") ?? clean(/<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)?.[1]);
+      if (!title) throw new Error("这一页没有标题，没法做成链接块。");
+      const site = metaContent(html, "og:site_name") ?? page.hostname.replace(/^www\./, "");
+      const image = absoluteImage(metaContent(html, "og:image") ?? metaContent(html, "twitter:image"), page);
+      return { site, title, url: page.toString(), ...(image ? { image } : {}) };
+    });
   } catch (error) {
     if (error instanceof Error && error.name === "AbortError") throw new Error(`网页 ${FETCH_TIMEOUT_MS / 1000} 秒内没有响应。`);
     throw error;
@@ -289,11 +268,15 @@ function sameUrl(a: string, b: string): boolean {
 export class FeedService {
   private cron?: Cron;
   /** 一次节拍还没跑完时不让下一拍叠上来（判断会话可能比 15 分钟长）。 */
-  private running = false;
+  running = false;
   /** 最近取消关注的完整条目，供撤销时放回原位且保留巡查状态。 */
   private removedWatch = new Map<string, { assistantId: string; index: number; item: WatchItemState }>();
 
   constructor(private readonly runtime: HobRuntime) {}
+
+  private get db(): UserDb {
+    return userDb(this.runtime.home);
+  }
 
   private get timezone(): string {
     return this.runtime.settings.settings.general.timezone;
@@ -304,27 +287,12 @@ export class FeedService {
   }
 
   private records(): FeedRecord[] {
-    const file = postsFile(this.runtime.home);
-    if (!existsSync(file)) return [];
-    const out: FeedRecord[] = [];
-    for (const line of readFileSync(file, "utf8").split("\n")) {
-      if (!line.trim()) continue;
-      try {
-        const record = JSON.parse(line) as FeedRecord;
-        if (typeof record.id === "string" && typeof record.assistantId === "string" && typeof record.text === "string" && typeof record.at === "string") out.push(record);
-      } catch {
-        // 中断留下的半行：跳过
-      }
-    }
-    return out;
+    return this.db.lines<FeedRecord>(POSTS).filter((record) =>
+      typeof record?.id === "string" && typeof record.assistantId === "string" && typeof record.text === "string" && typeof record.at === "string");
   }
 
   private save(records: FeedRecord[]): void {
-    const file = postsFile(this.runtime.home);
-    mkdirSync(dirname(file), { recursive: true });
-    const tmp = `${file}.${process.pid}.tmp`;
-    writeFileSync(tmp, records.map((record) => JSON.stringify(record)).join("\n") + (records.length ? "\n" : ""));
-    renameSync(tmp, file);
+    this.db.replaceLines(POSTS, records);
     // 动态页入口和右栏「关注 N」都显示这份清单：助手改了清单或巡查结果变了，打开着的页面跟着重拉
     this.runtime.bus.emit({ type: "feed-watch" });
   }
@@ -348,7 +316,7 @@ export class FeedService {
         assistantId: record.assistantId,
         at: record.at,
         text: record.text,
-        ...(record.link ? { link: record.link } : {}),
+        ...(record.link ? { link: { ...record.link, ...(record.link.image ? { image: `api/feed/${encodeURIComponent(record.id)}/cover` } : {}) } } : {}),
         ...(record.image ? { image: record.image } : {}),
         ...(record.kind ? { kind: record.kind, jobId: record.jobId } : {}),
         ...(record.reaction ? { reaction: record.reaction } : {}),
@@ -361,6 +329,12 @@ export class FeedService {
     return this.records().find((record) => record.id === id);
   }
 
+  /** 链接的封面由 Hob 取：用户的手机可能连不上原站，不少站的图过几天地址就失效。 */
+  async cover(id: string): Promise<Thumb | null> {
+    const url = this.record(id)?.link?.image;
+    return url ? webThumbnail(this.runtime.home, url, imageFetcher()) : null;
+  }
+
   /** 主动做的交付走独立入口，不占外部资讯的条数，也不参与网址去重。 */
   addActionResult(job: import("../../shared/types.ts").Job): void {
     const id = `done-${job.id}-${job.rounds?.length ?? 0}`;
@@ -370,9 +344,7 @@ export class FeedService {
       at: job.endedAt ?? new Date().toISOString(),
       text: `${job.title}\n${job.summary ?? job.statusReason ?? "任务没有交代结果"}`,
     };
-    const file = postsFile(this.runtime.home);
-    mkdirSync(dirname(file), { recursive: true });
-    appendFileSync(file, `${JSON.stringify(record)}\n`);
+    this.db.append(POSTS, record);
     this.runtime.bus.emit({ type: "feed", unreadCount: this.unreadCount() });
   }
 
@@ -494,21 +466,17 @@ export class FeedService {
 
   private state(): FeedState {
     try {
-      const raw = JSON.parse(readFileSync(stateFile(this.runtime.home), "utf8")) as Partial<FeedState>;
+      const raw = this.db.read<Partial<FeedState>>(STATE, {});
       const searches = raw.searches && typeof raw.searches.date === "string" && Number.isFinite(raw.searches.count) ? raw.searches : undefined;
       return { rounds: raw.rounds && typeof raw.rounds === "object" && !Array.isArray(raw.rounds) ? raw.rounds as Record<string, string> : {}, ...(searches ? { searches } : {}) };
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") console.error("读取动态状态失败：", error);
+      console.error("读取动态状态失败：", error);
       return { rounds: {} };
     }
   }
 
   private saveState(state: FeedState): void {
-    const file = stateFile(this.runtime.home);
-    mkdirSync(dirname(file), { recursive: true });
-    const tmp = `${file}.${process.pid}.tmp`;
-    writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`);
-    renameSync(tmp, file);
+    this.db.write(STATE, state);
   }
 
   private markRound(assistantId: string, now: Date): void {
@@ -516,10 +484,10 @@ export class FeedService {
     this.saveState({ ...state, rounds: { ...state.rounds, [assistantId]: now.toISOString() } });
   }
 
-  /** 关注清单的原始状态；文件断了或格式不对就当空，不挡住别的功能。 */
+  /** 关注清单的原始状态；格式不对就当空，不挡住别的功能。 */
   private watch(): WatchState {
     try {
-      const raw = JSON.parse(readFileSync(watchFile(this.runtime.home), "utf8")) as Partial<WatchState>;
+      const raw = this.db.read<Partial<WatchState>>(WATCH, {});
       const source = raw.assistants && typeof raw.assistants === "object" && !Array.isArray(raw.assistants) ? raw.assistants : {};
       const assistants: Record<string, WatchItemState[]> = {};
       for (const [assistantId, items] of Object.entries(source)) {
@@ -562,14 +530,12 @@ export class FeedService {
       }
       return { assistants, ...(Object.keys(dismissed).length ? { dismissed } : {}), ...(Object.keys(resumed).length ? { resumed } : {}) };
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") console.error("读取关注清单失败：", error);
+      console.error("读取关注清单失败：", error);
       return { assistants: {} };
     }
   }
 
   private saveWatch(state: WatchState): void {
-    const file = watchFile(this.runtime.home);
-    mkdirSync(dirname(file), { recursive: true });
     const cleanedDismissed: Record<string, DismissedWatch[]> = {};
     for (const [assistantId, entries] of Object.entries(state.dismissed ?? {})) {
       if (entries.length) cleanedDismissed[assistantId] = entries;
@@ -579,9 +545,7 @@ export class FeedService {
       ...(Object.keys(cleanedDismissed).length ? { dismissed: cleanedDismissed } : {}),
       ...(state.resumed ? { resumed: state.resumed } : {}),
     };
-    const tmp = `${file}.${process.pid}.tmp`;
-    writeFileSync(tmp, `${JSON.stringify(payload, null, 2)}\n`);
-    renameSync(tmp, file);
+    this.db.write(WATCH, payload);
     this.runtime.bus.emit({ type: "feed-watch" });
   }
 
@@ -742,7 +706,7 @@ export class FeedService {
         ? `上次巡查失败：${item.error}`
         : item.foundAt
           ? `上次查到新东西：${agoText(this.timezone, new Date(item.foundAt), now)}`
-          : "一直没查到新东西";
+          : "尚未查到新内容";
       lines.push(`- [${item.kind}] ${item.target}（id: ${item.id}）：${item.why}（${status}）`);
     }
     const dismissed = this.dismissedWatchTargets(assistantId);
@@ -755,21 +719,11 @@ export class FeedService {
     return lines;
   }
 
-  /** 候选文件：只认结构完整的行；超过 3 天没判断的丢掉。 */
+  /** 候选：只认结构完整的；超过 3 天没判断的丢掉。 */
   private candidates(now: Date = new Date(), exclude?: Set<string>): FeedCandidate[] {
-    const file = candidatesFile(this.runtime.home);
-    if (!existsSync(file)) return [];
     const kept: FeedCandidate[] = [];
     let dropped = false;
-    for (const line of readFileSync(file, "utf8").split("\n")) {
-      if (!line.trim()) continue;
-      let candidate: FeedCandidate;
-      try {
-        candidate = JSON.parse(line) as FeedCandidate;
-      } catch {
-        dropped = true;
-        continue;
-      }
+    for (const candidate of this.db.lines<FeedCandidate>(CANDIDATES)) {
       if (exclude?.has(candidate.id)) {
         dropped = true;
         continue;
@@ -804,18 +758,11 @@ export class FeedService {
   }
 
   private saveCandidates(candidates: FeedCandidate[]): void {
-    const file = candidatesFile(this.runtime.home);
-    mkdirSync(dirname(file), { recursive: true });
-    const tmp = `${file}.${process.pid}.tmp`;
-    writeFileSync(tmp, candidates.map((candidate) => JSON.stringify(candidate)).join("\n") + (candidates.length ? "\n" : ""));
-    renameSync(tmp, file);
+    this.db.replaceLines(CANDIDATES, candidates);
   }
 
   private appendCandidates(candidates: FeedCandidate[]): void {
-    if (!candidates.length) return;
-    const file = candidatesFile(this.runtime.home);
-    mkdirSync(dirname(file), { recursive: true });
-    appendFileSync(file, candidates.map((candidate) => JSON.stringify(candidate)).join("\n") + "\n");
+    this.db.transaction(() => candidates.forEach((candidate) => this.db.append(CANDIDATES, candidate)));
   }
 
   private removeCandidates(ids: Set<string>, now: Date = new Date()): void {
@@ -854,7 +801,7 @@ export class FeedService {
     const since = now.getTime() - ACTIVE_DAYS * 24 * 60 * 60 * 1000;
     const places = [undefined, ...this.runtime.store.assistantTopics(assistantId).filter((topic) => !topic.closedAt).map((topic) => ({ topicId: topic.id }))];
     for (const place of places) {
-      for (const item of this.runtime.router.allItems(assistantId, place)) {
+      for (const item of this.runtime.router.recentItems(assistantId, place, since)) {
         if (item.kind !== "user" || item.from || item.forwardedFrom) continue;
         const at = Date.parse(item.at);
         if (Number.isFinite(at) && at >= since) return true;
@@ -882,6 +829,7 @@ export class FeedService {
     try {
       await this.patrol(now);
       await this.judge(now);
+      await this.runtime.router.warmRecent(now.getTime() - ACTIVE_DAYS * 24 * 60 * 60 * 1000);
       await this.dailyRound(now);
     } finally {
       this.running = false;
@@ -920,8 +868,15 @@ export class FeedService {
    */
   searchAllowance(now: Date = new Date()): number {
     if (this.runtime.proactive.isQuiet(now)) return 0;
-    const due = Math.floor(this.settings().searchBudget * this.awakeShare(now));
+    const due = Math.floor(this.searchBudget() * this.awakeShare(now));
     return Math.max(0, due - this.searchesToday(now));
+  }
+
+  /** 今天最多搜几次。用管理员提供的搜索时最多占他每天次数的一半，留一半给他自己问的时候用。 */
+  private searchBudget(): number {
+    const { searchBudget } = this.settings(), { searches } = limitsOf(this.runtime.home);
+    const own = this.runtime.settings.settings.search.some((provider) => provider.enabled);
+    return own || searches === undefined ? searchBudget : Math.min(searchBudget, Math.floor(searches / 2));
   }
 
   /** 巡查今天已经搜了几次。 */
@@ -998,7 +953,7 @@ export class FeedService {
     if (item.kind === "rss") return { entries: await this.fetchFeedEntries(item.target) };
     if (item.kind === "page") {
       // 直接请求这个网页，不走 Exa、Tavily 这类抓取服务：巡查一天要查很多次，走服务商会一直花它们的额度
-      const page = await fetchViaGenericHtml(item.target, false, AbortSignal.timeout(FETCH_TIMEOUT_MS));
+      const page = await fetchPage(item.target, false, AbortSignal.timeout(FETCH_TIMEOUT_MS));
       // 指纹和快照共用同一个截断上限，确保算出的变化与指纹判断保持一致
       const snapshot = page.text.trim().slice(0, 40_000);
       if (item.snapshot === undefined) {
@@ -1024,8 +979,8 @@ export class FeedService {
     }
     const providers = this.runtime.settings.settings.search.filter((provider) => provider.enabled);
     const chosen = providers.find((provider) => provider.name === "searxng") ?? providers[0];
-    if (!chosen) throw new Error("没有启用联网搜索，这一项搜不了。");
-    const search = new WebSearch(this.runtime.home, () => [chosen], undefined, {}, () => this.runtime.settings.settings.providers, () => this.runtime.settings.settings.general);
+    if (!chosen && !givenSearch(this.runtime.home)) throw new Error("没有启用联网搜索，这一项搜不了。");
+    const search = new WebSearch(this.runtime.home, () => (chosen ? [chosen] : []), undefined, {}, () => this.runtime.settings.settings.providers, () => this.runtime.settings.settings.general);
     const result = await search.search(item.target, "fast", 8);
     return {
       entries: result.results.map((entry) => ({
@@ -1048,8 +1003,7 @@ export class FeedService {
         headers: { "user-agent": "Mozilla/5.0 (compatible; HobFeed/1.0)", accept: "application/atom+xml,application/rss+xml,application/xml,text/xml,*/*" },
       });
       if (!response.ok) throw new Error(`订阅返回 ${response.status}${response.statusText ? ` ${response.statusText}` : ""}。`);
-      const xml = (await response.text()).slice(0, RSS_MAX_BYTES);
-      return parseFeed(xml, url);
+      return parseFeed(await readText(response, RSS_MAX_BYTES), url);
     } finally {
       clearTimeout(timer);
     }
@@ -1110,7 +1064,7 @@ export class FeedService {
     try {
       const memory = await this.loadMemoryText();
       const opened = await this.runtime.pi.open({
-        file: join(dir, `${stamp}-judge.jsonl`),
+        log: new SessionLog(this.runtime.home, `assistants/${assistant.id}/feed/${stamp}-judge.jsonl`),
         cwd: dir,
         model: picked.ref,
         thinking: picked.thinking,
@@ -1198,7 +1152,7 @@ export class FeedService {
     const spoken: { at: string; text: string }[] = [];
     const places = [undefined, ...this.runtime.store.assistantTopics(assistant.id).filter((topic) => !topic.closedAt).map((topic) => ({ topicId: topic.id }))];
     for (const place of places) {
-      for (const item of this.runtime.router.allItems(assistant.id, place)) {
+      for (const item of this.runtime.router.recentItems(assistant.id, place, since)) {
         if (item.kind !== "user" || item.from || item.forwardedFrom) continue;
         const at = Date.parse(item.at);
         if (!Number.isFinite(at) || at < since) continue;
@@ -1223,7 +1177,7 @@ export class FeedService {
     const starred = new Set(this.runtime.store.stars().filter((star) => star.conversation.kind === "feed").map((star) => star.itemId));
     const lines = [
       `【现在】${nowText(this.timezone, now)}`,
-      `今天还能发 ${this.remainingToday(now)} 条；搜索预算还剩 ${Math.max(0, this.settings().searchBudget - this.searchesToday(now))} 次。`,
+      `今天还能发 ${this.remainingToday(now)} 条；搜索预算还剩 ${Math.max(0, this.searchBudget() - this.searchesToday(now))} 次。`,
       "",
       "用户最近 14 天对你说的话（原话，按时间排）：",
       ...(kept.length ? kept.map((entry) => `- ${entry.text}`) : ["（没有）"]),
@@ -1279,7 +1233,7 @@ export class FeedService {
 
   private reactionText(record: FeedRecord, starred: Set<string>): string {
     if (record.reaction === "useful") return "有用";
-    if (record.reaction === "stop") return "以后别做这类";
+    if (record.reaction === "stop") return "不再执行此类事项";
     if (record.reaction === "less") return "不感兴趣";
     if (starred.has(record.id)) return "收藏了";
     if ((record.chats ?? 0) > 0) return "拿去聊过";
@@ -1302,11 +1256,8 @@ export class FeedService {
     const since = now.getTime() - 24 * 60 * 60 * 1000;
     const lines: string[] = [];
     for (const assistant of this.runtime.store.assistants()) {
-      const file = this.runtime.store.routerFile(assistant.id);
-      if (!existsSync(file)) continue;
       let proactive = false;
-      for (const line of recentLines(file)) {
-        if (!line.trim()) continue;
+      for (const line of this.runtime.store.routerLog(assistant.id).tail(ROUTER_TAIL_BYTES)) {
         let entry: { type?: string; customType?: string; details?: { proactive?: boolean }; timestamp?: string; message?: { role?: string; content?: unknown; stopReason?: string } };
         try {
           entry = JSON.parse(line) as typeof entry;
@@ -1408,10 +1359,9 @@ export class FeedService {
       ...(link ? { link } : {}),
       ...(source ? { source } : {}),
     };
-    const file = postsFile(this.runtime.home);
-    mkdirSync(dirname(file), { recursive: true });
-    appendFileSync(file, `${JSON.stringify(record)}\n`);
+    this.db.append(POSTS, record);
     const post = this.posts().find((item) => item.id === record.id)!;
+    void this.cover(record.id).catch(() => undefined);
     this.runtime.bus.emit({ type: "feed", unreadCount: this.unreadCount() });
     return { ok: true, post, remaining: this.remainingToday(now) };
   }
@@ -1499,7 +1449,7 @@ export class FeedService {
       if (tool.name !== "web_search") return tool;
       return { ...tool, execute: async (...args: Parameters<typeof tool.execute>) => {
         const at = new Date();
-        if (this.searchesToday(at) >= this.settings().searchBudget) return { content: [{ type: "text" as const, text: "今天的搜索预算已用完，已有网页仍可读取。" }], details: undefined, isError: true };
+        if (this.searchesToday(at) >= this.searchBudget()) return { content: [{ type: "text" as const, text: "今天的搜索预算已用完，已有网页仍可读取。" }], details: undefined, isError: true };
         this.countSearch(at);
         return tool.execute(...args);
       } };
@@ -1529,7 +1479,7 @@ export class FeedService {
     try {
       const memory = await this.loadMemoryText();
       const opened = await this.runtime.pi.open({
-        file: join(dir, `${stamp}.jsonl`),
+        log: new SessionLog(this.runtime.home, `assistants/${assistant.id}/feed/${stamp}.jsonl`),
         cwd: dir,
         model: picked.ref,
         thinking: picked.thinking,

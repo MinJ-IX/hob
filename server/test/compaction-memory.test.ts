@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -12,6 +12,7 @@ import { createKiokuMemoryAdapter, saveKiokuConnection } from "../src/memory/pro
 import { createLoreMemoryAdapter, saveLoreConnection } from "../src/memory/providers/lore.ts";
 import type { MemoryPreCompactionPayload, MemoryProviderAdapter, MemoryTurnContext } from "../src/memory/types.ts";
 import { makeHob, text, waitFor } from "./helpers.ts";
+import { existsSync, logAt, readFileSync, rmSync } from "./stored-files.ts";
 
 function makeCtx(overrides: Partial<MemoryTurnContext> = {}): MemoryTurnContext {
   return {
@@ -427,7 +428,7 @@ describe("压缩前通知记忆插件", () => {
       });
       let hookAborted = false;
       const opened1 = await hostSkip.open({
-        file: join(dir, "s1.jsonl"),
+        log: logAt(join(dir, "s1.jsonl")),
         cwd: dir,
         model: "hob-faux/m-64k",
         thinking: "off",
@@ -464,7 +465,7 @@ describe("压缩前通知记忆插件", () => {
         compaction: { preCompactTimeoutMs: 500, idleTimeoutMs: 120 },
       });
       const opened2 = await hostBudget.open({
-        file: join(dir, "s2.jsonl"),
+        log: logAt(join(dir, "s2.jsonl")),
         cwd: dir,
         model: "hob-faux/m-64k",
         thinking: "off",

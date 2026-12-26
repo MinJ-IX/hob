@@ -1,5 +1,4 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { readFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { serve } from "@hono/node-server";
@@ -9,9 +8,10 @@ import { WebSocketServer } from "ws";
 import { createApp } from "../../server/src/http.ts";
 import { DESKTOP_LOCALE_CAPABILITY, DESKTOP_PROXY_CAPABILITY, proxyPresetSecretKey } from "../../server/src/desktop-proxy.ts";
 import { MULTI_SCREEN_CAPABILITIES } from "../../server/src/desktop-screens.ts";
-import { desktopScreensPath, systemDir } from "../../server/src/config.ts";
+import { systemDir } from "../../server/src/config.ts";
 import { readSecrets, writeSecret } from "../../server/src/secrets.ts";
 import { makeHob } from "../../server/test/helpers.ts";
+import { readFileSync } from "../../server/test/stored-files.ts";
 import { findChromeExecutable, launchTestBrowser, startTestVite, type TestViteServer } from "./chrome.ts";
 
 const CHROME = findChromeExecutable();
@@ -278,8 +278,9 @@ describe.skipIf(!CHROME)("云桌面区域、时区及网络预设界面（真实
         expect(await primaryRow.locator("button", { hasText: "修改" }).count()).toBe(0);
 
         const ephemeralRow = page.locator('[data-desktop-screen-row="ep-check01"]');
-        expect(await ephemeralRow.textContent()).toContain("临时屏幕创建后不可修改");
+        expect(await ephemeralRow.textContent()).toContain("临时屏幕在任务或会话结束后自动清理");
         expect(await ephemeralRow.locator("button", { hasText: "修改" }).count()).toBe(0);
+        expect(await ephemeralRow.locator("button", { hasText: "转为长期" }).count()).toBe(1);
 
         const busyRow = page.locator('[data-desktop-screen-row="sc-us-busy"]');
         expect(await busyRow.textContent()).toContain("正在使用中");
@@ -620,7 +621,7 @@ describe.skipIf(!CHROME)("云桌面区域、时区及网络预设界面（真实
           (sid) => document.querySelector(`[data-desktop-screen-row="${sid}"]`)?.textContent?.includes("下次启动该屏幕时生效"),
           namedScreen.id,
         );
-        const persistedScreens = readFileSync(desktopScreensPath(hob.home), "utf8");
+        const persistedScreens = readFileSync(join(systemDir(hob.home), "desktop-screens.json"), "utf8");
         expect(persistedScreens).toContain("osaka-gw.example.test");
         expect(persistedScreens).not.toContain(secretPass);
 

@@ -60,6 +60,9 @@ describe("password vault CSV import", () => {
     expect(html).not.toMatch(/<button[^>]*disabled[^>]*>保存<\/button>/);
     expect(buildEditSavePayload("vault", { id: "l1", name: "论坛", folder: "工作", uri: "https://forum.example", username: "lin@example.com", password: "secret", totp: "KRSXG5CTMVRXEZLU", notes: "备注" })).toMatchObject({ id: "l1", service: "vault", totp: "KRSXG5CTMVRXEZLU" });
     expect(buildEditSavePayload("vault", { id: "l1", name: "论坛", folder: "工作", uri: "https://forum.example", username: "lin@example.com", password: "secret", totp: "", notes: "" })).toMatchObject({ id: "l1", service: "vault", totp: "" });
+    // 保存是整份替换：表单里没显示的其余网址要一起带回去
+    expect(buildEditSavePayload("vault", { id: "l1", name: "论坛", folder: "", uri: "https://new.example", others: ["https://b.example", "https://c.example"], username: "lin@example.com", password: "secret", totp: "", notes: "" }).uris).toEqual(["https://new.example", "https://b.example", "https://c.example"]);
+    expect(parseLoginCsv("Title,URL,Username,Password,Notes,OTPAuth\n文档,https://docs.example,writer@example.com,doc-secret,,otpauth://totp/x?secret=KRSXG5CTMVRXEZLU")[0]?.totp).toBe("otpauth://totp/x?secret=KRSXG5CTMVRXEZLU");
   });
 
   it("disables saving in edit form until secret loads and reports failure without enabling save", async () => {

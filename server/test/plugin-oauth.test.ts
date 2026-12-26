@@ -1,9 +1,10 @@
 import { createServer, type Server } from "node:http";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
-import { completePluginOAuth, disconnectPluginOAuth, pluginOAuthLoggedIn, pluginOAuthNeedsRelogin, pluginOAuthProvider, startPluginOAuth } from "../src/plugin-oauth.ts";
+import { completePluginOAuth, disconnectPluginOAuth, handBackPluginOAuth, pluginOAuthLoggedIn, pluginOAuthNeedsRelogin, pluginOAuthProvider, startPluginOAuth } from "../src/plugin-oauth.ts";
+import { readFileSync, rmSync } from "./stored-files.ts";
 
 let server: Server | undefined;
 let home: string | undefined;
@@ -62,3 +63,11 @@ it("uses configured OAuth scope and authorization parameters and stores and refr
   await completePluginOAuth(dynamicUrl.searchParams.get("state")!, "code", home);
   expect(pluginOAuthLoggedIn(dynamic)).toBe(true);
 }, 30_000);
+
+it("hands the result back to the app when the browser is not signed in to Hob", async () => {
+  const page = await handBackPluginOAuth(new Request('http://hob.test/api/plugins/oauth/callback?code=a"<b&state=s'))!.text();
+  expect(page).toContain('href="hob://plugin-oauth?code=a%22%3Cb&amp;state=s"');
+  expect(handBackPluginOAuth(new Request("http://hob.test/api/plugins/oauth/callback"))).toBeUndefined();
+  expect(handBackPluginOAuth(new Request("http://hob.test/api/bootstrap?code=a"))).toBeUndefined();
+  expect(handBackPluginOAuth(new Request("http://hob.test/api/plugins/oauth/callback?code=a", { method: "POST" }))).toBeUndefined();
+});

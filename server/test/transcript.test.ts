@@ -1,11 +1,12 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { HobEvent, JobStep } from "../../shared/types.ts";
 import { commandSummary } from "../../shared/command.ts";
-import { STEP_OUTPUT_LIMIT, SEDIMENT_PROMPT_HEAD, deriveSteps, toolStep, toolTitle } from "../src/transcript.ts";
+import { STEP_OUTPUT_LIMIT, SEDIMENT_PROMPT_HEAD, deriveSteps, toolStep, toolTitle, withOutput } from "../src/transcript.ts";
 import { call, makeHob, text } from "./helpers.ts";
+import { existsSync, logAt, readFileSync, rmSync, writeFileSync } from "./stored-files.ts";
 
 const homes: string[] = [];
 
@@ -95,7 +96,7 @@ afterEach(() => {
 
 describe("任务过程推导", () => {
   it("说明、思考、各种工具、出错、补话都进时间线", () => {
-    const steps = deriveSteps(mixedSession(), { cwd: "/work" });
+    const steps = deriveSteps(logAt(mixedSession()), { cwd: "/work" });
     expect(steps.map((step) => `${step.kind}:${step.name ?? step.from}`)).toEqual([
       "thinking:undefined",
       "text:assistant",
@@ -142,7 +143,7 @@ describe("任务过程推导", () => {
       message("toolResult", { timestamp: 1_100, toolCallId: "call-big", toolName: "bash", content: [{ type: "text", text: full }], isError: false }),
     ]);
     const saved: string[] = [];
-    const steps = deriveSteps(file, {
+    const steps = deriveSteps(logAt(file), {
       save: (stepId, text) => {
         const path = join(tempDir(), `${stepId}.txt`);
         writeFileSync(path, text);
@@ -165,7 +166,7 @@ describe("任务过程推导", () => {
       message("user", { content: "这件事以后还会再做。回顾刚才的过程，把能复用的做法写成技能，下次接到同类的事，照着它就能一次做成用户要的样子。", timestamp: 3_000 }),
       message("user", { content: "这件事以后还会再做。回顾刚才的过程，把能复用的做法沉淀成技能，下次接到同类的事，照着它就能一次做成用户要的样子。", timestamp: 4_000 }),
     ]);
-    expect(deriveSteps(file).map((step) => step.text)).toEqual(["沉淀技能", "沉淀技能", "沉淀技能"]);
+    expect(deriveSteps(logAt(file)).map((step) => step.text)).toEqual(["沉淀技能", "沉淀技能", "沉淀技能"]);
   });
 
   it("回复中途出错或被停下时，里面的工具调用照实标成没执行，不留成一直在跑", () => {
@@ -177,7 +178,7 @@ describe("任务过程推导", () => {
       // 重试后正常的那次：结果还没回来，就是在跑
       message("assistant", { timestamp: 1_300, stopReason: "toolUse", content: [{ type: "toolCall", id: "call-live", name: "bash", arguments: { command: "npm test" } }] }),
     ]);
-    const [cut, stopped, live] = deriveSteps(file, { cwd: "/work" });
+    const [cut, stopped, live] = deriveSteps(logAt(file), { cwd: "/work" });
     expect(cut).toMatchObject({ id: "call-cut", isError: true });
     expect(cut.running).toBeUndefined();
     expect(cut.output).toContain("没有执行");
@@ -202,7 +203,7 @@ describe("任务过程推导", () => {
       // 收尾的一段话写了 6 秒
       entry("2026-11-01T10:00:47.100Z", { timestamp: Date.parse("2026-11-01T10:00:41.100Z"), stopReason: "stop", content: [{ type: "text", text: "两个文件都看过了。" }] }),
     ]);
-    const steps = deriveSteps(file, { cwd: "/work" });
+    const steps = deriveSteps(logAt(file), { cwd: "/work" });
     const byId = Object.fromEntries(steps.map((step) => [step.id, step]));
     expect(byId.c1).toMatchObject({ modelMs: 40_000, durationMs: 3 });
     expect(byId.c2!.modelMs).toBeUndefined();
@@ -211,7 +212,7 @@ describe("任务过程推导", () => {
   });
 
   it("没有会话文件时是空列表，不会报错", () => {
-    expect(deriveSteps(join(tempDir(), "nope.jsonl"))).toEqual([]);
+    expect(deriveSteps(logAt(join(tempDir(), "nope.jsonl")))).toEqual([]);
   });
 
   it("工具步骤的一行说明用相对路径，没行范围就不带", () => {
@@ -320,5 +321,19 @@ describe("步骤标题", () => {
   it("查找资料显示关键词", () => {
     expect(toolTitle("find_knowledge", { query: "周报" })).toBe("查找资料：周报");
     expect(toolTitle("find_knowledge", {})).toBe("查找资料");
+  });
+});
+
+describe("步骤标出在哪执行", () => {
+  it("结果回来前按参数标，回来后以 details 为准；复制文件写明到哪里", () => {
+    const step = toolStep({ id: "1", name: "read", args: { path: "studio:/srv/a.md" }, running: true });
+    expect(step.computer).toEqual({ id: "studio", name: "studio" });
+    expect(toolStep({ id: "2", name: "bash", args: { command: "ls", computer: "hob" } }).computer).toBeUndefined();
+    const done = withOutput(toolStep({ id: "3", name: "bash", args: { command: "ls" } }), "", { limit: 100, details: { computer: { id: "studio", name: "书房" } } });
+    expect(done.computer).toEqual({ id: "studio", name: "书房" });
+    const title = (to: string) => toolStep({ id: "4", name: "copy_files", args: { from: "/work/out/表.csv", to } }).title;
+    expect(title("studio:/tmp")).toBe("复制 `表.csv` 到 studio");
+    expect(title("hob:/srv")).toBe("复制 `表.csv` 到 Hob");
+    expect(title("desktop:/home")).toBe("复制 `表.csv` 到 云桌面");
   });
 });

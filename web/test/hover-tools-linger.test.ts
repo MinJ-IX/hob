@@ -62,6 +62,20 @@ async function toolsStyle(page: Page, selector: string) {
   });
 }
 
+/** 移到外面，80ms 后看工具条还能不能点，click 时顺手点它。在页面里计时：和浏览器来回几趟，机器忙时就超过 250ms 了。 */
+async function leave(page: Page, selector: string, m: Awaited<ReturnType<typeof measureMessage>>, click = true) {
+  await page.locator(selector).first().evaluate((hov, { x, y, click }) => {
+    (window as unknown as { __left?: Promise<unknown> }).__left = new Promise((done) => hov.addEventListener("mouseleave", () => setTimeout(() => {
+      const cs = getComputedStyle(hov.querySelector(".tools")!);
+      const state = { hover: hov.matches(":hover"), opacity: Number(cs.opacity), pointerEvents: cs.pointerEvents };
+      if (click) document.elementFromPoint(x, y)?.closest<HTMLElement>(".tools button")?.click();
+      done(state);
+    }, 80), { once: true }));
+  }, { ...m.copyCenter, click });
+  await page.mouse.move(m.outside.x, m.outside.y);
+  expect(await page.evaluate(() => (window as unknown as { __left?: Promise<unknown> }).__left)).toEqual({ hover: false, opacity: 1, pointerEvents: "auto" });
+}
+
 beforeAll(async () => {
   server = await startTestVite("hob-hover-tools-linger-");
   base = server.url;
@@ -98,14 +112,7 @@ describe("消息悬停工具条延迟收起", () => {
       );
 
       // 移到气泡外、工具条外，确认已经离开 :hover，80ms（<100ms）内点击「复制」仍能命中并触发复制
-      await page.mouse.move(m.outside.x, m.outside.y);
-      expect(await page.locator(msgSel).first().evaluate((el) => el.matches(":hover"))).toBe(false);
-      await page.waitForTimeout(80);
-      const duringLinger = await toolsStyle(page, msgSel);
-      expect(duringLinger.pointerEvents).toBe("auto");
-      expect(duringLinger.opacity).toBe(1);
-
-      await page.mouse.click(m.copyCenter.x, m.copyCenter.y);
+      await leave(page, msgSel, m);
       await page.waitForSelector(`${msgSel} .tools button.copied`, { timeout: 2000 });
       const copied = await page.evaluate(() => (window as unknown as { __copied?: string }).__copied ?? "");
       expect(copied.length).toBeGreaterThan(0);
@@ -155,10 +162,7 @@ describe("消息悬停工具条延迟收起", () => {
         msgSel,
       );
 
-      await page.mouse.move(m.outside.x, m.outside.y);
-      expect(await page.locator(msgSel).first().evaluate((el) => el.matches(":hover"))).toBe(false);
-      await page.waitForTimeout(80);
-      await page.mouse.click(m.copyCenter.x, m.copyCenter.y);
+      await leave(page, msgSel, m);
       await page.waitForSelector(`${msgSel} .tools button.copied`, { timeout: 2000 });
 
       await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
@@ -196,9 +200,7 @@ describe("消息悬停工具条延迟收起", () => {
         (sel) => Number(getComputedStyle(document.querySelector(`${sel} .tools`)!).opacity) === 1,
         msgSel,
       );
-      await page.mouse.move(m.outside.x, m.outside.y);
-      await page.waitForTimeout(80);
-      expect((await toolsStyle(page, msgSel)).pointerEvents).toBe("auto");
+      await leave(page, msgSel, m, false);
       await page.waitForTimeout(550);
       const hidden = await toolsStyle(page, msgSel);
       expect(hidden.opacity).toBe(0);

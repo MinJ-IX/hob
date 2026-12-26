@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="robots" content="noindex" />
+    <!-- 链接里有票，不能随着卡片里的链接和图片带出去 -->
+    <meta name="referrer" content="no-referrer" />
+    <script>
+      (() => {
+        const theme = new URLSearchParams(location.search).get("theme");
+        const dark = theme === "dark" || (theme !== "light" && matchMedia("(prefers-color-scheme: dark)").matches);
+        document.documentElement.classList.toggle("dark", dark);
+        document.documentElement.style.colorScheme = dark ? "dark" : "light";
+      })();
+    </script>
+    <style>
+      /* 主界面整页固定、只在列表里滚；这一页就是一张卡，跟着内容长高，整页滚 */
+      html:root, html:root body, html:root #root { height: auto; overflow: visible; }
+      html:root { background: var(--bg); }
+      .card-page { max-width: 572px; margin: 0 auto; padding: 12px max(12px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left)); }
+      .card-page .b.q { width: 100%; max-width: 100%; padding: var(--sp-6) var(--sp-7); }
+      .card-page-note { margin: 12px 4px; color: var(--text2); font-size: var(--fs-md); }
+    </style>
+    <link rel="icon" href="./icons/favicon-32.png?v=3" sizes="32x32" type="image/png" />
+    <title>Hob</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/card.tsx"></script>
+  </body>
+</html>

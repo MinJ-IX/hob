@@ -1,6 +1,8 @@
 import { isAbsolute } from "node:path";
 import { isSemver } from "../../shared/plugin-version.ts";
+import { parsePluginHooks, pluginHookDescription, pluginHookSignature, type PluginHookDeclaration } from "../../shared/plugin-hooks.ts";
 import type { PluginProviderSpec } from "../../shared/types.ts";
+import { channelDeclaration } from "./channels/plugin.ts";
 
 export type PluginConfigValue = string | number | boolean | (string | number | boolean)[];
 export interface PluginConfigField {
@@ -28,6 +30,8 @@ export interface PluginCapabilitySnapshot {
   providers: string[];
   permissions: string[];
   mcpServers: string[];
+  /** 清单里声明的钩子：更新后多了或改了要重新确认 */
+  hooks: PluginHookDeclaration[];
 }
 
 const PKG_NAME = /^(?:@[a-z0-9._-]+\/)?[a-z0-9][a-z0-9._-]*$/i;
@@ -65,6 +69,15 @@ export function providerDeclarations(manifest: unknown): PluginProviderSpec[] {
   return out;
 }
 
+/** 读取 plugin.json 的 extensions["com.hob.plugins"].hooks：插件想在什么时候被叫到。写得不对抛出原因。 */
+export function hookDeclarations(manifest: unknown): PluginHookDeclaration[] {
+  if (!isRecord(manifest)) return [];
+  const extensions = manifest.extensions;
+  const hob = isRecord(extensions) ? extensions["com.hob.plugins"] : undefined;
+  if (!isRecord(hob) || hob.hooks === undefined) return [];
+  return parsePluginHooks(hob.hooks);
+}
+
 /** 提取插件声明的能力快照（用于更新时检测能力变化，变化后需用户重新确认）。 */
 export function pluginCapabilities(manifest: unknown, mcp: unknown): PluginCapabilitySnapshot {
   const providers = providerDeclarations(manifest).map((p) => p.package).sort();
@@ -73,7 +86,8 @@ export function pluginCapabilities(manifest: unknown, mcp: unknown): PluginCapab
   const rawPerms = isRecord(hob) && Array.isArray(hob.permissions) ? hob.permissions : [];
   const permissions = [...new Set(rawPerms.filter((v): v is string => typeof v === "string" && !!v.trim()).map((v) => v.trim()))].sort();
   const mcpServers = isRecord(mcp) && isRecord(mcp.mcpServers) ? Object.keys(mcp.mcpServers).sort() : [];
-  return { providers, permissions, mcpServers };
+  const hooks = hookDeclarations(manifest).sort((a, b) => pluginHookSignature(a).localeCompare(pluginHookSignature(b)));
+  return { providers, permissions, mcpServers, hooks };
 }
 
 /** 比较更新前后的能力快照，只报告新增或变化的能力项。 */
@@ -87,6 +101,10 @@ export function diffCapabilities(before: PluginCapabilitySnapshot, after: Plugin
   }
   for (const srv of after.mcpServers) {
     if (!before.mcpServers.includes(srv)) changes.push(`新增工具服务：${srv}`);
+  }
+  const known = new Set((before.hooks ?? []).map(pluginHookSignature));
+  for (const hook of after.hooks ?? []) {
+    if (!known.has(pluginHookSignature(hook))) changes.push(`新增自动运行：${pluginHookDescription(hook)}`);
   }
   return changes;
 }
@@ -162,6 +180,7 @@ export function parseConfigSchema(raw: unknown, label = "userConfig"): PluginCon
 export function pluginConfig(manifest: unknown, mcp: unknown): PluginConfig {
   if (!isRecord(manifest)) throw new Error("插件清单必须是对象");
   const providers = providerDeclarations(manifest);
+  channelDeclaration(manifest);
   const resolvedMcp = mcp === undefined && providers.length > 0 ? { mcpServers: {} } : mcp;
   if (!isRecord(resolvedMcp) || !isRecord(resolvedMcp.mcpServers)) throw new Error("插件清单和 mcpServers 必须是对象");
   // 一个服务能不能多开是插件作者定的：同一个时间只能跑一份的服务声明 singleConnection；startTimeout 为连接时的启动时限（秒）
@@ -178,6 +197,10 @@ export function pluginConfig(manifest: unknown, mcp: unknown): PluginConfig {
   binDeclaration(manifest);
   const profiles = profileDeclaration(manifest);
   if (profiles && isRecord(resolvedMcp.mcpServers) && Object.values(resolvedMcp.mcpServers).some(server => isRecord(server) && server.oauth !== undefined)) throw new Error("支持多个 profile 的插件暂时不能用 OAuth 登录");
+  // 钩子的处理程序必须是这个插件自己声明的服务里的工具
+  hookDeclarations(manifest).forEach((hook, index) => {
+    if (!isRecord(resolvedMcp.mcpServers) || !isRecord(resolvedMcp.mcpServers[hook.service])) throw new Error(`hooks[${index}].service 指向未声明的服务：${hook.service}`);
+  });
   const config = parseConfigSchema(raw, "userConfig");
   forEachTemplate(resolvedMcp, (text, location) => {
     for (const match of text.matchAll(reference)) {

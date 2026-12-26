@@ -1,8 +1,7 @@
-import { rmSync } from "node:fs";
 import type { Assistant, AssistantTopic, AssistantTopicSummary, Item, ModelPick, Place, TopicConfigView } from "../../shared/types.ts";
 import { t } from "../../shared/i18n.ts";
 import { plainText } from "../../shared/plain-text.ts";
-import { assistantTopicDir, assistantTopicTodosPath } from "./config.ts";
+import { assistantTopicTodos } from "./config.ts";
 import { newId } from "./ids.ts";
 import { isValidTopicId } from "./place.ts";
 import { allowedRefs, assistantTopicModelPick, backgroundModelPick, checkAssistantModels } from "./models.ts";
@@ -39,8 +38,11 @@ export interface CreateAssistantTopicInput {
   text?: unknown;
   quote?: unknown;
   files?: unknown;
+  via?: string;
   createdBy?: string;
   publish?: boolean;
+  /** 网页发首条消息建话题时，在 router.send 之前把去处记成网页。 */
+  beforeSend?: (topicId: string) => void;
 }
 
 export interface CreateAssistantTopicResult {
@@ -110,6 +112,7 @@ export class AssistantTopicManager {
     const unread = this.runtime.router.unread(topic.assistantId, place);
     const readAt = this.store.assistantTopicState(topic.assistantId, topic.id).readAt;
     const suggestions = this.runtime.router.suggestionsFor(topic.assistantId, place);
+    const channel = this.runtime.channels.badgeFor({ kind: "assistantTopic", assistantId: topic.assistantId, topicId: topic.id });
     return {
       ...topic,
       ...(last ? { last } : {}),
@@ -117,8 +120,9 @@ export class AssistantTopicManager {
       ...(readAt ? { readAt } : {}),
       busy: this.runtime.router.isBusy(topic.assistantId, place),
       activity: this.runtime.router.activityOf(topic.assistantId, place),
-      todos: readTodos(assistantTopicTodosPath(this.runtime.home, topic.assistantId, topic.id)),
+      todos: readTodos(assistantTopicTodos(this.runtime.home, topic.assistantId, topic.id)),
       ...(suggestions?.length ? { suggestions } : {}),
+      ...(channel ? { channel } : {}),
     };
   }
 
@@ -163,6 +167,7 @@ export class AssistantTopicManager {
       if (cwdLocker) {
         if (normalizedCwd) throw new TopicError(topicCwdLockedByAssistant(resolveCwd(cwdLocker, this.store).value!), 400);
       } else if (normalizedCwd) {
+        await this.runtime.computers.checkCwd(normalizedCwd, aid);
         cwd = validateWorkspaceCwd(normalizedCwd, this.runtime.home);
       }
     } catch (error) {
@@ -205,12 +210,14 @@ export class AssistantTopicManager {
 
     if (text || files.length) {
       try {
+        input.beforeSend?.(topic.id);
         const item = await this.runtime.router.send(
           aid,
           {
             text,
             ...(quote ? { quote } : {}),
             ...(files.length ? { files } : {}),
+            ...(input.via ? { via: input.via } : {}),
           },
           { topicId: topic.id },
         );
@@ -222,7 +229,7 @@ export class AssistantTopicManager {
         return { topic: summary, item };
       } catch (error) {
         this.runtime.router.forgetSession(aid, { topicId: topic.id });
-        rmSync(assistantTopicDir(this.runtime.home, aid, topic.id), { recursive: true, force: true });
+        this.store.deleteAssistantTopic(aid, topic.id);
         throw error;
       }
     }
@@ -296,8 +303,8 @@ export class AssistantTopicManager {
     };
     this.store.saveAssistantTopic(next);
     this.runtime.routines.pauseForAssistantTopic(aid, tid);
-    const todosPath = assistantTopicTodosPath(this.runtime.home, aid, tid);
-    if (readTodos(todosPath).length) clearTodos(todosPath);
+    const todosDoc = assistantTopicTodos(this.runtime.home, aid, tid);
+    if (readTodos(todosDoc).length) clearTodos(todosDoc);
     const summary = this.summaryOf(next);
     this.bus.emit({ type: "assistant_topic", topic: summary });
     if (!wasClosed || (hasNote && nextCloseNote !== topic.closeNote)) {

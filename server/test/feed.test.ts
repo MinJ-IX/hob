@@ -1,6 +1,6 @@
 // 首页动态：设置默认值和校验、存储（链接块、发满、重复网址、打不开）、用户反应和未读、调度（安静时段、每天上限、只排最近聊过的助手）。
 // 不碰真实模型和真实网络：链接用假的 fetch，调度把 runRound 换掉。
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -10,6 +10,7 @@ import type { FeedSettings } from "../../shared/types.ts";
 import { inspectLocalMemory, saveKiokuConnection } from "../src/memory/providers/kioku.ts";
 import { readLocalMemoryEntries, resolveSafeLocalMemoryFile } from "../src/memory/providers/local.ts";
 import { saveLoreConnection } from "../src/memory/providers/lore.ts";
+import { createApp } from "../src/http.ts";
 import { call, makeHob, text, type TestHob } from "./helpers.ts";
 
 const HTML = `<!doctype html><html><head>
@@ -68,9 +69,37 @@ describe("动态存储", () => {
       expect(result.ok).toBe(true);
       const post = hob.runtime.feed.posts()[0]!;
       expect(post.text).toBe("周末的路线更新了，走西边那条。");
-      expect(post.link).toEqual({ site: "示例站", title: "新的周末路线", url: "https://example.test/route", image: "https://example.test/img/route.png" });
+      expect(post.link).toEqual({ site: "示例站", title: "新的周末路线", url: "https://example.test/route", image: `api/feed/${post.id}/cover` });
       expect(post.unread).toBe(true);
       expect(post.starred).toBeUndefined();
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("链接的封面由 Hob 取一次、缩小存着；取不到说没有，下次再试", async () => {
+    const png = readFileSync(new URL("../../web/test/visual/__screenshots__/apps-1440x900.png", import.meta.url));
+    let down = true;
+    const got = vi.fn(async (input: unknown) => String(input).endsWith(".png")
+      ? down ? new Response("", { status: 502 }) : new Response(new Uint8Array(png), { headers: { "content-type": "image/png" } })
+      : pageResponse());
+    vi.stubGlobal("fetch", got);
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      await hob.runtime.feed.addPost("hob", "周末的路线更新了。", "https://example.test/route", new Date("2026-11-27T01:30:00Z"));
+      const app = createApp(hob.runtime, { home: hob.home }), url = `/${hob.runtime.feed.posts()[0]!.link!.image}`;
+      expect((await app.request(url)).status).toBe(401);
+      const login = await app.request("http://hob.test/api/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ password: "test" }) });
+      const headers = { cookie: login.headers.get("set-cookie")!.split(";")[0]! };
+      expect((await app.request(url, { headers })).status).toBe(404);
+      down = false;
+      const cover = await app.request(url, { headers });
+      expect([cover.status, cover.headers.get("content-type")]).toEqual([200, "image/jpeg"]);
+      const times = got.mock.calls.length;
+      down = true;
+      expect((await (await app.request(url, { headers })).arrayBuffer()).byteLength).toBe((await cover.arrayBuffer()).byteLength);
+      expect(got.mock.calls.length).toBe(times);
+      expect((await app.request("/api/feed/f-none/cover", { headers })).status).toBe(404);
     } finally {
       hob.close();
     }
@@ -114,7 +143,7 @@ describe("动态存储", () => {
       expect(again.ok).toBe(false);
       if (!again.ok) expect(again.reason).toContain("30 天内发过");
 
-      vi.stubGlobal("fetch", vi.fn(async () => { throw new Error("连不上"); }));
+      vi.stubGlobal("fetch", vi.fn(async () => { throw new Error("无法连接"); }));
       const broken = await hob.runtime.feed.addPost("hob", "打不开的", "https://example.test/broken", new Date(tomorrow.getTime() + 62 * 60_000));
       expect(broken.ok).toBe(false);
       if (!broken.ok) expect(broken.reason).toContain("网址打不开");

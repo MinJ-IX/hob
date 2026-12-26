@@ -57,7 +57,6 @@ const state = vi.hoisted(() => ({
   groups: [
     { id: "g-1", name: "设备运维", purpose: "维护", ownerId: "hob", members: ["hob", "coin"], createdAt: "2026-01-01", unread: 0, busy: [] },
   ] as any[],
-  groupPrefs: {},
   groupProfiles: { "g-1": { value: { rules: [], models: {} } } } as Record<string, any>,
   assistantTopicConfigs: { "travel@tp-1": { value: { rules: [], models: {} } } } as Record<string, any>,
   profiles: {
@@ -251,11 +250,11 @@ beforeEach(() => {
 
 describe("watchErrorText 错误分类", () => {
   it("区分临时网络问题、404 与其他报错", () => {
-    expect(watchErrorText("请求超时")).toBe("连不上，可能是网络一时不稳，下次会再试");
-    expect(watchErrorText("read ECONNRESET")).toBe("连不上，可能是网络一时不稳，下次会再试");
-    expect(watchErrorText("getaddrinfo ENOTFOUND example.test")).toBe("连不上，可能是网络一时不稳，下次会再试");
-    expect(watchErrorText("订阅返回 404 Not Found。")).toBe("地址找不到，可能写错了或者已经删了，可以在对话里让助手改");
-    expect(watchErrorText("CERT_HAS_EXPIRED: certificate has expired")).toBe("没查到：CERT_HAS_EXPIRED: certificate has expired");
+    expect(watchErrorText("请求超时")).toBe("无法连接，可能是网络暂时不稳定，下次将重试");
+    expect(watchErrorText("read ECONNRESET")).toBe("无法连接，可能是网络暂时不稳定，下次将重试");
+    expect(watchErrorText("getaddrinfo ENOTFOUND example.test")).toBe("无法连接，可能是网络暂时不稳定，下次将重试");
+    expect(watchErrorText("订阅返回 404 Not Found。")).toBe("地址不存在，可能填写有误或已删除，可在对话中要求助手修改");
+    expect(watchErrorText("CERT_HAS_EXPIRED: certificate has expired")).toBe("查询失败：CERT_HAS_EXPIRED: certificate has expired");
   });
 });
 
@@ -283,9 +282,9 @@ describe("动态页关注入口与清单页", () => {
     expect(html).toContain("Hob");
     expect(html).toContain("旅行助手");
     expect(html).toContain("acme/planner");
-    expect(html).toContain("连不上，可能是网络一时不稳，下次会再试");
+    expect(html).toContain("无法连接，可能是网络暂时不稳定，下次将重试");
     expect(html).toContain(fmtWhen("2026-12-07T09:15:00Z"));
-    expect(html).not.toContain("上次没查到");
+    expect(html).not.toContain("上次查询失败");
   });
 });
 
@@ -354,6 +353,6 @@ describe("设置页后台功能里的关注行", () => {
 
     state.feedWatch = { groups: [] };
     const emptyHtml = renderToStaticMarkup(<SettingsPage narrow={false} leaving={false} />);
-    expect(emptyHtml).toContain("还没有关注的东西，助手会在对话里帮你列");
+    expect(emptyHtml).toContain("暂无关注内容，助手会在对话中协助整理");
   });
 });

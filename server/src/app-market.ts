@@ -1,8 +1,7 @@
 // 市场应用的安装、更新、回滚与更新检查（票 365）。
-import { spawn, type ChildProcess } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync } from "node:fs";
-import { join, posix } from "node:path";
+import { dirname, join, posix } from "node:path";
 import { newerPluginVersion } from "../../shared/plugin-version.ts";
 import type { AppInstallSnapshot, AppSourceRef, AppSummary, AppUpdate, Place } from "../../shared/types.ts";
 import {
@@ -21,26 +20,16 @@ import type { PluginConfig, PluginConfigValue } from "./plugin-config.ts";
 import type { PluginSource, PluginSources, SourceAppEntry } from "./plugin-sources.ts";
 import type { HobRuntime } from "./runtime.ts";
 import { writeSecret } from "./secrets.ts";
+import { pipeLines, sandboxFor, type SandboxChild } from "./sandbox/index.ts";
+import { ensureWorkDir, readInside } from "./sandbox/workspace.ts";
 import { killProcessGroup, resolvePosixShell } from "./shell.ts";
 
 const SETUP_TIMEOUT_MS = 5 * 60_000;
 
-function pipeSetupLines(stream: NodeJS.ReadableStream | null, onLine: (line: string) => void): void {
-  if (!stream) return;
-  stream.setEncoding("utf8");
-  let rest = "";
-  stream.on("data", (chunk: string) => {
-    const parts = (rest + chunk).split("\n");
-    rest = parts.pop() ?? "";
-    for (const line of parts) onLine(line.replace(/\r$/, ""));
-  });
-  stream.on("end", () => {
-    if (rest) onLine(rest);
-    rest = "";
-  });
-}
-
-function copyCodeDir(src: string, dest: string): void {
+async function copyCodeDir(home: string, src: string, dest: string): Promise<void> {
+  const sandbox = sandboxFor(home);
+  ensureWorkDir(home, dirname(dest));
+  if (sandbox.kind === "container") { await sandbox.copyIn(src, dest); return; }
   const parent = join(dest, "..");
   mkdirSync(parent, { recursive: true });
   const temp = `${dest}.${randomUUID()}.tmp`;
@@ -68,6 +57,13 @@ function copyCodeDir(src: string, dest: string): void {
   }
 }
 
+/** 应用的代码目录在助手能写的地方，删也要照沙箱的规矩 */
+async function removeCodeDir(home: string, dir: string): Promise<void> {
+  const sandbox = sandboxFor(home);
+  if (sandbox.kind === "container") await sandbox.remove(dir);
+  else rmSync(dir, { recursive: true, force: true });
+}
+
 function runSetupCommand(
   runtime: HobRuntime,
   rec: AppRecord,
@@ -93,11 +89,10 @@ function runSetupCommand(
   return new Promise((resolve) => {
     let settled = false;
     const tail: string[] = [];
-    const child = spawn(resolvePosixShell({ env }), ["-c", command], {
+    const child = sandboxFor(runtime.home).spawn(resolvePosixShell({ env }), ["-c", command], {
       cwd: codeDir,
       env,
-      detached: process.platform !== "win32",
-      stdio: ["ignore", "pipe", "pipe"],
+      detached: true,
     });
     const timer = setTimeout(() => {
       if (settled) return;
@@ -114,8 +109,8 @@ function runSetupCommand(
       if (tail.length > 20) tail.shift();
       runtime.apps.pushLog(rec, clean, err);
     };
-    pipeSetupLines(child.stdout, (line) => record(line, false));
-    pipeSetupLines(child.stderr, (line) => record(line, true));
+    pipeLines(child.stdout, (line) => record(line, false));
+    pipeLines(child.stderr, (line) => record(line, true));
     child.on("error", (error) => {
       if (settled) return;
       settled = true;
@@ -139,7 +134,7 @@ function runSetupCommand(
   });
 }
 
-export async function verifyStarted(runtime: HobRuntime, rec: AppRecord, child: ChildProcess | undefined): Promise<{ ok: true } | { ok: false; error: string }> {
+export async function verifyStarted(runtime: HobRuntime, rec: AppRecord, child: SandboxChild | undefined): Promise<{ ok: true } | { ok: false; error: string }> {
   if (!child) return { ok: true };
   if (rec.web) {
     const up = await runtime.apps.waitReady(rec.id, child);
@@ -386,7 +381,7 @@ export async function installAppFromDir(
   const recId = runtime.apps.uniqueId(manifest.id);
   const { nextConfig: config, secretChanges } = computeAppConfigUpdate(
     runtime.home,
-    { id: recId, dir: options.dir },
+    { id: recId, assistantId: assistant.id, dir: options.dir },
     { config: options.values ?? {} },
     { schema: manifest.config ?? {} },
   );
@@ -415,16 +410,16 @@ export async function installAppFromDir(
     createdAt: now,
   };
 
-  copyCodeDir(options.dir, codeDir);
+  await copyCodeDir(runtime.home, options.dir, codeDir);
   try {
-    mkdirSync(dataDir, { recursive: true });
+    ensureWorkDir(runtime.home, dataDir);
     applySecretChanges(runtime.home, secretChanges);
     runtime.apps.save(rec);
   } catch (error) {
     for (const change of secretChanges) {
       try { writeSecret(runtime.home, change.key, change.before ?? ""); } catch { /* 清理失败不覆盖原错误 */ }
     }
-    rmSync(codeDir, { recursive: true, force: true });
+    await removeCodeDir(runtime.home, codeDir);
     throw error;
   }
 
@@ -510,10 +505,10 @@ export async function installMarketApp(
   });
 }
 
-function pruneOldVersions(codeRoot: string, keepVersions: Set<string>): void {
+async function pruneOldVersions(home: string, codeRoot: string, keepVersions: Set<string>): Promise<void> {
   for (const name of listSubdirs(codeRoot, { followSymlinks: false })) {
     if (keepVersions.has(name)) continue;
-    rmSync(join(codeRoot, name), { recursive: true, force: true });
+    await removeCodeDir(home, join(codeRoot, name));
   }
 }
 
@@ -560,8 +555,8 @@ export async function updateMarketApp(
   const codeRoot = assistantAppCodeDir(runtime.home, rec.assistantId, rec.id);
   const newCodeDir = join(codeRoot, manifest.version);
   const dataDir = assistantAppDataDir(runtime.home, rec.assistantId, rec.id);
-  mkdirSync(dataDir, { recursive: true });
-  copyCodeDir(entry.path, newCodeDir);
+  ensureWorkDir(runtime.home, dataDir);
+  await copyCodeDir(runtime.home, entry.path, newCodeDir);
 
   if (manifest.setup) {
     const setupResult = await runSetupCommand(
@@ -577,7 +572,7 @@ export async function updateMarketApp(
       },
     );
     if (!setupResult.ok) {
-      rmSync(newCodeDir, { recursive: true, force: true });
+      await removeCodeDir(runtime.home, newCodeDir);
       rec.source = { ...rec.source, updateError: setupResult.error };
       runtime.apps.save(rec);
       throw new Error(setupResult.error);
@@ -640,7 +635,7 @@ export async function updateMarketApp(
       else delete rec.config;
       rec.source = { ...snapshot.source, updateError: startError };
       runtime.apps.save(rec);
-      rmSync(newCodeDir, { recursive: true, force: true });
+      await removeCodeDir(runtime.home, newCodeDir);
       try {
         const oldChild = await runtime.apps.run(rec);
         await verifyStarted(runtime, rec, oldChild);
@@ -651,7 +646,7 @@ export async function updateMarketApp(
     runtime.apps.save(rec);
   }
 
-  pruneOldVersions(codeRoot, new Set([manifest.version, snapshot.source.version]));
+  await pruneOldVersions(runtime.home, codeRoot, new Set([manifest.version, snapshot.source.version]));
   runtime.appUpdates.refresh();
   return { app: runtime.apps.summary(rec) };
 }
@@ -668,7 +663,7 @@ export async function rollbackMarketApp(runtime: HobRuntime, id: string): Promis
   if (!existsSync(join(prevDir, "app.json"))) {
     throw new Error(`上一个版本（${prevVersion}）的代码目录已不存在`);
   }
-  const manifest = parseAppManifest(JSON.parse(readFileSync(join(prevDir, "app.json"), "utf8")), prevDir);
+  const manifest = parseAppManifest(JSON.parse(readInside(runtime.home, join(prevDir, "app.json")).toString()), prevDir);
   const wasRunning = rec.running;
   const abandonedVersion = rec.source.version;
 
@@ -691,7 +686,7 @@ export async function rollbackMarketApp(runtime: HobRuntime, id: string): Promis
   runtime.apps.save(rec);
 
   if (abandonedVersion !== manifest.version) {
-    rmSync(join(codeRoot, abandonedVersion), { recursive: true, force: true });
+    await removeCodeDir(runtime.home, join(codeRoot, abandonedVersion));
   }
   if (wasRunning) {
     try {

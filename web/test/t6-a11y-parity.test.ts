@@ -76,7 +76,7 @@ describe("505 T6 让读屏结果与画面一致 (C18–C23)", () => {
     }
   }, TIMEOUT);
 
-  it("C19: 搜索框、外观6组、设置字段、思考档、密码库更多、应用复制与头像22格均有清晰唯一AX名", async () => {
+  it("C19: 搜索框、外观6组、设置字段、思考档、密码页、应用复制与头像22格均有清晰唯一AX名", async () => {
     for (const lang of ["zh-CN", "en"] as const) {
       // 1. 知识库、市场、收藏搜索框
       for (const route of [
@@ -137,7 +137,7 @@ describe("505 T6 让读屏结果与画面一致 (C18–C23)", () => {
       }
     }
 
-    // 4. 通用设置（称呼/语言/其他/不走代理）、图像生成、Webhook、思考档、应用复制、密码库更多
+    // 4. 通用设置（称呼/语言/其他/不走代理）、图像生成、Webhook、思考档、应用复制、密码页
     {
       const { context, page } = await openPage(`${base}/?mock=1&scene=s1&lang=zh-CN#/settings/general`, { viewport: { width: 1440, height: 900 }, locale: "zh-CN" });
       try {
@@ -196,14 +196,14 @@ describe("505 T6 让读屏结果与画面一致 (C18–C23)", () => {
         const form = page.locator(".wh-form").first();
         await form.waitFor();
         const spinSnap = await form.locator('input[type="number"]').ariaSnapshot();
-        expect(spinSnap).toContain("同时没做完的任务最多几个");
+        expect(spinSnap).toContain("未完成任务数上限");
         const rgNames = await form.locator('[role="radiogroup"]').evaluateAll((els) =>
           els.map((el) => {
             const by = el.getAttribute("aria-labelledby");
             return by ? document.getElementById(by)?.textContent?.trim() ?? "" : "";
           }),
         );
-        expect(rgNames).toEqual(["收到以后做什么", "发送方怎么证明身份"]);
+        expect(rgNames).toEqual(["收到后的操作", "发送方身份验证"]);
       } finally {
         await context.close();
       }
@@ -224,18 +224,15 @@ describe("505 T6 让读屏结果与画面一致 (C18–C23)", () => {
     }
 
     {
-      const { context, page } = await openPage(`${base}/?mock=1&scene=s1&lang=zh-CN#/plugins/vault`, { viewport: { width: 1440, height: 900 }, locale: "zh-CN" });
+      const { context, page } = await openPage(`${base}/?mock=1&scene=s1&lang=zh-CN#/settings/passwords`, { viewport: { width: 1440, height: 900 }, locale: "zh-CN" });
       try {
-        const search = page.locator(".plugin-login-search input");
-        await search.waitFor();
-        expect(await search.getAttribute("aria-label")).toBe("搜索名称、用户名或网址");
-        const moreBtns = page.locator(".plugin-login-row button.hob-icon-btn");
-        await moreBtns.first().waitFor();
-        const count = await moreBtns.count();
-        expect(count).toBeGreaterThanOrEqual(6);
-        const labels = await moreBtns.evaluateAll((els) => els.map((el) => el.getAttribute("aria-label")?.trim() ?? ""));
-        for (const lbl of labels) expect(lbl).toMatch(/^更多：.+/);
-        expect(new Set(labels).size).toBe(labels.length);
+        await page.getByRole("textbox", { name: "搜索名称、用户名或网址" }).waitFor();
+        const rows = page.locator("button.pw-row");
+        await rows.first().waitFor();
+        const names = (await Promise.all((await rows.all()).map((row) => row.ariaSnapshot()))).map((name) => name.trim());
+        expect(names.length).toBeGreaterThanOrEqual(6);
+        for (const name of names) expect(name).toMatch(/^- button ".+"$/);
+        expect(new Set(names).size).toBe(names.length);
       } finally {
         await context.close();
       }
@@ -476,7 +473,7 @@ describe("505 T6 让读屏结果与画面一致 (C18–C23)", () => {
       try {
         const empty = page.locator(".app-stats-empty");
         await empty.waitFor();
-        expect((await empty.textContent())?.trim()).toBe("还没有人访问过");
+        expect((await empty.textContent())?.trim()).toBe("暂无访问记录");
       } finally {
         await context.close();
       }

@@ -1,7 +1,9 @@
+import type { SharedModel, SignUp } from "../../shared/accounts.ts";
 import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { dataDoc, type DataDoc } from "./db.ts";
 import { avatarSeriesDirName } from "../../shared/avatar-series.ts";
 import { isValidTopicId } from "./place.ts";
 import { hashPassword, isPasswordHash } from "./password.ts";
@@ -20,6 +22,24 @@ export interface HobConfig {
   passwordHash: string;
   cookieSecret: string;
   apps: AppsConfig;
+  /** 有这一段就是多用户 */
+  multiUser?: MultiUserConfig;
+}
+
+/** 多用户（见 docs/architecture.md「多用户」）。原来那个人成为主人，用 ownerEmail 和原来的密码登录。 */
+export interface MultiUserConfig {
+  /** 浏览器打开 Hob 用的地址，只有协议和主机，例如 https://hob.example.com */
+  url: string;
+  ownerEmail: string;
+  /** 谁能注册，见 shared/accounts.ts；没写就是 closed。不认识的值原样留着，只有 open 算开放 */
+  signUp?: SignUp;
+  /** 主人的哪些模型给大家用（auth/sharing.ts） */
+  sharedModels?: SharedModel[];
+  /** 主人的联网搜索给没有自己配的人用（auth/shared-search.ts） */
+  sharedSearch?: boolean;
+  /** 主人的图像生成、知识库语义检索给没有自己配的人用（auth/shared-services.ts） */
+  sharedImage?: boolean;
+  sharedEmbedding?: boolean;
 }
 
 /**
@@ -83,11 +103,6 @@ export function kiokuDir(home: string): string {
   return memoryProviderDir(home, "kioku");
 }
 
-/** 这个助手的应用：apps.json，一个数组（应用目录在用户指定的地方，这里只记元数据和运行状态）。 */
-export function assistantAppsPath(home: string, id: string): string {
-  return join(assistantDir(home, id), "apps.json");
-}
-
 /** 一个助手的目录。 */
 export function assistantDir(home: string, id: string): string {
   return join(home, "assistants", id);
@@ -119,7 +134,7 @@ export function assistantJobsDir(home: string, id: string): string {
 }
 
 /** 这个助手自己的上传、生图、页面、截图。 */
-export function assistantFilesDir(home: string, id: string, kind?: "uploads" | "images" | "pages" | "screenshots" | "sent"): string {
+export function assistantFilesDir(home: string, id: string, kind?: "uploads" | "images" | "pages" | "screenshots" | "sent" | "computers"): string {
   return kind ? join(assistantDir(home, id), "files", kind) : join(assistantDir(home, id), "files");
 }
 
@@ -143,9 +158,9 @@ export function groupFilesDir(home: string, gid: string, kind?: "uploads" | "ima
   return kind ? join(groupDir(home, gid), "files", kind) : join(groupDir(home, gid), "files");
 }
 
-/** 这个助手单聊里的待办：一份 json。 */
-export function assistantTodosPath(home: string, id: string): string {
-  return join(assistantDir(home, id), "todos.json");
+/** 这个助手单聊里的待办。 */
+export function assistantTodos(home: string, id: string): DataDoc {
+  return dataDoc(home, `assistants/${id}/todos.json`);
 }
 
 /** 这个助手的话题根目录：一个话题一个目录。 */
@@ -159,9 +174,9 @@ export function assistantTopicDir(home: string, id: string, tid: string): string
   return join(assistantTopicsDir(home, id), tid);
 }
 
-/** 这个助手话题里的待办：一份 json。 */
-export function assistantTopicTodosPath(home: string, id: string, tid: string): string {
-  return join(assistantTopicDir(home, id, tid), "todos.json");
+/** 这个助手话题里的待办。 */
+export function assistantTopicTodos(home: string, id: string, tid: string): DataDoc {
+  return dataDoc(home, `assistants/${id}/topics/${tid}/todos.json`);
 }
 
 export function assistantTopicFile(home: string, id: string, tid: string): string {
@@ -176,13 +191,9 @@ export function assistantTopicRuleOverridesPath(home: string, id: string, tid: s
   return join(assistantTopicDir(home, id, tid), "rule-overrides.json");
 }
 
-export function assistantTopicRouterPath(home: string, id: string, tid: string): string {
-  return join(assistantTopicDir(home, id, tid), "router.jsonl");
-}
-
-/** 这个群（话题）的待办：一份 json，群里的人共用。 */
-export function groupTodosPath(home: string, gid: string): string {
-  return join(groupDir(home, gid), "todos.json");
+/** 这个群（话题）的待办，群里的人共用。 */
+export function groupTodos(home: string, gid: string): DataDoc {
+  return dataDoc(home, `groups/${gid}/todos.json`);
 }
 
 /** 归档群的地方：一个群一个目录，目录名是 <gid>-<归档时间>。 */
@@ -217,10 +228,6 @@ export function movesFile(home: string): string {
   return join(systemDir(home), "moves.json");
 }
 
-/** 云桌面屏幕元数据注册表（HOB_HOME/system/desktop-screens.json）。 */
-export function desktopScreensPath(home: string): string {
-  return join(systemDir(home), "desktop-screens.json");
-}
 
 export function layoutFile(home: string): string {
   return join(home, "layout.json");
@@ -271,7 +278,7 @@ export function loadConfig(home: string, env: NodeJS.ProcessEnv = process.env): 
     passwordHash,
     cookieSecret:
       typeof stored.cookieSecret === "string" && stored.cookieSecret ? stored.cookieSecret : randomBytes(32).toString("hex"),
-    apps: parseAppsConfig(stored.apps, env),
+    ...parseMultiUserAndApps(stored, env),
   };
   if (needWrite) writeConfig(home, config);
   return config;
@@ -284,6 +291,44 @@ function hasLegacyModelKeys(home: string): boolean {
   } catch {
     return false;
   }
+}
+
+/** 多用户和应用地址要一起看：多用户时应用地址里还要写明是谁的。 */
+export function parseMultiUserAndApps(stored: Record<string, unknown>, env: NodeJS.ProcessEnv = process.env): Pick<HobConfig, "apps" | "multiUser"> {
+  const apps = parseAppsConfig(stored.apps, env);
+  const file = (stored.multiUser && typeof stored.multiUser === "object" ? stored.multiUser : undefined) as Partial<MultiUserConfig> | undefined;
+  const wanted = env.HOB_MULTI_USER?.trim();
+  if (wanted ? !["1", "true"].includes(wanted) : !file) {
+    if (apps.url?.includes("{user}")) throw new Error("apps.url 里的 {user} 仅在启用多用户时可用。");
+    return { apps };
+  }
+  const url = (env.HOB_PUBLIC_URL?.trim() || file?.url || "").replace(/\/$/, "");
+  const parsed = URL.parse(url);
+  if (!parsed || !["http:", "https:"].includes(parsed.protocol) || parsed.origin !== url) {
+    throw new Error(`启用多用户需要填写浏览器访问 Hob 的地址（HOB_PUBLIC_URL，或 config.json 的 multiUser.url），仅包含协议和主机，例如 https://hob.example.com。当前值：${url || "未填写"}`);
+  }
+  const ownerEmail = (env.HOB_OWNER_EMAIL?.trim() || file?.ownerEmail || "").toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(ownerEmail)) throw new Error(`启用多用户需要填写服务所有者的登录邮箱（HOB_OWNER_EMAIL，或 config.json 的 multiUser.ownerEmail）。当前值：${ownerEmail || "未填写"}`);
+  if (apps.sameOrigin) throw new Error("多用户时应用不能和 Hob 用同一个地址（apps.sameOrigin）：应用将能读取其他用户的数据。请改用 apps.url，例如：https://{app}--{user}.apps.example.net");
+  if (apps.url) checkMultiUserAppsUrl(apps.url, parsed.hostname);
+  // 不认识的键原样留着，写回去时不丢
+  const { sharedModels, sharedSearch, sharedImage, sharedEmbedding, ...kept } = file ?? {};
+  return { apps: { ...apps, port: false }, multiUser: {
+    ...kept, url, ownerEmail,
+    ...(Array.isArray(sharedModels) ? { sharedModels } : {}),
+    ...(typeof sharedSearch === "boolean" ? { sharedSearch } : {}),
+    ...(typeof sharedImage === "boolean" ? { sharedImage } : {}),
+    ...(typeof sharedEmbedding === "boolean" ? { sharedEmbedding } : {}),
+  } };
+}
+
+/** 多用户时每个人的每个应用一个主机名，不能放在 Hob 自己的主机名上。 */
+function checkMultiUserAppsUrl(url: string, hobHost: string): void {
+  const hint = "写法例：https://{app}--{user}.apps.example.net";
+  const host = url.replace(/^https?:\/\//, "").split("/")[0]!;
+  if (url.split("{user}").length !== 2 || !host.includes("{user}") || !url.includes("{app}")) throw new Error(`多用户时 apps.url 的主机名必须包含 {app} 和 {user} 各一个。${hint}。当前值：${url}`);
+  if (/\}\{/.test(host)) throw new Error(`apps.url 的 {app} 和 {user} 必须以 -- 或点分隔。${hint}。当前值：${url}`);
+  if (host.replace(/:\d+$/, "").toLowerCase().endsWith(`.${hobHost}`)) throw new Error(`应用不能放在 Hob 自己主机名（${hobHost}）的子域名下，否则应用可以向 Hob 写入 Cookie。请更换域名。${hint}`);
 }
 
 /** apps 段：文件里的值，环境变量 HOB_APPS_* 优先；写错了就不启动，并说清哪一项、怎么写。 */
@@ -300,7 +345,7 @@ export function parseAppsConfig(stored: unknown, env: NodeJS.ProcessEnv = proces
   const sameOrigin = envSame !== undefined && envSame !== "" ? ["1", "true"].includes(envSame) : file.sameOrigin === true;
   const url = (env.HOB_APPS_URL?.trim() || (typeof file.url === "string" ? file.url.trim() : "")) || undefined;
   if (sameOrigin) return { ...(port !== undefined ? { port } : {}), sameOrigin: true };
-  if (url) checkAppsUrl(url);
+  if (url) checkAppsUrl(url.replace("{user}", "u"));
   return { ...(port !== undefined ? { port } : {}), ...(url ? { url } : {}), sameOrigin: false };
 }
 
@@ -329,13 +374,14 @@ export function writeConfig(home: string, config: HobConfig): void {
     passwordHash: config.passwordHash,
     cookieSecret: config.cookieSecret,
     apps: config.apps,
+    ...(config.multiUser ? { multiUser: config.multiUser } : {}),
   };
   writeAtomic(join(systemDir(home), CONFIG_FILE), `${JSON.stringify(out, null, 2)}\n`);
 }
 
-/** 改密码：写回 config.json。 */
+/** 改密码：写回 config.json。签名密钥一起换，已经登录的设备都要重新登录。 */
 export function setPassword(home: string, config: HobConfig, password: string): HobConfig {
-  const next: HobConfig = { ...config, passwordHash: hashPassword(password) };
+  const next: HobConfig = { ...config, passwordHash: hashPassword(password), cookieSecret: randomBytes(32).toString("hex") };
   writeConfig(home, next);
   return next;
 }

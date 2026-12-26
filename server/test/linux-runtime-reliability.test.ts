@@ -1,3 +1,5 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { createServer, type AddressInfo } from "node:net";
@@ -122,6 +124,31 @@ describe("hob.lock 原子锁与陈旧锁清理", () => {
       lock1.release();
     }
     expect(existsSync(stalePath)).toBe(false);
+  });
+
+  it("被强杀以后照样能再启动，留下的进程号已经是别的进程、或者正好是自己的也一样", async () => {
+    const home = makeIsolatedHome("hob-lock-killed-");
+    const source = new URL("../src/backup-restore.ts", import.meta.url).href;
+    const holder = spawn(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+      const { claimHobLock } = await import(${JSON.stringify(source)});
+      claimHobLock(${JSON.stringify(home)}, 34567); console.log("ok"); setInterval(() => {}, 1000);`], { stdio: ["ignore", "pipe", "inherit"] });
+    await once(holder.stdout, "data");
+    expect(checkHobRunning(home)).toMatchObject({ running: true, pid: holder.pid, port: 34567 });
+    expect(() => claimHobLock(home, 1)).toThrow(/Hob 已在运行.*34567/);
+    holder.kill("SIGKILL");
+    await once(holder, "exit");
+
+    // 容器重开以后进程号从头编：记着的号可能是 1 号进程，也可能就是新的 Hob 自己
+    for (const pid of [1, process.pid]) {
+      writeFileSync(hobLockPath(home), JSON.stringify({ pid, port: 34567, held: true }));
+      expect(checkHobRunning(home)).toEqual({ running: false });
+      claimHobLock(home, 1).release();
+    }
+    // 老版本留下的，没有 held
+    writeFileSync(hobLockPath(home), JSON.stringify({ pid: process.pid, port: 34567 }));
+    claimHobLock(home, 1).release();
+    writeFileSync(hobLockPath(home), JSON.stringify({ pid: 1, port: 34567 }));
+    expect(() => claimHobLock(home, 1)).toThrow(/Hob 已在运行/);
   });
 });
 

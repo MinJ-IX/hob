@@ -1,13 +1,14 @@
 import * as fs from "node:fs";
-import { syncBuiltinESMExports } from "node:module";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { userDb } from "../src/db.ts";
 import { describe, expect, it, vi } from "vitest";
 import { Store } from "../src/store.ts";
 import { SettingsStore } from "../src/settings.ts";
 import { makeHob } from "./helpers.ts";
-import { cronToChinese } from "../src/cron-text.ts";
+import { cronToChinese } from "../../shared/cron-text.ts";
 import { createApp } from "../src/http.ts";
+import { existsSync, readFileSync, writeFileSync } from "./stored-files.ts";
 
 describe("store", () => {
   it("原子写和读回", () => {
@@ -43,54 +44,6 @@ describe("store", () => {
     }
   });
 
-  it("坏规则报出路径并保留原文件", () => {
-    const hob = makeHob();
-    try {
-      const rules = join(hob.home, "assistants", "hob", "rules.json");
-      writeFileSync(rules, "{坏掉的");
-      expect(() => hob.runtime.store.rules("hob")).toThrow(rules);
-    } finally {
-      hob.close();
-    }
-  });
-
-  it("坏设置报错并保留原文件", () => {
-    const hob = makeHob();
-    try {
-      const file = join(hob.home, "system", "settings.json");
-      writeFileSync(file, "{坏掉的");
-      expect(() => new SettingsStore(hob.home)).toThrow(file);
-      expect(readFileSync(file, "utf8")).toBe("{坏掉的");
-    } finally { hob.close(); }
-  });
-
-  it("审批和定时更新只写一次，失败保留原记录", () => {
-    const hob = makeHob();
-    try {
-      const approval = { id: "q-atomic", assistantId: "hob", title: "测试", options: [], status: "pending" as const, source: "router" as const, createdAt: new Date().toISOString() };
-      const routine = { id: "r-atomic", assistantId: "hob", name: "测试", instruction: "测试", schedules: [], active: true, createdAt: new Date().toISOString(), runs: [] };
-      const store = hob.runtime.store;
-      for (const [file, save] of [
-        ["approvals.json", () => store.saveApproval(approval)],
-        ["routines.json", () => store.saveRoutine(routine)],
-      ] as const) {
-        save();
-        const target = join(hob.home, "assistants", "hob", file);
-        const original = fs.default.renameSync;
-        let count = 0;
-        fs.default.renameSync = ((from, to) => { if (String(to) === target && ++count === 1) throw new Error("注入写入失败"); return original(from, to); }) as typeof fs.renameSync;
-        syncBuiltinESMExports();
-        try { expect(save).toThrow("注入写入失败"); } finally { fs.default.renameSync = original; syncBuiltinESMExports(); }
-        expect(JSON.parse(readFileSync(target, "utf8"))).toHaveLength(1);
-        count = 0;
-        fs.default.renameSync = ((from, to) => { if (String(to) === target) count++; return original(from, to); }) as typeof fs.renameSync;
-        syncBuiltinESMExports();
-        try { save(); } finally { fs.default.renameSync = original; syncBuiltinESMExports(); }
-        expect(count).toBe(1);
-      }
-    } finally { hob.close(); }
-  });
-
   it("损坏的单个任务跳过并记录路径；老的待办文件在磁盘上也不报错", () => {
     const hob = makeHob();
     try {
@@ -100,9 +53,10 @@ describe("store", () => {
       const job = join(hob.home, "assistants", "hob", "jobs", "bad", "job.json");
       mkdirSync(join(hob.home, "groups", group.id, "projects"), { recursive: true });
       mkdirSync(join(hob.home, "assistants", "hob", "jobs", "bad"), { recursive: true });
-      writeFileSync(legacy, "{坏掉");
-      writeFileSync(job, "{坏掉");
+      fs.writeFileSync(legacy, "{坏掉");
+      fs.writeFileSync(job, "{坏掉");
       const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+      new Store(hob.home).init();
       expect(hob.runtime.store.jobs()).toEqual([]);
       expect(errors.mock.calls.flat().map(String).join("\n")).toContain(job);
       expect(errors.mock.calls.flat().map(String).join("\n")).not.toContain(legacy);
@@ -111,46 +65,33 @@ describe("store", () => {
     } finally { hob.close(); }
   });
 
-  it("跨助手转移审批时清理旧文件失败仍读取新记录", () => {
+  it("跨助手转移审批中途失败：整件事不算，原来那条还在", () => {
     const hob = makeHob();
     try {
       const store = hob.runtime.store;
       store.saveAssistant({ ...store.assistant("hob")!, id: "other", name: "其他", primary: false });
       const approval = { id: "q-move", assistantId: "other", title: "旧", options: [], status: "pending" as const, source: "router" as const, createdAt: new Date().toISOString() };
       store.saveApproval(approval);
-      const original = fs.default.renameSync;
-      const oldPath = join(hob.home, "assistants", "other", "approvals.json");
-      fs.default.renameSync = ((from, to) => { if (String(to) === oldPath) throw new Error("旧文件清理失败"); return original(from, to); }) as typeof fs.renameSync;
-      syncBuiltinESMExports();
-      try { expect(() => store.saveApproval({ ...approval, assistantId: "hob", title: "新" })).toThrow("旧文件清理失败"); }
-      finally { fs.default.renameSync = original; syncBuiltinESMExports(); }
+      const remove = vi.spyOn(userDb(hob.home), "removeItem").mockImplementation(() => { throw new Error("写入失败"); });
+      try { expect(() => store.saveApproval({ ...approval, assistantId: "hob", title: "新" })).toThrow("写入失败"); }
+      finally { remove.mockRestore(); }
+      expect(store.approvals().filter((item) => item.id === approval.id)).toEqual([approval]);
+      store.saveApproval({ ...approval, assistantId: "hob", title: "新" });
       expect(store.approvals().filter((item) => item.id === approval.id)).toEqual([expect.objectContaining({ title: "新", assistantId: "hob" })]);
     } finally { hob.close(); }
   });
 
-  it("启动前检查助手与群的规则文件并保留损坏内容", () => {
-    const hob = makeHob();
-    try {
-      const file = join(hob.home, "assistants", "hob", "rules.json");
-      writeFileSync(file, "{损坏");
-      expect(() => hob.runtime.store.validate()).toThrow(file);
-      expect(readFileSync(file, "utf8")).toBe("{损坏");
-    } finally { hob.close(); }
-  });
-
-  it("启动前检查归档助手档案和知识库索引", () => {
-    const hob = makeHob();
-    try {
-      const archive = join(hob.home, "archive", "assistants", "old", "profile.json");
-      mkdirSync(join(hob.home, "archive", "assistants", "old"), { recursive: true });
-      writeFileSync(archive, "{坏掉");
-      expect(() => hob.runtime.store.validate()).toThrow(archive);
-      writeFileSync(archive, "{}");
-      const knowledge = join(hob.home, "knowledge", "entries.json");
-      mkdirSync(join(hob.home, "knowledge"), { recursive: true });
-      writeFileSync(knowledge, "{坏掉");
-      expect(() => hob.runtime.store.validate()).toThrow(knowledge);
-    } finally { hob.close(); }
+  it("升级时旧文件是坏的：停下来说清是哪个文件，文件原样留着", () => {
+    for (const path of ["system/settings.json", "assistants/hob/rules.json", "archive/assistants/old/profile.json", "knowledge/entries.json"]) {
+      const hob = makeHob();
+      try {
+        const file = join(hob.home, path);
+        mkdirSync(dirname(file), { recursive: true });
+        fs.writeFileSync(file, "{坏掉的");
+        expect(() => new Store(hob.home).init()).toThrow(file);
+        expect(fs.readFileSync(file, "utf8")).toBe("{坏掉的");
+      } finally { hob.close(); }
+    }
   });
 
   it("首次启动只建一个主助手", () => {
@@ -219,7 +160,7 @@ describe("登录和接口鉴权", () => {
         body: JSON.stringify({ password: "nope" }),
       });
       expect(bad.status).toBe(401);
-      expect(await bad.json()).toEqual({ error: "密码不正确" });
+      expect(await bad.json()).toEqual({ error: "密码不正确", code: "auth.wrong_password" });
 
       const good = await app.request("/api/login", {
         method: "POST",
@@ -247,7 +188,7 @@ describe("登录和接口鉴权", () => {
 
 describe("配置", () => {
   it("密码为空时拒绝启动并说清原因；明文密码转成哈希写回", async () => {
-    const { mkdtempSync, rmSync, readFileSync } = await import("node:fs");
+    const { mkdtempSync, rmSync } = await import("node:fs");
     const { tmpdir } = await import("node:os");
     const { loadConfig } = await import("../src/config.ts");
     const { verifyPassword } = await import("../src/password.ts");
@@ -286,7 +227,7 @@ describe("配置", () => {
   });
 
   it("设置里的时区默认系统时区，写错时拒绝启动", async () => {
-    const { mkdtempSync, rmSync, readFileSync, writeFileSync } = await import("node:fs");
+    const { mkdtempSync, rmSync } = await import("node:fs");
     const { tmpdir } = await import("node:os");
     const { SettingsStore } = await import("../src/settings.ts");
     const home = mkdtempSync(join(tmpdir(), "hob-set-"));
@@ -304,7 +245,7 @@ describe("配置", () => {
   });
 
   it("模型：没有服务商时名单是空的；config.json 里的旧字段搬走并从文件里删掉", async () => {
-    const { mkdtempSync, rmSync, readFileSync, writeFileSync } = await import("node:fs");
+    const { mkdtempSync, rmSync } = await import("node:fs");
     const { tmpdir } = await import("node:os");
     const { loadConfig } = await import("../src/config.ts");
     const { readLegacyModels, SettingsStore } = await import("../src/settings.ts");
@@ -341,7 +282,7 @@ describe("配置", () => {
   });
 
   it("已有 settings.json 但没有 models 节：搬来的模型马上落盘，重启后还在", async () => {
-    const { mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
+    const { mkdtempSync, rmSync } = await import("node:fs");
     const { tmpdir } = await import("node:os");
     const { SettingsStore } = await import("../src/settings.ts");
     const home = mkdtempSync(join(tmpdir(), "hob-set-"));
@@ -364,7 +305,7 @@ describe("配置", () => {
   });
 
   it("旧 config.json 里的 theme/timezone/maxJobs/routerStallMs 搬到 settings.json", async () => {
-    const { mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
+    const { mkdtempSync, rmSync } = await import("node:fs");
     const { tmpdir } = await import("node:os");
     const { SettingsStore } = await import("../src/settings.ts");
     const home = mkdtempSync(join(tmpdir(), "hob-set-"));

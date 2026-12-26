@@ -3,33 +3,36 @@ import type { AddressInfo } from "node:net";
 import type { Duplex } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
-import { engineDir, loadConfig, resolveHome } from "./config.ts";
+import { engineDir, loadConfig, resolveHome, type HobConfig } from "./config.ts";
+import { openHosted } from "./hosted.ts";
+import { attachRemote, closeRemote } from "./db-remote.ts";
 import { createApp, crossOrigin } from "./http.ts";
 import { watchWebRelease } from "./web-release.ts";
 import { appsResponse } from "./apps-serve.ts";
 import { applyPendingRestore, checkHobRunning, claimHobLock, formatHobRunningStartupError } from "./backup-restore.ts";
 import { prepareHome } from "./layout.ts";
+import { COMPUTER_LINK_PATH } from "./computers/routes.ts";
 import { createDesktopUpgrade } from "./desktop-control.ts";
-import { stopPasskeySessions } from "./passkey.ts";
-import { stopBrowserUiMonitors } from "./desktop-browser-ui.ts";
 import { createEventsUpgrade } from "./events-ws.ts";
 import { PiHost } from "./pi.ts";
+import { startRuntime, stopRuntime } from "./lifecycle.ts";
 import { createRuntime, type HobRuntime } from "./runtime.ts";
-import { generalSkillsDir, syncGeneralIndex } from "./skills.ts";
+import { sandboxProblem } from "./sandbox/index.ts";
+import { guardHostPrograms } from "./sandbox/workspace.ts";
 import { ensurePlaywrightCli } from "./playwright-cli.ts";
-import { readLegacyModels } from "./settings.ts";
-import { releaseIdleTodosAtStartup } from "./todos.ts";
-import { seedBuiltinVault, seedDefaultPlugins } from "./dev-team.ts";
-import { retirePluginCards } from "./actions.ts";
-import { t } from "../../shared/i18n.ts";
+import { readLegacyModels, type LegacyModels } from "./settings.ts";
 
 export interface StartOptions {
   home?: string;
   port?: number;
   pi?: PiHost;
+  /** 多用户时每个人一个（测试注入假模型）。 */
+  createPi?: (home: string) => PiHost;
   webDir?: string;
   /** 关闭 HTTP 服务器时等待活动连接自然结束的宽限毫秒数，超时后强制断开残余连接。 */
   closeGraceMs?: number;
+  /** 多用户要有沙箱才能打开：返回原因就是还不行。 */
+  sandboxProblem?: () => Promise<string | undefined>;
 }
 
 export interface HobServer {
@@ -39,6 +42,7 @@ export interface HobServer {
 }
 
 const DEFAULT_CLOSE_GRACE_MS = 1_500;
+const DEFAULT_WEB_DIR = fileURLToPath(new URL("../../dist/web", import.meta.url));
 
 /** 停止 HTTP 服务器并及时回收 Keep-Alive 与残余长连接，避免停服超时触发 SIGKILL。 */
 async function closeHttpServer(srv: ReturnType<typeof serve> | undefined, forceAfterMs = DEFAULT_CLOSE_GRACE_MS): Promise<void> {
@@ -111,6 +115,7 @@ export function attachWebSockets(server: ReturnType<typeof serve>, runtime: HobR
     try { pathname = new URL(req.url ?? "/", "http://localhost").pathname; } catch { /* 非法 URL 当未匹配处理 */ }
     if (pathname === "/api/events/ws") { events.handle(req, socket, head); return; }
     if (pathname === "/api/desktop/vnc") { desktop.handle(req, socket, head); return; }
+    if (pathname === COMPUTER_LINK_PATH) { runtime.computers.handle(req, socket, head); return; }
     socket.on("error", () => undefined);
     socket.write("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
     socket.destroy();
@@ -123,6 +128,61 @@ export function attachWebSockets(server: ReturnType<typeof serve>, runtime: HobR
   };
 }
 
+/** 多用户：一个端口，认出是谁再交给那个人自己的服务（见 gateway.ts）。 */
+async function startMultiUser(home: string, config: HobConfig, port: number, options: StartOptions & { legacyModels?: LegacyModels }): Promise<HobServer> {
+  // 账号库要多占约 60 MB 内存，单机不加载
+  const { openGateway } = await import("./gateway.ts");
+  const webDir = options.webDir ?? DEFAULT_WEB_DIR;
+  const hobLock = claimHobLock(home, port);
+  const stopping = new AbortController();
+  let gateway: Awaited<ReturnType<typeof openGateway>> | undefined;
+  let server: ReturnType<typeof serve> | undefined;
+  let hostedServer: ReturnType<typeof serve> | undefined;
+  let stopWebWatch: (() => void) | undefined;
+  let closing: Promise<void> | undefined;
+  const close = () => (closing ??= (async () => {
+    stopping.abort();
+    stopWebWatch?.();
+    gateway?.owner.update.stop();
+    gateway?.disconnect();
+    try {
+      await Promise.all([closeHttpServer(server, options.closeGraceMs), closeHttpServer(hostedServer, options.closeGraceMs)]);
+      await gateway?.close();
+    } finally {
+      await closeRemote().catch(() => undefined);
+      hobLock.release();
+    }
+  })());
+  try {
+    const hosted = openHosted();
+    const opened = gateway = await openGateway({
+      home, config, webDir, port, shutdownSignal: stopping.signal,
+      sandboxProblem: options.sandboxProblem ?? sandboxProblem,
+      ...(options.legacyModels ? { legacyModels: options.legacyModels } : {}),
+      ...(options.createPi ? { createPi: options.createPi } : {}),
+      ...(hosted ? { hosted } : {}),
+    });
+    opened.owner.update.start();
+    stopWebWatch = watchWebRelease(webDir, { onChange: (version) => opened.broadcast({ type: "web-update", version }) });
+    server = serve({ fetch: (request, env) => opened.fetch(request, env.incoming.socket.remoteAddress), port, hostname: config.host });
+    server.on("upgrade", opened.upgrade);
+    await waitServerListening(server, config.host, port);
+    const actualPort = port === 0 ? (server.address() as AddressInfo).port : port;
+    if (actualPort !== port) hobLock.updatePort(actualPort);
+    if (hosted?.listen) {
+      const { hostname, port, fetch } = hosted.listen;
+      hostedServer = serve({ fetch, port, hostname });
+      await waitServerListening(hostedServer, hostname, port).catch((error: Error) => {
+        throw new Error(`托管服务的端口没能监听 ${hostname}:${port}：${(error.cause as Error | undefined)?.message ?? error.message}`, { cause: error });
+      });
+    }
+    return { runtime: opened.owner, port: actualPort, close };
+  } catch (error) {
+    await close().catch(() => undefined);
+    throw error;
+  }
+}
+
 /** 起一个 Hob 进程内全部服务（HTTP + Router + 任务 + 定时）。试跑和测试都走这里。 */
 export async function startHob(options: StartOptions = {}): Promise<HobServer> {
   const home = options.home ?? resolveHome();
@@ -130,17 +190,28 @@ export async function startHob(options: StartOptions = {}): Promise<HobServer> {
   if (running.running) {
     throw new Error(formatHobRunningStartupError(home, running));
   }
+  guardHostPrograms(home);
+  let stopServing: (() => void) | undefined;
+  await attachRemote(home, "owner", () => {
+    console.error("这份数据已经被另一个 Hob 打开，这个进程停止服务。");
+    stopServing?.();
+  });
   // 待恢复内容必须在加载任何数据之前套用（boot.ts 调过时这里为幂等）
   applyPendingRestore(home);
   // 从 boot.ts 进来时已经迁过（幂等）；直接从 main 起的路径也补上
   prepareHome(home);
   ensurePlaywrightCli(engineDir(home));
   const env = process.env;
-  const pi = options.pi ?? new PiHost({ home, engineDir: engineDir(home) });
   // config.json 里的旧模型字段在 loadConfig 里被清掉，所以先读出来搬进设置
   const legacyModels = readLegacyModels(home);
   const config = loadConfig(home, env);
   const port = options.port ?? Number(env.HOB_PORT ?? config.port);
+  if (config.multiUser) {
+    const server = await startMultiUser(home, config, port, { ...options, ...(legacyModels ? { legacyModels } : {}) });
+    stopServing = () => void server.close().finally(() => process.exit(1));
+    return server;
+  }
+  const pi = options.pi ?? new PiHost({ home, engineDir: engineDir(home) });
   const runtime = createRuntime({
     home,
     config,
@@ -169,77 +240,40 @@ export async function startHob(options: StartOptions = {}): Promise<HobServer> {
       stopWebWatch?.();
       detachWebSockets?.();
       try {
-        runtime.backup.stop();
         runtime.update.stop();
-        runtime.pluginUpdates.stop();
-        runtime.cleanup.stop();
-        runtime.desktopEvents.stop();
-        runtime.desktopControl.dispose();
-        stopPasskeySessions(runtime);
-        stopBrowserUiMonitors(runtime);
-        runtime.routines.stop();
-        runtime.proactive.stop();
-        runtime.homeSuggestions.stop();
-        runtime.feed.stop();
-        runtime.scriptTools.close();
-        await runtime.apps.close();
-        runtime.jobs.disposeAll();
-        if (recordInterrupted) runtime.router.recordShutdownTurns();
-        runtime.router.disposeAll();
-        await runtime.memory.close();
-        await runtime.providerPlugins.close();
-        await runtime.plugins.close();
-        await closeHttpServer(server, closeGraceMs);
-        await closeHttpServer(appsServer, closeGraceMs);
-        await runtime.providers.beginShutdownAndDrain();
-        await runtime.pi.settleCredentialWrites();
+        await stopRuntime(runtime, {
+          recordInterrupted,
+          closeConnections: async () => {
+            await closeHttpServer(server, closeGraceMs);
+            await closeHttpServer(appsServer, closeGraceMs);
+          },
+        });
       } finally {
+        await closeRemote().catch(() => undefined);
         hobLock.release();
       }
     })();
     return shutdownPromise;
   };
+  stopServing = () => void shutdown(true).finally(() => process.exit(1));
 
   try {
-    seedBuiltinVault(runtime.plugins.store, id => retirePluginCards(runtime, id));
-    seedDefaultPlugins(runtime.plugins.store);
-    runtime.delegations.recovering = true;
-    // 通用技能目录里可能放着从别处来的技能：启动时给没登记的补上索引，之后改、删、回退都按索引走
-    syncGeneralIndex(generalSkillsDir(home));
-    runtime.jobs.recover();
-    runtime.desktopScreens.recover();
-    runtime.delegations.recover();
-    // 重启后插件那边挂着的请求没了：开着的表单卡作废（回调卡不靠它，照常能点）
-    const restarted = t("服务已重启，这项确认已失效，请让助手重新发起。");
-    for (const plugin of runtime.plugins.store.list()) retirePluginCards(runtime, plugin.id, restarted);
-    runtime.groups.recoverHandovers();
-    await runtime.router.recover();
-    // 重启后没有在跑的一轮（且不在等待自动续跑），任务按中断、转交按中断处理过了：手上没活的待办这时候收起
-    releaseIdleTodosAtStartup(runtime);
-    void runtime.plugins.start().catch(error => console.error("插件连接启动失败：", error));
-    runtime.routines.start();
-    runtime.proactive.start();
-    runtime.homeSuggestions.start();
-    runtime.feed.start();
-    runtime.jobs.startWatchdog();
-    runtime.desktopEvents.restart();
-    // 消耗统计第一次要扫一遍会话文件（几百 MB）：先异步跑起来，服务不等它
-    runtime.usage.warmup();
+    await startRuntime(runtime);
     // 版本检查只在真正启动服务时跑（启动查一次，之后每 6 小时查一次）
     runtime.update.start();
-    runtime.pluginUpdates.start();
-    runtime.backup.start();
-    runtime.cleanup.start();
 
-    const webDir = options.webDir ?? fileURLToPath(new URL("../../dist/web", import.meta.url));
+    const webDir = options.webDir ?? DEFAULT_WEB_DIR;
     const app = createApp(runtime, { webDir, home, shutdownSignal: shutdownController.signal });
     stopWebWatch = watchWebRelease(webDir, {
       onChange: (version) => runtime.bus.emit({ type: "web-update", version }),
     });
-    server = serve({ fetch: async (request, env) => (await appsResponse(runtime, request, "hob", env.incoming.socket.remoteAddress)) ?? app.fetch(request), port, hostname: config.host });
+    server = serve({ fetch: async (request, env) => (await appsResponse(runtime, request, "hob", env.incoming.socket.remoteAddress)) ?? app.fetch(request, env), port, hostname: config.host });
     await waitServerListening(server, config.host, port);
     const actualPort = port === 0 ? (server.address() as AddressInfo).port : port;
-    if (actualPort !== port) hobLock.updatePort(actualPort);
+    if (actualPort !== port) {
+      hobLock.updatePort(actualPort);
+      runtime.apps.hobPort = actualPort;
+    }
     detachWebSockets = attachWebSockets(server, runtime);
     // 应用端口：起不来（被占用等）不影响 Hob，应用标成不可用，原因写进地址
     if (appsPort !== false) {
@@ -252,6 +286,7 @@ export async function startHob(options: StartOptions = {}): Promise<HobServer> {
       });
     }
     void runtime.apps.resume();
+    runtime.tailscale.start();
 
     return {
       runtime,

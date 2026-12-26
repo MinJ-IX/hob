@@ -80,7 +80,7 @@ vi.mock("./store.ts", () => ({
   selectGroup: vi.fn(async () => undefined),
   openGroupHome: vi.fn(async () => undefined),
   openTopic: vi.fn(async () => null),
-  pinTopic: vi.fn(async () => null),
+  pinGroup: vi.fn(async () => null),
   select: vi.fn(async () => undefined),
   goHome: vi.fn(),
   leaveChat: vi.fn(),

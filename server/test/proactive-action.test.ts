@@ -176,10 +176,14 @@ describe("主动做的来源、工具边界和交付", () => {
   });
 
   it("总时长到限会停止，并保留失败原因；关闭后不接受新任务", async () => {
-    hob.faux.setResponses([call("ask_user", { title: "要按哪种方式整理", options: [{ label: "按主题" }, { label: "按时间" }] }), text("NO_REPLY")]);
+    // 提问先交给助手，它这一轮不接，任务就按没有答复收尾：时限到了以后再让它作答
+    let answer = () => {};
+    const gate = new Promise<void>((done) => { answer = done; });
+    hob.faux.setResponses([call("ask_user", { title: "要按哪种方式整理", options: [{ label: "按主题" }, { label: "按时间" }] }), async () => { await gate; return text("NO_REPLY"); }]);
     const job = await hob.runtime.jobs.start("hob", { origin: "proactive", title: "核对资料", instruction: "核对" });
     await waitFor(() => hob.runtime.store.job(job.id)?.status === "waiting");
     hob.runtime.jobs.checkStalls(Date.now() + 16 * 60_000);
+    answer();
     await hob.runtime.jobs.waitIdle();
     expect(hob.runtime.store.job(job.id)).toMatchObject({ status: "stuck", statusReason: "主动做超过 15 分钟总时长上限" });
     expect(hob.runtime.feed.posts()).toEqual([]);
@@ -195,7 +199,7 @@ describe("主动做的来源、工具边界和交付", () => {
     expect(hob.runtime.feed.setReaction(post.id, "useful")?.reaction).toBe("useful");
     expect(hob.runtime.proactive.collectFacts().some((fact) => fact.label === "有用")).toBe(true);
     hob.runtime.feed.setReaction(post.id, "stop");
-    expect(hob.runtime.proactive.collectFacts().some((fact) => fact.label === "以后别做这类")).toBe(true);
+    expect(hob.runtime.proactive.collectFacts().some((fact) => fact.label === "不再执行此类事项")).toBe(true);
     expect(hob.runtime.store.rules("hob")).toEqual([]);
   });
 });

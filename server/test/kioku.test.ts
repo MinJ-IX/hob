@@ -1,15 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  statSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, statSync, symlinkSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -49,6 +39,7 @@ import { activityLabel } from "../src/router-activity.ts";
 import { toolTitle } from "../src/transcript.ts";
 import { userError } from "../src/user-facing.ts";
 import { call, makeHob, text, waitFor } from "./helpers.ts";
+import { existsSync, logAt, readFileSync, rmSync, writeFileSync } from "./stored-files.ts";
 
 const tempDirs: string[] = [];
 function tempDir(prefix = "hob-kioku-"): string {
@@ -2096,7 +2087,7 @@ describe("本机 ~/.config/kioku 导入与本地 MEMORY.md 幂等迁移", () => 
 
       // Step 2：首次打开新本地引擎，触发 @tea-agent/pi-agent-memory 将 4 条转换为 7 条并生成原始备份
       const opened = await hob.runtime.pi.open({
-        file: join(hob.home, "legacy-convert.jsonl"),
+        log: logAt(join(hob.home, "legacy-convert.jsonl")),
         cwd: hob.home,
         model: "hob-faux/faux-1",
         thinking: "off",
@@ -2272,7 +2263,7 @@ describe("本机 ~/.config/kioku 导入与本地 MEMORY.md 幂等迁移", () => 
 
       // 打开新本地引擎触发 4 -> 7 转换
       const opened = await hob.runtime.pi.open({
-        file: join(hob.home, "legacy-partial.jsonl"),
+        log: logAt(join(hob.home, "legacy-partial.jsonl")),
         cwd: hob.home,
         model: "hob-faux/faux-1",
         thinking: "off",
@@ -2441,7 +2432,7 @@ describe("本机 ~/.config/kioku 导入与本地 MEMORY.md 幂等迁移", () => 
 
       // 后续激活新本地引擎触发 3 章节 -> 5 列表项转换，destA 依然 0 待导入 / 0 次新建，全新 destB 收到全部 5 条
       const opened = await hob.runtime.pi.open({
-        file: join(hob.home, "overwrite-convert.jsonl"),
+        log: logAt(join(hob.home, "overwrite-convert.jsonl")),
         cwd: hob.home,
         model: "hob-faux/faux-1",
         thinking: "off",
@@ -2563,7 +2554,7 @@ describe("本机 ~/.config/kioku 导入与本地 MEMORY.md 幂等迁移", () => 
 
       // 触发真实本地转换 -> 生成 >= 2,171,187 字节的 MEMORY.pi-memory.bak 与新格式 MEMORY.md（共 99 + 6 = 105 条）
       const opened = await hob.runtime.pi.open({
-        file: join(hob.home, "large-backup-convert.jsonl"),
+        log: logAt(join(hob.home, "large-backup-convert.jsonl")),
         cwd: hob.home,
         model: "hob-faux/faux-1",
         thinking: "off",
@@ -2719,7 +2710,7 @@ describe("本机 ~/.config/kioku 导入与本地 MEMORY.md 幂等迁移", () => 
 
       // 触发真实本地转换 -> 体积跨越 2 MiB 上限
       const opened = await hob.runtime.pi.open({
-        file: join(hob.home, "crossing-convert.jsonl"),
+        log: logAt(join(hob.home, "crossing-convert.jsonl")),
         cwd: hob.home,
         model: "hob-faux/faux-1",
         thinking: "off",

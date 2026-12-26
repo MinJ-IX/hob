@@ -1,15 +1,15 @@
-import { t } from "../../shared/i18n.ts";
+import { currentLocale, t } from "../../shared/i18n.ts";
 import { Type } from "typebox";
 import { propArtSchema } from "./prop-art-schema.ts";
 import { createReadToolDefinition, type ToolDefinition } from "@earendil-works/pi-coding-agent";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, extname, join, posix, relative, resolve, sep } from "node:path";
 import { readFile } from "node:fs/promises";
 import { IMAGE_TYPES } from "../../shared/media.ts";
 import { checkSensitivePath, lookupFile, isInPagesDir, OUTSIDE_HOB } from "./files.ts";
 import { resolveMovedPath } from "./layout.ts";
-import { assistantFilesDir, assistantTopicDir, assistantWorkDir } from "./config.ts";
+import { assistantFilesDir, assistantWorkDir } from "./config.ts";
 import {
   COLORS,
   COLOR_IDS,
@@ -21,7 +21,7 @@ import { customFaceList, faceById, presetFaceList } from "../../shared/faces.ts"
 import { lastFaceOf, spriteForFace, assistantsUsingFace } from "./faces.ts";
 import { DEFAULT_AVATAR_SERIES, avatarName, canGenerateAvatars, getAvatarSeries, type AvatarSeries } from "../../shared/avatar-series.ts";
 import { buildAdminTools } from "./admin-tools.ts";
-import { buildSettingsTools } from "./settings-tools.ts";
+import { buildSettingsTools, settingsUnchanged } from "./settings-tools.ts";
 import { buildWebhookTools } from "./webhook-tools.ts";
 import type { Approval, ApprovalQuestion, ApprovalQuestionInput, AssistantTopic, CustomProp, Job, Place, Routine, RoutineCheck } from "../../shared/types.ts";
 import { ADD_PASSKEY_DESCRIPTION, isIsolatedScreen, LOGIN_DESCRIPTION, LOGIN_DESCRIPTION_PLAIN, loginParameters, loginCard, loginSiteLabel, prepareLogin, preparePasskeyAdd } from "./login.ts";
@@ -30,7 +30,7 @@ import { DESKTOP_BROWSER_UI_DESCRIPTION, DESKTOP_BROWSER_UI_PARAMS, prepareDeskt
 import { prepareFillNewPassword } from "./new-password.ts";
 import { passkeysAvailable } from "./passkey.ts";
 import { SAVE_2FA_DESCRIPTION, saveTotpFromPage, totpSetupAvailable } from "./totp-setup.ts";
-import { cronToChinese, timePointText } from "./cron-text.ts";
+import { cronText, cronToChinese, timePointText } from "../../shared/cron-text.ts";
 import { newId } from "./ids.ts";
 import { isValidTopicId, placeFields, placeOf, samePlace, sessionKey } from "./place.ts";
 import { findKnowledgeTool, searchKnowledgeTool } from "./knowledge-tools.ts";
@@ -40,7 +40,6 @@ import { ensureFacePicture } from "./avatar-auto.ts";
 import { assistantForPlace, defaultWorkRef, jobModel, noteOf, thinkingLevelsOf, usableRefs } from "./models.ts";
 import { overviewTool } from "./overview.ts";
 import { appTools } from "./apps-tools.ts";
-import { pushApproval } from "./push.ts";
 import { searchTools } from "./search.ts";
 import { searchPluginsTool } from "./search-plugins.ts";
 import { searchMarketAppsTool } from "./search-market-apps.ts";
@@ -52,14 +51,19 @@ import { handoverEvent } from "./groups.ts";
 import { sessionOrigin } from "./origin.ts";
 import { deleteSkill } from "./delete-skill.ts";
 import { askOptions, cleanRecommended, unnumber } from "./worker-tools.ts";
-import { handOffTodos, readTodos, sessionTodosPath, updateTodosTool } from "./todos.ts";
+import { handOffTodos, readTodos, sessionTodos, updateTodosTool } from "./todos.ts";
 import { searchHistory } from "./history.ts";
 import { saveSkillTool } from "./save-skill.ts";
 import { lockedByParent, resolveCwd } from "./ownership.ts";
-import { existingTopicCwdImmutable, isWorkspaceCwdChanged, normalizeWorkspaceCwdInput, resolveWorkspaceCwd, topicCwdLockedByAssistant } from "./workspace.ts";
+import { computerPlace, parseComputerPlace } from "../../shared/computers.ts";
+import { bringHere, computerParameter } from "./computers/session-tools.ts";
+import type { DesktopToolSession } from "./desktop-tools.ts";
+import { existingTopicCwdImmutable, isWorkspaceCwdChanged, localCwd, normalizeWorkspaceCwdInput, resolveWorkspaceCwd, topicCwdLockedByAssistant } from "./workspace.ts";
 import { deleteTopicRule, setTopicRule } from "./topic-config.ts";
 import { imageContents } from "./jobs.ts";
 import { describeImages, formatVisionDescription } from "./vision.ts";
+import { sandboxFor } from "./sandbox/index.ts";
+import { readChecked } from "./sandbox/workspace.ts";
 
 type Tool = ToolDefinition<any, any>;
 
@@ -73,8 +77,9 @@ const ROUTINE_CHECK_SKILL = "hob-routine-check";
 const routineCheckSkillHint = () => `写法见技能 ${ROUTINE_CHECK_SKILL}：${hobBuiltinSkillFile(ROUTINE_CHECK_SKILL)}`;
 /** 检查脚本参数：create_routine 和 update_routine 共用。 */
 const checkDescription = () => `可选。到执行时间先运行的 bash 脚本，填脚本全文：没有输出就这次什么都不做，有输出才按 then 处理。脚本怎么写（状态记在哪、怎么调你的工具、存之前怎么验）在技能 ${ROUTINE_CHECK_SKILL} 里，写之前读一遍：${hobBuiltinSkillFile(ROUTINE_CHECK_SKILL)}`;
-const checkParam = (group: boolean, withDescription = true) => Type.Object({
+const checkParam = (group: boolean, computer?: ReturnType<typeof computerParameter>, withDescription = true) => Type.Object({
   script: Type.String({ description: "bash 脚本全文" }),
+  ...(computer ? { computer } : {}),
   then: Type.Union([Type.Literal("notify"), Type.Literal("job")], { description: group ? "有输出时怎么办。notify：把输出原样发到群里提醒用户，不叫醒群主，任务内容不会执行；job：把输出和任务内容一起交给群主，由群主处理。要看了输出再判断、再动手的，填 job。" : "有输出时怎么办。notify：把输出原样发到对话提醒用户，不叫醒你，任务内容不会执行；job：把输出和任务内容一起交给你，由你处理。要看了输出再判断、再动手的，填 job。" }),
 }, ...(withDescription ? [{ description: checkDescription() }] : []));
 
@@ -239,12 +244,16 @@ export function buildRouterTools(
   place?: Place,
   cwd = runtime.home,
   ownWorkDir = assistantWorkDir(runtime.home, assistantId),
+  desktop?: DesktopToolSession,
 ): Tool[] {
   const { store, bus, router, jobs, routines } = runtime;
   const groupId = place?.groupId;
   const resolvedWorkspace = resolveWorkspaceCwd(store, runtime.home, assistantId, place);
   const boundSession = Boolean(resolvedWorkspace.bound);
   const currentGroup = groupId ? store.group(groupId) : undefined;
+  const boundComputer = resolvedWorkspace.computer;
+  /** 文件参数换成 Hob 这边的绝对路径；在用户电脑上的取一份过来 */
+  const here = (path: string) => bringHere(runtime, assistantId, path, { cwd, ...(boundComputer ? { bound: boundComputer } : {}), ...(currentGroup ? { group: currentGroup } : {}), ...(desktop ? { desktop } : {}) });
   const parentGroup = currentGroup?.parentId ? store.group(currentGroup.parentId) : currentGroup;
   const isGroupTopic = Boolean(currentGroup?.parentId);
   const topicId = !groupId ? place?.topicId : undefined;
@@ -255,29 +264,15 @@ export function buildRouterTools(
     if (!found) throw new Error(`助手不存在：${assistantId}`);
     return found;
   };
+  /** 检查脚本的 computer 参数；这个助手没有能用的电脑就没有这一项 */
+  const whichComputer = (otherwise?: string) => {
+    const list = runtime.computers.usable(assistantId);
+    return list.length || boundComputer ? computerParameter({ list, ...(boundComputer ? { bound: boundComputer } : {}) }, otherwise) : undefined;
+  };
+  /** 新加的检查脚本没写在哪台，就和命令一样在绑定的那台 */
+  const newCheck = (given: RoutineCheck): RoutineCheck => (given.computer || !boundComputer ? given : { ...given, computer: boundComputer.computer });
   const note = (icon: "memory" | "rule" | "routine" | "split" | "info" | "skill", text: string) =>
     router.addItem(assistantId, { kind: "note", icon, text }, place);
-  const presentApproval = async (approval: Approval, signal?: AbortSignal) => {
-    const cancel = () => {
-      const current = store.approval(approval.id);
-      if (!current || current.status !== "pending") return;
-      const expired: Approval = { ...current, status: "expired" };
-      store.saveApproval(expired);
-      bus.emit({ type: "approval", approval: expired });
-      if (groupId) runtime.groups.publish(groupId);
-    };
-    if (signal?.aborted) cancel(); else signal?.addEventListener("abort", cancel, { once: true });
-    try {
-      signal?.throwIfAborted();
-      if (approval.source === "router" && approval.status === "pending") {
-        router.expirePendingApprovals(assistantId, place, { excludeId: approval.id });
-      }
-      await router.addItem(assistantId, { kind: "question", approvalId: approval.id }, place);
-      signal?.throwIfAborted();
-      bus.emit({ type: "approval", approval });
-      pushApproval({ push: runtime.push, store }, approval);
-    } finally { signal?.removeEventListener("abort", cancel); }
-  };
   const profileChanged = (target = assistantId) => bus.emit({ type: "profile", assistantId: target });
   /**
    * 主助手的规则、定时和技能工具多一个 assistantId：填了就操作那个助手的，
@@ -400,7 +395,7 @@ export function buildRouterTools(
       const file = realpathSync(path);
       if (file.startsWith(`${root}${sep}`) && statSync(file).isFile()) return file;
     } catch { /* 交给普通文件规则报告错误 */ }
-    const found = lookupFile(runtime.home, path, [...store.jobs().flatMap((job) => job.cwd ? [job.cwd] : []), cwd]);
+    const found = lookupFile(runtime.home, path, [...store.jobs().flatMap((job) => localCwd(job.cwd) ?? []), cwd]);
     if (found.ok) return found.info.path;
     // 技能清单里列出来的文件都能读：Lore 的在 system/ 里，本机和自带的在数据目录外，普通文件规则会拒掉
     try {
@@ -411,7 +406,7 @@ export function buildRouterTools(
   };
   const read = createReadToolDefinition(cwd, { operations: {
     access: async (path) => { checkFile(path); },
-    readFile: async (path) => readFile(checkFile(path)),
+    readFile: async (path) => readChecked(checkFile(path)),
     detectImageMimeType: async (path) => IMAGE_TYPES[extname(checkFile(path)).toLowerCase()],
   } }) as unknown as Tool;
   delete (read as { promptSnippet?: unknown }).promptSnippet; // 用了自定义系统提示词，引擎自带的这段不进提示词
@@ -550,7 +545,7 @@ export function buildRouterTools(
           const path = checkFile(resolve(cwd, args.path));
           if (IMAGE_TYPES[extname(path).toLowerCase()]) {
             if (ctx?.model && !ctx.model.input.includes("image")) {
-              const described = await describeImages(runtime, assistantId, imageContents([path]));
+              const described = await describeImages(runtime, assistantId, imageContents(runtime.home, [path]));
               if (described?.ok) return ok(`图片 ${path}：\n${formatVisionDescription(described)}`);
               if (described) return fail(`视图模型描述图片失败：${described.error}`);
               return fail("当前对话模型无法查看图片");
@@ -617,12 +612,13 @@ export function buildRouterTools(
           if (!note) return fail("note 不能为空：写清交接说明后再调用一次。");
           const parsedDesktop = parseStartJobDesktopOption(params.desktop);
           if ("error" in parsedDesktop) return fail(parsedDesktop.error);
-          const files = Array.isArray(params.files) ? params.files.map((file: unknown) => resolve(cwd, String(file))) : [];
+          const files = Array.isArray(params.files) ? await Promise.all(params.files.map((file: unknown) => here(String(file)))) : [];
           // 群里可以指名成员：任务以它的身份跑（提示词、技能、记忆、默认模型都算它的），结果回到这个会话
           const assignee = assigneeOf(groupId ? params.assistantId : undefined);
           if ("error" in assignee) return fail(assignee.error);
           const rawCwd = normalizeWorkspaceCwdInput(params.cwd);
-          const explicitCwd = rawCwd ? resolve(cwd, rawCwd) : undefined;
+          const explicitCwd = !rawCwd || parseComputerPlace(rawCwd) ? rawCwd
+            : boundComputer ? computerPlace(boundComputer.computer, posix.resolve(boundComputer.path, rawCwd)) : resolve(cwd, rawCwd);
           const origin = router.turnOrigin(assistantId, place);
           const job = await jobs.start(assignee.id, {
             title: String(params.title),
@@ -739,10 +735,7 @@ export function buildRouterTools(
             id: newId("q-"), assistantId, title: card.title, ...(card.detail ? { detail: card.detail } : {}),
             options: card.options, status: "pending", source: "router", ...placeFields(place), login: card.login, createdAt: new Date().toISOString(),
           };
-          store.saveApproval(approval);
-          const delegationId = router.currentDelegation(assistantId, place);
-          if (delegationId) runtime.delegations.addApproval(delegationId, approval.id);
-          await presentApproval(approval, signal);
+          await router.presentApproval(approval, signal);
           return endTurn(card.endTurn);
         } catch (error) {
           return fail(error instanceof Error ? error.message : String(error));
@@ -793,10 +786,7 @@ export function buildRouterTools(
             login: { site: prepared.approval.host, reason: card.detail!, screenId, fillLogin: prepared.approval },
             createdAt: new Date().toISOString(),
           };
-          store.saveApproval(approval);
-          const delegationId = router.currentDelegation(assistantId, place);
-          if (delegationId) runtime.delegations.addApproval(delegationId, approval.id);
-          await presentApproval(approval, signal);
+          await router.presentApproval(approval, signal);
           return endTurn(card.endTurn);
         } catch (error) {
           return fail(error instanceof Error ? error.message : String(error));
@@ -831,10 +821,7 @@ export function buildRouterTools(
             ...(spec.browserHandoff ? { browserHandoff: spec.browserHandoff } : {}),
             createdAt: new Date().toISOString(),
           };
-          store.saveApproval(approval);
-          const delegationId = router.currentDelegation(assistantId, place);
-          if (delegationId) runtime.delegations.addApproval(delegationId, approval.id);
-          await presentApproval(approval, signal);
+          await router.presentApproval(approval, signal);
           return endTurn(spec.endTurn);
         } catch (error) {
           return fail(error instanceof Error ? error.message : String(error));
@@ -868,17 +855,14 @@ export function buildRouterTools(
             login: { site: prepared.approval.host, reason: prepared.detail, screenId, fillNewPassword: prepared.approval },
             createdAt: new Date().toISOString(),
           };
-          store.saveApproval(approval);
-          const delegationId = router.currentDelegation(assistantId, place);
-          if (delegationId) runtime.delegations.addApproval(delegationId, approval.id);
-          await presentApproval(approval, signal);
+          await router.presentApproval(approval, signal);
           return endTurn(`已请用户批准在 ${prepared.approval.host} ${prepared.approval.mode === "register" ? "注册新账号" : "修改密码"}，这一轮先到这里；用户批准后 Hob 会生成、保存并填好。`);
         } catch (error) {
           return fail(error instanceof Error ? error.message : String(error));
         }
       },
     }] : []),
-    ...(desktopEnabled ? [buildRouterDesktopScreenTool(runtime, assistantId, place, presentApproval)] : []),
+    ...(desktopEnabled ? [buildRouterDesktopScreenTool(runtime, assistantId, place)] : []),
     {
       name: "ask_user",
       label: "询问用户",
@@ -917,12 +901,7 @@ export function buildRouterTools(
       execute: async (_id, params: any, signal) => {
         const approval = approvalFromParams(assistantId, place, params);
         if ("error" in approval) return fail(approval.error);
-        store.saveApproval(approval);
-        // 话题里挂了待答的提问卡：左栏和话题卡上的「等你」跟着变
-        if (groupId) runtime.groups.publish(groupId);
-        const delegationId = router.currentDelegation(assistantId, place);
-        if (delegationId) runtime.delegations.addApproval(delegationId, approval.id);
-        await presentApproval(approval, signal);
+        await router.presentApproval(approval, signal);
         return endTurn("问题卡已显示给用户。");
       },
     },
@@ -975,7 +954,7 @@ export function buildRouterTools(
             ? `已加到本群的规则，没有单独改过这一条的话题都会用。${suffix}`
             : isAssistantTopic
               ? `已加到你的规则，没有单独改过这一条的话题都会用。${suffix}`
-              : "已记录规则。",
+              : `已记录规则。${assistant().primary && !groupId ? settingsUnchanged() : ""}`,
         );
       },
     },
@@ -1022,7 +1001,7 @@ export function buildRouterTools(
         name: Type.String({ description: "定时任务名称，如「每日简报」" }),
         instruction: Type.String({ description: "到执行时间要执行的内容" }),
         schedules: Type.Array(Type.String({ description: "cron 表达式或具体时间" }), { description: SCHEDULES_DESCRIPTION }),
-        check: Type.Optional(checkParam(!!groupId)),
+        check: Type.Optional(checkParam(!!groupId, whichComputer())),
         once: Type.Optional(Type.Boolean({ description: ONCE_DESCRIPTION })),
         ...(assistant().primary && !groupId ? { assistantId: Type.Optional(Type.String({ description: "可选，改哪个助手的；不填是你自己的" })) } : {}),
       }),
@@ -1038,12 +1017,12 @@ export function buildRouterTools(
             instruction: String(params.instruction),
             instructionBy: assistantId,
             schedules: (params.schedules as string[]) ?? [],
-            ...(params.check ? { check: params.check as RoutineCheck } : {}),
+            ...(params.check ? { check: newCheck(params.check) } : {}),
             ...(params.once ? { once: true } : {}),
           });
-          await note("routine", t("新增{whose}定时任务 · {name} · {schedules}", { whose: whoseRoutine(target.id), name: routine.name, schedules: routine.schedules.map((schedule) => cronToChinese(schedule)).join("、") }));
+          await note("routine", t("新增{whose}定时任务 · {name} · {schedules}", { whose: whoseRoutine(target.id), name: routine.name, schedules: routine.schedules.map((schedule) => cronText(schedule, currentLocale())).join("、") }));
           profileChanged(target.id);
-          return ok(`定时任务「${routine.name}」已创建${isGroupTopic || isAssistantTopic ? "，到执行时间会在这个话题里执行" : ""}${routineFact(routine.schedules, routine.check, routine.once, !!groupId)}。它的目录是 ${routines.dir(routine)}，检查脚本在这里运行；脚本要用的其他文件，可以分派任务写到这个目录。${await trialFact(routine)}`);
+          return ok(`定时任务「${routine.name}」已创建${isGroupTopic || isAssistantTopic ? "，到执行时间会在这个话题里执行" : ""}${routineFact(routine.schedules, routine.check, routine.once, !!groupId)}。它的目录是 ${routines.checkDir(routine)}，检查脚本在这里运行；脚本要用的其他文件，可以分派任务写到这个目录。${await trialFact(routine)}`);
         } catch (error) {
           return routineFail(error);
         }
@@ -1059,7 +1038,7 @@ export function buildRouterTools(
         instruction: Type.Optional(Type.String()),
         schedules: Type.Optional(Type.Array(Type.String({ description: "cron 表达式或具体时间" }), { description: SCHEDULES_DESCRIPTION })),
         active: Type.Optional(Type.Boolean()),
-        check: Type.Optional(Type.Union([checkParam(!!groupId, false), Type.Null()], { description: `${checkDescription()}。传 null 去掉检查。` })),
+        check: Type.Optional(Type.Union([checkParam(!!groupId, whichComputer("还在原来的地方"), false), Type.Null()], { description: `${checkDescription()}。传 null 去掉检查。` })),
         once: Type.Optional(Type.Boolean({ description: ONCE_DESCRIPTION })),
         ...(assistant().primary && !groupId ? { assistantId: Type.Optional(Type.String({ description: "可选，改哪个助手的；不填是你自己的" })) } : {}),
       }),
@@ -1077,13 +1056,13 @@ export function buildRouterTools(
             ...(instruction && instruction !== found.instruction ? { instructionBy: assistantId } : {}),
             ...(params.schedules ? { schedules: params.schedules as string[] } : {}),
             ...(typeof params.active === "boolean" ? { active: params.active } : {}),
-            ...(params.check === null || params.check ? { check: params.check as RoutineCheck | null } : {}),
+            ...(params.check === null ? { check: null } : params.check ? { check: found.check ? params.check as RoutineCheck : newCheck(params.check) } : {}),
             ...(typeof params.once === "boolean" ? { once: params.once } : {}),
           });
-          await note("routine", t("修改{whose}定时任务 · {name} · {schedules}", { whose: whoseRoutine(target.id), name: routine.name, schedules: routine.schedules.map((schedule) => cronToChinese(schedule)).join("、") }));
+          await note("routine", t("修改{whose}定时任务 · {name} · {schedules}", { whose: whoseRoutine(target.id), name: routine.name, schedules: routine.schedules.map((schedule) => cronText(schedule, currentLocale())).join("、") }));
           profileChanged(target.id);
           const where = routinePlace(routine);
-          return ok(`已修改${where ? `「${routine.name}」（${where}）` : ""}${routineFact(routine.schedules, routine.check, routine.once, !!groupId)}。目录是 ${routines.dir(routine)}。${params.check ? await trialFact(routine) : ""}`);
+          return ok(`已修改${where ? `「${routine.name}」（${where}）` : ""}${routineFact(routine.schedules, routine.check, routine.once, !!groupId)}。目录是 ${routines.checkDir(routine)}。${params.check ? await trialFact(routine) : ""}`);
         } catch (error) {
           return routineFail(error);
         }
@@ -1121,8 +1100,19 @@ export function buildRouterTools(
       description: "把一个文件（任务交来的文件、截图、任务生成的图）作为卡片发到对话里，图片直接显示。",
       parameters: Type.Object({ path: Type.String({ description: "文件路径；相对路径以你的工作目录为准" }) }),
       execute: async (_id, params: any) => {
-        const requested = resolve(cwd, String(params.path));
+        let requested: string;
+        try { requested = await here(String(params.path)); }
+        catch (error) { return fail(error instanceof Error ? error.message : String(error)); }
         const delegationId = router.currentDelegation(assistantId, place);
+        const sandbox = sandboxFor(runtime.home);
+        if (sandbox.kind === "container" && relative(runtime.home, requested).startsWith("..")) {
+          // 数据目录外的（多半在 /tmp）只有容器里看得到：读出来存一份再发
+          const copy = join(assistantFilesDir(runtime.home, assistantId, "sent"), randomUUID().slice(0, 8), basename(requested));
+          const data = await sandbox.readFile(requested);
+          mkdirSync(dirname(copy), { recursive: true });
+          writeFileSync(copy, data);
+          requested = copy;
+        }
         // 迁移后的老路径直接换到新位置（不给模型提示），卡片里存新路径
         let path = existsSync(requested) ? requested : resolveMovedPath(runtime.home, requested);
         if (!existsSync(path)) return fail(`文件不存在：${requested}`);
@@ -1132,7 +1122,7 @@ export function buildRouterTools(
         const homeScope = lookupFile(runtime.home, path, []);
         if (!homeScope.ok && homeScope.error !== OUTSIDE_HOB) return fail(`${homeScope.error}：${path}`);
         if (!homeScope.ok) {
-          const workScope = lookupFile(runtime.home, path, [...store.jobs().flatMap((job) => job.cwd ? [job.cwd] : []), cwd]);
+          const workScope = lookupFile(runtime.home, path, [...store.jobs().flatMap((job) => localCwd(job.cwd) ?? []), cwd]);
           if (!workScope.ok && workScope.error !== OUTSIDE_HOB) return fail(`${workScope.error}：${path}`);
           if (!statSync(path).isFile()) return fail(`这是目录，不是文件：${path}`);
           const copy = join(assistantFilesDir(runtime.home, assistantId, "sent"), randomUUID().slice(0, 8), basename(path));
@@ -1212,7 +1202,7 @@ export function buildRouterTools(
           if (series.supportsProps) return fail(t("当前是火苗系列，这一套里没有可挑的图；用 sprite 换头像。"));
           const character = series.characters.find((c) => c.id === id);
           if (!character) return fail(t("当前头像系列「{series}」里没有这张图「{id}」。可选：{list}", { series: avatarName(series), id, list: characterListOf(series) }));
-          if (!character.face || !faceById(character.face)) return fail(t("这张图「{id}」没记着是哪个头像的（缺 face），用不了；用 sprite 换成别的头像。", { id }));
+          if (!character.face || !faceById(character.face)) return fail(t("图片「{id}」未记录所属头像（缺少 face），无法使用；请通过 sprite 更换其他头像。", { id }));
           const nextColor = (parseSprite(target.sprite)?.color ?? "orange") as ColorId;
           const next = { ...target, sprite: spriteForFace(character.face, nextColor) };
           store.saveAssistant(next);
@@ -1313,13 +1303,15 @@ export function buildRouterTools(
     });
   }
 
-  const resolveHandoffFiles = (raw: unknown): { files: string[] } | { error: string } => {
+  const resolveHandoffFiles = async (raw: unknown): Promise<{ files: string[] } | { error: string }> => {
     if (!Array.isArray(raw)) return { files: [] };
     const files: string[] = [];
     for (const entry of raw) {
       const trimmed = typeof entry === "string" ? entry.trim() : "";
       if (!trimmed) continue;
-      const path = resolve(cwd, trimmed);
+      let path: string;
+      try { path = await here(trimmed); }
+      catch (error) { return { error: error instanceof Error ? error.message : String(error) }; }
       const sensitive = checkSensitivePath(path, runtime.home);
       if (sensitive) return { error: `${sensitive}：${path}` };
       files.push(path);
@@ -1327,7 +1319,7 @@ export function buildRouterTools(
     return { files };
   };
 
-  if (assistant().abilities?.exec !== false) tools.push(...appTools(runtime, assistantId, place, cwd));
+  if (assistant().abilities?.exec !== false) tools.push(...appTools(runtime, assistantId, place, cwd, undefined, boundComputer));
 
   {
     tools.push(
@@ -1376,10 +1368,10 @@ export function buildRouterTools(
           try {
             const note = String(params.note ?? "").trim();
             if (!note) return fail("note 不能为空：写清交接说明后再调用一次。");
-            const resolvedFiles = resolveHandoffFiles(params.files);
+            const resolvedFiles = await resolveHandoffFiles(params.files);
             if ("error" in resolvedFiles) return fail(resolvedFiles.error);
             const { files } = resolvedFiles;
-            const unfinished = readTodos(sessionTodosPath(runtime.home, assistantId, place)).filter((item) => item.status !== "done");
+            const unfinished = readTodos(sessionTodos(runtime.home, assistantId, place)).filter((item) => item.status !== "done");
             const carried = unfinished.length
               ? `${note}\n\n「${assistant().name}」转交前列过的待办，没做完的：\n${unfinished.map((item) => `· ${item.text}`).join("\n")}`
               : note;
@@ -1433,7 +1425,7 @@ export function buildRouterTools(
           if (title && [...title].length > 40) return fail(`title 最多 40 字，现在 ${[...title].length} 字：写成一句话，如「相册备份出错」。`);
           const note = String(params.note ?? "").trim();
           if (!note) return fail("note 不能为空：写清交接说明后再调用一次。");
-          const resolvedFiles = resolveHandoffFiles(params.files);
+          const resolvedFiles = await resolveHandoffFiles(params.files);
           if ("error" in resolvedFiles) return fail(resolvedFiles.error);
           const { files } = resolvedFiles;
           try {
@@ -1469,6 +1461,7 @@ export function buildRouterTools(
                 .catch((error) => console.error("交给群的事件没送到：", error));
               return endTurn(`已转到群「${group.name}」的话题「${topic.name}」（${topic.id}），群主「${nameOf(topic.ownerId)}」接着办。有了结论会回到这里。`);
             }
+            await runtime.computers.checkCwd(params.cwd, assistantId);
             const { topic, item } = runtime.groups.handOver(group.id, title, assistantId, {
               text: note,
               files,
@@ -1637,7 +1630,7 @@ export function buildRouterTools(
         if (title && [...title].length > 40) return fail(`title 最多 40 字，现在 ${[...title].length} 字：写成一句话，如「相册备份出错」。`);
         const note = typeof params.note === "string" ? params.note.trim() : "";
         if (!note) return fail("note 不能为空：写清交接说明后再调用一次。");
-        const resolvedFiles = resolveHandoffFiles(params.files);
+        const resolvedFiles = await resolveHandoffFiles(params.files);
         if ("error" in resolvedFiles) return fail(resolvedFiles.error);
         const { files } = resolvedFiles;
 
@@ -1678,6 +1671,7 @@ export function buildRouterTools(
             const loopError = checkTopicHandoffLoop(origin.topicHandoffChain);
             if (loopError) return fail(loopError);
           }
+          await runtime.computers.checkCwd(params.cwd, assistantId);
           const topic = runtime.groups.createTopic(parentId, title, assistantId, !parentHasBoundCwd && params.cwd !== undefined ? { cwd: params.cwd } : undefined);
           const forwardedFrom = inTopic ? { groupId: gid, assistantId } : { assistantId };
           const event = inTopic
@@ -1801,7 +1795,7 @@ export function buildRouterTools(
           return fail("不能转到当前话题自己。");
         }
 
-        const resolvedFiles = resolveHandoffFiles(params.files);
+        const resolvedFiles = await resolveHandoffFiles(params.files);
         if ("error" in resolvedFiles) return fail(resolvedFiles.error);
         const { files } = resolvedFiles;
         const origin = router.turnOrigin(assistantId, place);
@@ -1824,7 +1818,7 @@ export function buildRouterTools(
           if (hasHereJob) {
             return `这件转交已经在${hereLabel}派了进行中的任务，等任务结束后再决定是否转到其他话题，或继续在${hereLabel}处理。`;
           }
-          const hasHereApproval = store.approvals().some(
+          const hasHereApproval = store.pendingApprovals().some(
             (approval) =>
               approval.status === "pending" &&
               (approval.topicId || undefined) === (sourceTopicId || undefined) &&
@@ -1882,7 +1876,6 @@ export function buildRouterTools(
               !movingRecord.reportedAt &&
               !movingRecord.pendingResult &&
               movingRecord.status !== "interrupted" &&
-              movingRecord.status !== "takenOver" &&
               movingRecord.status !== "returned" &&
               !movingRecord.turnFinished
                 ? { assistantId: movingRecord.from, name: nameOf(movingRecord.from), delegationId: movingRecord.id }
@@ -1917,7 +1910,7 @@ export function buildRouterTools(
           } catch (error) {
             if (createdNew) {
               router.forgetSession(assistantId, { topicId: targetTopic.id });
-              rmSync(assistantTopicDir(runtime.home, assistantId, targetTopic.id), { recursive: true, force: true });
+              runtime.store.deleteAssistantTopic(assistantId, targetTopic.id);
             }
             throw error;
           }
@@ -2017,7 +2010,7 @@ export function buildRouterTools(
       execute: async (_id, params: any) => {
         const reportText = typeof params.text === "string" ? params.text.trim() : "";
         if (!reportText) return fail("text 不能为空：写清结果、进展或要对方定什么，再调用一次。");
-        const resolvedFiles = resolveHandoffFiles(params.files);
+        const resolvedFiles = await resolveHandoffFiles(params.files);
         if ("error" in resolvedFiles) return fail(resolvedFiles.error);
         const { files } = resolvedFiles;
         const origin = router.turnOrigin(assistantId, place);
@@ -2092,14 +2085,14 @@ export function buildRouterTools(
           return ok("已交回主对话。");
         }
 
+        // 只有这一轮就在办转来的事，结果才会自动回去；用户另起的一轮里要它带话，照样交过去
+        const working = store.delegation(router.currentDelegation(assistantId) ?? "");
+        if (working) return ok(`你在办「${missingAssistantName(working.from)}」转来的事，这一轮说完，结果会自动回到它那里，不用另外交回。`);
         const latest = store
           .delegations()
           .filter((record) => record.to === assistantId && !record.toTopicId)
           .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
         if (!latest) return fail("这里没有别的助手转来的事，没有可以交回的地方：结果直接告诉用户。");
-        if (latest.status === "running" || latest.status === "waiting") {
-          return ok(`你在办「${missingAssistantName(latest.from)}」转来的事，这一轮说完，结果会自动回到它那里，不用另外交回。`);
-        }
         const selfName = assistant().name;
         const formatted = formatReportNote(selfName, reportText, files);
         if (latest.fromGroupId) {

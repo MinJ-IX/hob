@@ -1,11 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Type } from "typebox";
 import { fauxProvider } from "@earendil-works/pi-ai";
 import { PiHost } from "../src/pi.ts";
 import { computeCompactionSettings } from "../src/compaction/index.ts";
 import { call, makeHob, text } from "./helpers.ts";
+import { existsSync, logAt, readFileSync, writeFileSync } from "./stored-files.ts";
 
 describe("Router 上下文边界", () => {
   it("仅 Router 对大工具结果落盘，read、助手资料和小结果不截", async () => {
@@ -21,7 +21,7 @@ describe("Router 上下文边界", () => {
       };
       const showAssistant = { ...tool, name: "show_assistant", label: "show_assistant" };
       const run = async (name: string, spillDir?: string) => {
-        const opened = await hob.runtime.pi.open({ file: join(hob.home, `${name}.jsonl`), cwd: hob.home, model: "hob-faux/faux-1", thinking: "off", memory: "off", systemPrompt: () => "测试", tools: ["large", "read", "show_assistant"], customTools: [tool, showAssistant], spillDir });
+        const opened = await hob.runtime.pi.open({ log: logAt(join(hob.home, `${name}.jsonl`)), cwd: hob.home, model: "hob-faux/faux-1", thinking: "off", memory: "off", systemPrompt: () => "测试", tools: ["large", "read", "show_assistant"], customTools: [tool, showAssistant], spillDir });
         return opened.session;
       };
       const router = await run("router", dir);
@@ -62,7 +62,7 @@ describe("Router 上下文边界", () => {
       const dir = join(hob.home, "spill");
       let value = "短".repeat(4000);
       const tool = { name: "sample", label: "sample", description: "test", parameters: Type.Object({}), execute: async () => ({ content: [{ type: "text" as const, text: value }], details: {} }) };
-      const { session } = await hob.runtime.pi.open({ file: join(hob.home, "test.jsonl"), cwd: hob.home, model: "hob-faux/faux-1", thinking: "off", memory: "off", systemPrompt: () => "测试", tools: ["sample"], customTools: [tool], spillDir: dir });
+      const { session } = await hob.runtime.pi.open({ log: logAt(join(hob.home, "test.jsonl")), cwd: hob.home, model: "hob-faux/faux-1", thinking: "off", memory: "off", systemPrompt: () => "测试", tools: ["sample"], customTools: [tool], spillDir: dir });
       hob.faux.setResponses([call("sample", {}), text("好")]);
       await session.prompt("短结果");
       expect(existsSync(dir)).toBe(false);
@@ -84,7 +84,7 @@ describe("Router 上下文边界", () => {
     try {
       const runtime = await hob.runtime.pi.runtime();
       const auth = vi.spyOn(runtime, "getAuth");
-      const opened = await hob.runtime.pi.open({ file: join(hob.home, "stall-compact.jsonl"), cwd: hob.home, model: "hob-faux/faux-1", thinking: "off", systemPrompt: () => "测试", tools: [], customTools: [], stall: { milliseconds: () => 1000, onRetry: () => {} } });
+      const opened = await hob.runtime.pi.open({ log: logAt(join(hob.home, "stall-compact.jsonl")), cwd: hob.home, model: "hob-faux/faux-1", thinking: "off", systemPrompt: () => "测试", tools: [], customTools: [], stall: { milliseconds: () => 1000, onRetry: () => {} } });
       try {
         const session = opened.session as unknown as { _getSummarizationRequestAuth: (model: unknown, signal: AbortSignal) => Promise<unknown> };
         await session._getSummarizationRequestAuth(opened.session.model, new AbortController().signal);
@@ -99,8 +99,8 @@ describe("Router 上下文边界", () => {
       const faux = fauxProvider({ provider: "budget", models: [{ id: "large", contextWindow: 1_000_000 }] });
       const host = new PiHost({ engineDir: join(hob.home, "budget-engine"), nativeProviders: [faux.provider] });
       const options = { cwd: hob.home, model: "budget/large", thinking: "off" as const, memory: "off" as const, systemPrompt: () => "测试", tools: [], customTools: [] };
-      const router = await host.open({ ...options, file: join(hob.home, "budget-router.jsonl"), spillDir: join(hob.home, "spill") });
-      const worker = await host.open({ ...options, file: join(hob.home, "budget-worker.jsonl") });
+      const router = await host.open({ ...options, log: logAt(join(hob.home, "budget-router.jsonl")), spillDir: join(hob.home, "spill") });
+      const worker = await host.open({ ...options, log: logAt(join(hob.home, "budget-worker.jsonl"))});
       const large = (await host.runtime()).getModel("budget", "large")!;
       const expected = computeCompactionSettings({ contextWindow: large.contextWindow, maxTokens: large.maxTokens });
       const routerSettings = router.session.settingsManager.getCompactionSettings(large);
@@ -131,7 +131,7 @@ describe("Router 上下文边界", () => {
         execute: async () => ({ content: [{ type: "text" as const, text: "已更新" }], details: {} }),
       };
       const { session } = await hob.runtime.pi.open({
-        file: join(hob.home, "fact.jsonl"),
+        log: logAt(join(hob.home, "fact.jsonl")),
         cwd: hob.home,
         model: "hob-faux/faux-1",
         thinking: "off",
@@ -180,7 +180,7 @@ describe("Router 上下文边界", () => {
         },
       };
       const opened2 = await hob.runtime.pi.open({
-        file: join(hob.home, "fact-time.jsonl"),
+        log: logAt(join(hob.home, "fact-time.jsonl")),
         cwd: hob.home,
         model: "hob-faux/faux-1",
         thinking: "off",

@@ -1,6 +1,6 @@
 import { createServer } from "node:http";
 import { afterEach, describe, expect, it } from "vitest";
-import { SECTION_GROUPS } from "../../web/src/settings-nav.ts";
+import { SECTION_GROUPS, sectionLabel } from "../../web/src/settings-nav.ts";
 import { buildRouterTools } from "../src/router-tools.ts";
 import { writeSecret } from "../src/secrets.ts";
 import { defaultSettings } from "../src/settings.ts";
@@ -9,7 +9,8 @@ import { makeHob } from "./helpers.ts";
 
 describe("设置登记表（settings-areas）", () => {
   it("设置页的所有导航块都已登记", () => {
-    const navIds = SECTION_GROUPS.flatMap((group) => group.items);
+    // 没有名字的是托管服务才有的那一页，由那边登记
+    const navIds = SECTION_GROUPS.flatMap((group) => group.items).filter((id) => sectionLabel(id));
     const registeredIds = SETTINGS_AREAS.map((area) => area.id);
     for (const id of navIds) {
       expect(getSettingsArea(id), `设置页导航块 ${id} 未在 settings-areas.ts 登记`).toBeDefined();

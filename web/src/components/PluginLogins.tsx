@@ -4,10 +4,13 @@ import { t } from "../../../shared/i18n.ts";
 import { copyText } from "../clipboard.ts";
 import { Icon } from "../icons.tsx";
 import { deletePluginLogin, loadPluginLoginSecret, savePluginLogin } from "../store.ts";
+import { hostOf } from "../../../shared/passwords.ts";
+import { copySecretWithAutoClear, parseCsv } from "./password-utils.ts";
 import { useMenu } from "./use-menu.ts";
 
 export interface LoginData { service: string; logins: PluginLoginView[]; folders: string[] }
-export interface LoginEdit { id: string; name: string; folder: string; uri: string; username: string; password: string; totp: string; notes: string }
+/** others：这条登录除第一个以外的网址，表单里不改，保存时原样带回去（保存是整份替换，不带就删掉了） */
+export interface LoginEdit { id: string; name: string; folder: string; uri: string; others?: string[]; username: string; password: string; totp: string; notes: string }
 interface ImportRow { name: string; uri: string; username: string; password: string; folder?: string; totp?: string; notes?: string }
 
 export function buildEditSavePayload(service: string, edit: LoginEdit) {
@@ -15,7 +18,7 @@ export function buildEditSavePayload(service: string, edit: LoginEdit) {
     id: edit.id,
     service,
     name: edit.name,
-    uris: edit.uri ? [edit.uri] : [],
+    uris: [...(edit.uri ? [edit.uri] : []), ...(edit.others ?? [])],
     username: edit.username,
     password: edit.password,
     folder: edit.folder,
@@ -61,32 +64,6 @@ export async function fetchEditSecret(
   }
 }
 
-function host(uri: string): string {
-  try { return new URL(uri).host || uri; } catch { return uri; }
-}
-
-function parseCsv(text: string): string[][] {
-  const rows: string[][] = [];
-  let row: string[] = [], cell = "", quoted = false;
-  for (let i = 0; i < text.length; i++) {
-    const char = text[i];
-    if (quoted) {
-      if (char === '"' && text[i + 1] === '"') { cell += '"'; i++; }
-      else if (char === '"') quoted = false;
-      else cell += char;
-    } else if (char === '"' && cell === "") quoted = true;
-    else if (char === ",") { row.push(cell); cell = ""; }
-    else if (char === "\n" || char === "\r") {
-      if (char === "\r" && text[i + 1] === "\n") i++;
-      row.push(cell); cell = "";
-      if (row.some(value => value.trim())) rows.push(row);
-      row = [];
-    } else cell += char;
-  }
-  if (cell || row.length) { row.push(cell); if (row.some(value => value.trim())) rows.push(row); }
-  return rows;
-}
-
 export function parseLoginCsv(text: string): ImportRow[] {
   const rows = parseCsv(text);
   const header = rows.shift()?.map(value => value.trim().replace(/^\uFEFF/, "").toLowerCase()) ?? [];
@@ -96,7 +73,7 @@ export function parseLoginCsv(text: string): ImportRow[] {
   const username = index("login_username", "username");
   const password = index("login_password", "password");
   const folder = index("folder");
-  const totp = index("login_totp", "totp");
+  const totp = index("login_totp", "totp", "otpauth");
   const notes = index("notes", "note");
   if (name < 0 || uri < 0 || username < 0 || password < 0) return [];
   return rows.flatMap(row => {
@@ -139,22 +116,7 @@ export function PluginLogins({ id, data, canSave, canDelete, browse, reload }: {
       setPasswords(current => ({ ...current, [login.id]: value.password }));
       const displayTimer = window.setTimeout(() => setPasswords(current => { const next = { ...current }; delete next[login.id]; return next; }), 10_000);
       timers.current.push(displayTimer);
-      if (copy) {
-        if (await copyText(value.password)) {
-          // 普通 HTTP 下无法比对剪贴板内容，不能盲目覆盖后来复制的文字。
-          if (!navigator.clipboard?.readText || !navigator.clipboard.writeText) {
-            showNotice(t("已复制，请在用完后手动清空剪贴板。"));
-            return;
-          }
-          showNotice(t("已复制，30 秒后尝试清空"));
-          const timer = window.setTimeout(async () => {
-            try {
-              if (navigator.clipboard?.readText && await navigator.clipboard.readText() === value.password) await navigator.clipboard.writeText("");
-            } catch { /* 浏览器不允许读剪贴板时不覆盖用户后来复制的内容。 */ }
-          }, 30_000);
-          timers.current.push(timer);
-        } else showNotice(t("复制失败，请检查浏览器的剪贴板权限。"));
-      }
+      if (copy) await copySecretWithAutoClear(value.password, showNotice);
     } catch (error) { showNotice(error instanceof Error ? error.message : String(error)); }
     finally { setSecretId(null); }
   };
@@ -162,7 +124,7 @@ export function PluginLogins({ id, data, canSave, canDelete, browse, reload }: {
     menu.close();
     activeEditId.current = login.id;
     setEditSecretReady(false);
-    setEdit({ id: login.id, name: login.name, folder: login.folder ?? "", uri: login.uris[0] ?? "", username: login.username, password: "", totp: "", notes: "" });
+    setEdit({ id: login.id, name: login.name, folder: login.folder ?? "", uri: login.uris[0] ?? "", others: login.uris.slice(1), username: login.username, password: "", totp: "", notes: "" });
     const result = await fetchEditSecret(() => loadPluginLoginSecret(id, login.id, data.service));
     if (activeEditId.current !== login.id) return;
     if (result.ok) {
@@ -216,14 +178,14 @@ export function PluginLogins({ id, data, canSave, canDelete, browse, reload }: {
   for (const login of filtered) nameCounts.set(login.name, (nameCounts.get(login.name) ?? 0) + 1);
   const row = (login: PluginLoginView) => {
     const shownPassword = passwords[login.id];
-    const detail = login.uris[0] ? host(login.uris[0]) : login.username || t("无用户名");
+    const detail = login.uris[0] ? hostOf(login.uris[0]) : login.username || t("无用户名");
     const moreLabel = (nameCounts.get(login.name) ?? 0) > 1
       ? t("更多：{name}（{detail}）", { name: login.name, detail })
       : t("更多：{name}", { name: login.name });
     return <div className="plugin-login-wrap" key={login.id}>
       <div className="plugin-login-row">
         <span className="plugin-login-avatar">{login.name.slice(0, 1).toUpperCase() || "?"}</span>
-        <div className="plugin-login-info"><div className="plugin-login-name">{login.name}</div><div className={`plugin-login-meta${shownPassword ? " secret" : ""}`}>{shownPassword ?? `${login.username || t("无用户名")} · ${login.uris[0] ? host(login.uris[0]) : t("无网址")}`}</div></div>
+        <div className="plugin-login-info"><div className="plugin-login-name">{login.name}</div><div className={`plugin-login-meta${shownPassword ? " secret" : ""}`}>{shownPassword ?? `${login.username || t("无用户名")} · ${login.uris[0] ? hostOf(login.uris[0]) : t("无网址")}`}</div></div>
         {login.folder ? <span className="plugin-login-folder">{login.folder}</span> : null}
         {login.hasPasskey ? <span className="plugin-login-folder">{t("通行密钥")}</span> : null}
         <button className="hob-icon-btn" type="button" title={moreLabel} aria-label={moreLabel} onClick={event => menu.toggle(login.id, event.currentTarget)}><Icon name="more" size={16} /></button>
@@ -236,8 +198,8 @@ export function PluginLogins({ id, data, canSave, canDelete, browse, reload }: {
     <div className="plugin-login-status"><span className="plugin-login-status-text"><span className="plugin-login-status-dot" />{t("已开启")} <span className="plugin-login-count">· {t("{n} 个登录", { n: data.logins.length })}</span></span>{canSave ? <><input ref={file} className="plugin-file-input" type="file" accept=".csv,text/csv" onChange={event => { const selected = event.target.files?.[0]; event.target.value = ""; if (selected) void readFile(selected); }} /><button className="hob-btn plugin-login-import" type="button" onClick={() => file.current?.click()}>{t("从别处导入")}</button></> : null}</div>
     <div className="plugin-login-heading"><h2>{t("已保存的登录 {n} 个", { n: filtered.length })}</h2><label className="plugin-login-search"><Icon name="search" size={15} /><input aria-label={t("搜索名称、用户名或网址")} value={query} onChange={event => { setQuery(event.target.value); setLimit(20); }} placeholder={t("搜索名称、用户名或网址")} /></label></div>
     {imported ? <div className="plugin-import-preview"><div>{t("认出 {n} 条，{m} 条已存在会跳过", { n: imported.length, m: imported.filter(row => duplicate(row, data.logins)).length })}</div><div className="plugin-actions"><button className="hob-btn hob-btn-primary" type="button" disabled={importing} onClick={() => void doImport()}>{t("确认导入")}</button><button className="hob-btn" type="button" disabled={importing} onClick={() => setImported(null)}>{t("取消")}</button></div></div> : null}
-    {!browse && !query.trim() ? (data.logins.length ? <div className="plugin-empty-login">{t("输入名称、用户名或网址，查找要看的登录。")}</div> : <div className="plugin-empty-login">{t("还没有保存的登录")}</div>)
-      : filtered.length ? <><div className="plugin-login-list">{filtered.slice(0, limit).map(row)}</div>{filtered.length > limit ? <button className="hob-btn plugin-login-more" type="button" onClick={() => setLimit(value => value + 20)}>{t("再显示 {n} 个", { n: Math.min(20, filtered.length - limit) })}</button> : null}</> : <div className="plugin-empty-login">{query ? t("没有匹配的登录") : t("还没有保存的登录")}</div>}
+    {!browse && !query.trim() ? (data.logins.length ? <div className="plugin-empty-login">{t("输入名称、用户名或网址，查找要看的登录。")}</div> : <div className="plugin-empty-login">{t("暂无已保存的登录")}</div>)
+      : filtered.length ? <><div className="plugin-login-list">{filtered.slice(0, limit).map(row)}</div>{filtered.length > limit ? <button className="hob-btn plugin-login-more" type="button" onClick={() => setLimit(value => value + 20)}>{t("再显示 {n} 个", { n: Math.min(20, filtered.length - limit) })}</button> : null}</> : <div className="plugin-empty-login">{query ? t("没有匹配的登录") : t("暂无已保存的登录")}</div>}
     {notice ? <div className="plugin-login-notice" role="status">{notice}</div> : null}
     {menuLogin && <div className="plugin-login-menu plugin-menu" ref={menu.box}><button type="button" onClick={() => { menu.close(); void secret(menuLogin); }}>{t("显示密码")}</button><button type="button" onClick={() => { menu.close(); void secret(menuLogin, true); }}>{t("复制密码")}</button><button type="button" onClick={() => { menu.close(); void copyText(menuLogin.username).then(ok => showNotice(ok ? t("已复制用户名") : t("复制失败，请检查浏览器的剪贴板权限。"))); }}>{t("复制用户名")}</button>{canSave ? <button type="button" onClick={() => void beginEdit(menuLogin)}>{t("编辑")}</button> : null}{canDelete ? <button type="button" className="danger" onClick={() => void remove(menuLogin)}>{t("删除")}</button> : null}</div>}
     {secretId ? <span className="plugin-login-loading" aria-live="polite">{t("正在读取密码…")}</span> : null}

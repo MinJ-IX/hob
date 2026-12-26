@@ -67,11 +67,23 @@ function createMockBinDir(rootDir, dataDir) {
     path.join(binDir, "Xtigervnc"),
     `#!/usr/bin/env node
 import fs from "node:fs";
+import net from "node:net";
 const pidLog = ${JSON.stringify(path.join(dataDir, "mock-pids.jsonl"))};
 fs.appendFileSync(pidLog, JSON.stringify({ proc: "Xtigervnc", pid: process.pid, screen: process.env.DESKTOP_SCREEN ?? null }) + "\\n");
+let srv = null;
+if (process.env.MOCK_VNC_BIND === "1") {
+  const idx = process.argv.indexOf("-rfbport");
+  const port = idx >= 0 ? Number(process.argv[idx + 1]) : 0;
+  if (port > 0) {
+    srv = net.createServer((sock) => { sock.on("error", () => {}); });
+    srv.on("error", () => {});
+    srv.listen(port, "127.0.0.1");
+  }
+}
 const timer = setInterval(() => {}, 60000);
-process.on("SIGTERM", () => { clearInterval(timer); process.exit(0); });
-process.on("SIGINT", () => { clearInterval(timer); process.exit(0); });
+const stop = () => { clearInterval(timer); if (srv) srv.close(() => process.exit(0)); else process.exit(0); };
+process.on("SIGTERM", stop);
+process.on("SIGINT", stop);
 `,
   );
 
@@ -175,7 +187,14 @@ const userDir = userDirArg ? userDirArg.slice("--user-data-dir=".length) : "";
 const profile = classArg ? classArg.slice("--class=hob-".length) : path.basename(userDir);
 const cookiesFile = path.join(userDir, "mock-cookies.json");
 const reloadLogFile = path.join(userDir, "mock-reloads.json");
+const cdpLogFile = path.join(userDir, "mock-cdp-log.jsonl");
 const x11StateFile = ${JSON.stringify(x11StateFile)};
+
+function recordCdp(method) {
+  if (method === "Storage.getCookies" || method === "Storage.setCookies" || method === "Page.reload") {
+    fs.appendFileSync(cdpLogFile, JSON.stringify({ method, at: Date.now() }) + "\\n");
+  }
+}
 
 function loadCookies() {
   try { return JSON.parse(fs.readFileSync(cookiesFile, "utf8")); } catch { return []; }
@@ -229,6 +248,7 @@ wss.on("connection", (ws) => {
     let msg;
     try { msg = JSON.parse(raw.toString()); } catch { return; }
     const { id, method, params = {} } = msg;
+    recordCdp(method);
     if (method === "Storage.getCookies") {
       ws.send(JSON.stringify({ id, result: { cookies: loadCookies() } }));
       return;
@@ -907,4 +927,201 @@ test("并发 start/browser/start 与 DELETE 竞态：删除先介入不误报成
   assert.ok(ok && ok.running && ok.browserRunning, "ok 屏应仍正常运行");
   assert.equal(healthFinal.json.screens.some((s) => s.id === "race-a" && s.running), false);
   assert.equal(healthFinal.json.screens.some((s) => s.id === "race-b" && s.running), false);
+});
+
+function countCdpMethods(dataDir, profile) {
+  const file = path.join(dataDir, "profiles", profile, "mock-cdp-log.jsonl");
+  const counts = { getCookies: 0, setCookies: 0, reload: 0 };
+  try {
+    for (const line of fs.readFileSync(file, "utf8").split("\n")) {
+      if (!line) continue;
+      const { method } = JSON.parse(line);
+      if (method === "Storage.getCookies") counts.getCookies++;
+      else if (method === "Storage.setCookies") counts.setCookies++;
+      else if (method === "Page.reload") counts.reload++;
+    }
+  } catch {}
+  return counts;
+}
+
+function readMockCookies(dataDir, profile) {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(dataDir, "profiles", profile, "mock-cookies.json"), "utf8"));
+  } catch {
+    return [];
+  }
+}
+
+function writeMockCookies(dataDir, profile, cookies) {
+  fs.writeFileSync(path.join(dataDir, "profiles", profile, "mock-cookies.json"), JSON.stringify(cookies, null, 2));
+}
+
+function openWs(url, token) {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(url, { headers: { Authorization: `Bearer ${token}` } });
+    const timer = setTimeout(() => { ws.terminate(); reject(new Error(`WS 连接超时：${url}`)); }, 5000);
+    ws.once("open", () => { clearTimeout(timer); resolve(ws); });
+    ws.once("error", (err) => { clearTimeout(timer); reject(err); });
+  });
+}
+
+test("活跃期暂停 CDP 轮询与刷新、延迟队列恢复合并、preview 不阻塞且风控 Cookie 零同步", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "hob-desktop-sync-hygiene-"));
+  const dataDir = path.join(root, "data");
+  fs.mkdirSync(dataDir, { recursive: true });
+  const { binDir } = createMockBinDir(root, dataDir);
+  const srv = await startDesktopd({
+    dataDir,
+    binDir,
+    extraEnv: { DESKTOP_COOKIE_SYNC_MS: "150", MOCK_VNC_BIND: "1" },
+  });
+  t.after(async () => {
+    await srv.stop();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  // 启动两个共享屏 src 与 busy，并建立初始基线
+  assert.equal((await srv.req("POST", "/api/screens/src/browser/start")).status, 200);
+  assert.equal((await srv.req("POST", "/api/screens/busy/browser/start")).status, 200);
+  await cdpCall(`${srv.wsUrl}/cdp/src`, srv.token, "Storage.setCookies", {
+    cookies: [
+      { name: "sid", value: "v1", domain: "shop.example", path: "/" },
+      { name: "keep", value: "init", domain: "shop.example", path: "/" },
+    ],
+  });
+  assert.equal((await srv.req("POST", "/api/screens/src/browser/sync")).status, 200);
+  await waitFor(() => {
+    const list = readMockCookies(dataDir, "busy");
+    return list.some((c) => c.name === "sid" && c.value === "v1") && list.some((c) => c.name === "keep" && c.value === "init");
+  }, { timeoutMs: 3000, label: "busy 收到初始共享 Cookie" });
+  await new Promise((r) => setTimeout(r, 250));
+
+  // (a)+(b) 普通 VNC viewer（不带 preview=1，viewers > 0）期间零后台 CDP 活动，断开后自动合并延迟推入与本地变更并刷新
+  const vncWs = await openWs(`${srv.wsUrl}/vnc/busy`, srv.token);
+  await waitFor(async () => {
+    const health = await srv.req("GET", "/api/health");
+    return health.json.screens.find((s) => s.id === "busy")?.viewers === 1;
+  }, { timeoutMs: 3000, label: "busy viewers === 1" });
+
+  const cdpBeforeVnc = countCdpMethods(dataDir, "busy");
+  // 模拟用户在忙碌屏本地修改了 keep Cookie
+  const busyLocal = readMockCookies(dataDir, "busy").map((c) => (c.name === "keep" ? { ...c, value: "from-busy" } : c));
+  writeMockCookies(dataDir, "busy", busyLocal);
+  // 另一共享屏 src 写入共享 Cookie 与风控 Cookie 并立即同步
+  await cdpCall(`${srv.wsUrl}/cdp/src`, srv.token, "Storage.setCookies", {
+    cookies: [
+      { name: "sid", value: "from-src-vnc", domain: "shop.example", path: "/" },
+      { name: "new_key", value: "from-src", domain: "shop.example", path: "/" },
+      { name: "cf_clearance", value: "bot-vnc", domain: "shop.example", path: "/" },
+    ],
+  });
+  assert.equal((await srv.req("POST", "/api/screens/src/browser/sync")).status, 200);
+
+  await new Promise((r) => setTimeout(r, 700));
+  const cdpDuringVnc = countCdpMethods(dataDir, "busy");
+  assert.equal(cdpDuringVnc.getCookies - cdpBeforeVnc.getCookies, 0, "viewers > 0 期间不应调用 Storage.getCookies");
+  assert.equal(cdpDuringVnc.setCookies - cdpBeforeVnc.setCookies, 0, "viewers > 0 期间不应调用 Storage.setCookies");
+  assert.equal(cdpDuringVnc.reload - cdpBeforeVnc.reload, 0, "viewers > 0 期间不应调用 Page.reload");
+
+  vncWs.close();
+  await waitFor(async () => {
+    const health = await srv.req("GET", "/api/health");
+    return health.json.screens.find((s) => s.id === "busy")?.viewers === 0;
+  }, { timeoutMs: 3000, label: "busy viewers === 0" });
+
+  await waitFor(() => {
+    const b = readMockCookies(dataDir, "busy");
+    const s = readMockCookies(dataDir, "src");
+    return b.some((c) => c.name === "sid" && c.value === "from-src-vnc")
+      && b.some((c) => c.name === "new_key" && c.value === "from-src")
+      && b.some((c) => c.name === "keep" && c.value === "from-busy")
+      && s.some((c) => c.name === "keep" && c.value === "from-busy")
+      && countCdpMethods(dataDir, "busy").reload > cdpBeforeVnc.reload;
+  }, { timeoutMs: 4000, label: "VNC 断开后应用延迟推入、同步本地变更并刷新" });
+
+  // (a)+(b) CDP 连接（cdpClients > 0）期间零后台 CDP 活动，断开后本地优先覆盖生效
+  const cdpWs = await openWs(`${srv.wsUrl}/cdp/busy`, srv.token);
+  const cdpBeforeClient = countCdpMethods(dataDir, "busy");
+  // 忙碌屏本地把 sid 改成 busy-wins
+  const busyLocal2 = readMockCookies(dataDir, "busy").map((c) => (c.name === "sid" ? { ...c, value: "busy-wins" } : c));
+  writeMockCookies(dataDir, "busy", busyLocal2);
+  // src 同时修改同名 sid 和另一个键 extra
+  await cdpCall(`${srv.wsUrl}/cdp/src`, srv.token, "Storage.setCookies", {
+    cookies: [
+      { name: "sid", value: "src-loses", domain: "shop.example", path: "/" },
+      { name: "extra", value: "from-src-extra", domain: "shop.example", path: "/" },
+    ],
+  });
+  assert.equal((await srv.req("POST", "/api/screens/src/browser/sync")).status, 200);
+
+  await new Promise((r) => setTimeout(r, 700));
+  const cdpDuringClient = countCdpMethods(dataDir, "busy");
+  assert.equal(cdpDuringClient.getCookies - cdpBeforeClient.getCookies, 0, "cdpClients > 0 期间不应调用 Storage.getCookies");
+  assert.equal(cdpDuringClient.setCookies - cdpBeforeClient.setCookies, 0, "cdpClients > 0 期间不应调用 Storage.setCookies");
+  assert.equal(cdpDuringClient.reload - cdpBeforeClient.reload, 0, "cdpClients > 0 期间不应调用 Page.reload");
+
+  // 忙碌屏还在用，这时新开的共享屏也拿得到它刚登录的状态
+  assert.equal((await srv.req("POST", "/api/screens/late/browser/start")).status, 200);
+  assert.equal(readMockCookies(dataDir, "late").find((c) => c.name === "sid")?.value, "busy-wins");
+
+  cdpWs.close();
+  await waitFor(() => {
+    const b = readMockCookies(dataDir, "busy");
+    const s = readMockCookies(dataDir, "src");
+    return b.some((c) => c.name === "sid" && c.value === "busy-wins")
+      && b.some((c) => c.name === "extra" && c.value === "from-src-extra")
+      && s.some((c) => c.name === "sid" && c.value === "busy-wins");
+  }, { timeoutMs: 4000, label: "CDP 断开后保留本地优先改动并应用其他延迟键" });
+
+  // (c) preview=1 右栏只读预览不阻塞空闲同步
+  const previewWs = await openWs(`${srv.wsUrl}/vnc/busy?preview=1`, srv.token);
+  await new Promise((r) => setTimeout(r, 150));
+  const healthPreview = await srv.req("GET", "/api/health");
+  assert.equal(healthPreview.json.screens.find((s) => s.id === "busy")?.viewers, 0);
+  const cdpBeforePreview = countCdpMethods(dataDir, "busy");
+  await cdpCall(`${srv.wsUrl}/cdp/src`, srv.token, "Storage.setCookies", {
+    cookies: [{ name: "preview_ok", value: "yes", domain: "shop.example", path: "/" }],
+  });
+  assert.equal((await srv.req("POST", "/api/screens/src/browser/sync")).status, 200);
+  await waitFor(() => {
+    return readMockCookies(dataDir, "busy").some((c) => c.name === "preview_ok" && c.value === "yes")
+      && countCdpMethods(dataDir, "busy").getCookies > cdpBeforePreview.getCookies;
+  }, { timeoutMs: 3000, label: "preview=1 下空闲同步照常进行" });
+  previewWs.close();
+
+  // (d) 仅写入风控 Cookie 零同步零刷新；连同普通 sid 写入时仅同步 sid，原屏风控 Cookie 保持完好
+  await new Promise((r) => setTimeout(r, 250));
+  const wafNames = ["cf_clearance", "__cf_bm", "_abck", "datadome", "incap_ses_1"];
+  const reloadBeforeWaf = countCdpMethods(dataDir, "busy").reload;
+  await cdpCall(`${srv.wsUrl}/cdp/src`, srv.token, "Storage.setCookies", {
+    cookies: wafNames.map((name) => ({ name, value: `waf-${name}`, domain: "shop.example", path: "/" })),
+  });
+  assert.equal((await srv.req("POST", "/api/screens/src/browser/sync")).status, 200);
+  await new Promise((r) => setTimeout(r, 450));
+
+  const storeAfterWafOnly = JSON.parse(fs.readFileSync(path.join(dataDir, "shared-login", "cookies.json"), "utf8"));
+  for (const name of wafNames) {
+    assert.equal(storeAfterWafOnly.cookies.some((c) => c.name === name), false, `shared-login 不应包含 ${name}`);
+    assert.equal(readMockCookies(dataDir, "busy").some((c) => c.name === name), false, `busy 不应收到 ${name}`);
+  }
+  assert.equal(countCdpMethods(dataDir, "busy").reload, reloadBeforeWaf, "仅风控 Cookie 变化不应触发刷新");
+
+  await cdpCall(`${srv.wsUrl}/cdp/src`, srv.token, "Storage.setCookies", {
+    cookies: [{ name: "auth_sid", value: "ok", domain: "shop.example", path: "/" }],
+  });
+  assert.equal((await srv.req("POST", "/api/screens/src/browser/sync")).status, 200);
+  await waitFor(() => readMockCookies(dataDir, "busy").some((c) => c.name === "auth_sid" && c.value === "ok"), {
+    timeoutMs: 3000,
+    label: "普通 auth_sid 正常同步到 busy",
+  });
+
+  const storeFinal = JSON.parse(fs.readFileSync(path.join(dataDir, "shared-login", "cookies.json"), "utf8"));
+  assert.equal(storeFinal.cookies.some((c) => c.name === "auth_sid" && c.value === "ok"), true);
+  const srcFinal = readMockCookies(dataDir, "src");
+  const busyFinal = readMockCookies(dataDir, "busy");
+  for (const name of wafNames) {
+    assert.equal(storeFinal.cookies.some((c) => c.name === name), false, `最终 shared-login 不应包含 ${name}`);
+    assert.equal(busyFinal.some((c) => c.name === name), false, `最终 busy 不应包含 ${name}`);
+    assert.equal(srcFinal.some((c) => c.name === name && c.value === `waf-${name}`), true, `原屏本地 ${name} 应完好保留`);
+  }
 });

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, createReadStream, createWriteStream, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, createReadStream, createWriteStream, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer as createHttpsServer } from "node:https";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -22,7 +22,7 @@ async function writeBackupArchive(options: Parameters<typeof createBackupStream>
 }
 import { runRestoreCli } from "../src/backup-cli.ts";
 import {
-  acquireHobLock,
+  claimHobLock,
   applyPendingRestore,
   cancelPendingRestore,
   NewerBackupVersionError,
@@ -117,6 +117,40 @@ describe("backup-restore", () => {
     expect(readFileSync(join(appDir, "app.js"), "utf8")).toBe("console.log('app-v1');");
     expect(existsSync(join(home, ".restore-pending"))).toBe(false);
     expect(readLastRestore(home)?.archiveName).toBe(created.archiveName);
+  });
+
+  it("工作目录里有链接也恢复得了：指到目录的、已经失效的，都照原样放回去", async () => {
+    const root = makeTmp();
+    const { home } = buildSampleHome(root), work = join(home, "assistants", "hob", "work");
+    const links = { current: "releases", dead: "nowhere", python: "/no/such/python3" };
+    mkdirSync(join(work, "releases"), { recursive: true });
+    writeFileSync(join(work, "releases", "a.txt"), "a");
+    for (const [name, target] of Object.entries(links)) symlinkSync(target, join(work, name));
+    const created = await writeBackupArchive({ home, outputDir: join(root, "backups"), encrypt: true, password: "pw", includeAssistantWork: true });
+    const target = join(root, "moved");
+    // 恢复到空目录，再在已经有这些链接的目录上恢复一次
+    for (let round = 0; round < 2; round += 1) {
+      await stageRestoreFromArchive({ home: target, archivePath: created.archivePath, archiveName: created.archiveName, password: "pw", categories: ["conversations"] });
+      expect(applyPendingRestore(target)?.archiveName).toBe(created.archiveName);
+      for (const [name, to] of Object.entries(links)) expect(readlinkSync(join(target, "assistants", "hob", "work", name))).toBe(to);
+      expect(readFileSync(join(target, "assistants", "hob", "work", "current", "a.txt"), "utf8")).toBe("a");
+    }
+  });
+
+  it("备份时勾了「任务的工作目录」，恢复就把里面的文件都放回去，后来新加的不删", async () => {
+    const root = makeTmp();
+    const { home } = buildSampleHome(root), work = join(home, "assistants", "hob", "jobs", "j9", "work");
+    mkdirSync(join(work, "notes"), { recursive: true });
+    writeFileSync(join(work, "notes", "tide.txt"), "v1");
+    const created = await writeBackupArchive({ home, outputDir: join(root, "backups"), encrypt: true, password: "pw", includeAssistantWork: false, includeJobWork: true });
+    writeFileSync(join(work, "notes", "tide.txt"), "v2");
+    writeFileSync(join(work, "later.txt"), "后来的");
+    for (const target of [home, join(root, "moved")]) {
+      await stageRestoreFromArchive({ home: target, archivePath: created.archivePath, archiveName: created.archiveName, password: "pw", categories: ["conversations"] });
+      applyPendingRestore(target);
+      expect(readFileSync(join(target, "assistants", "hob", "jobs", "j9", "work", "notes", "tide.txt"), "utf8")).toBe("v1");
+    }
+    expect(readFileSync(join(work, "later.txt"), "utf8")).toBe("后来的");
   });
 
   it("supports selective category restore and cancelPendingRestore", async () => {
@@ -331,7 +365,7 @@ describe("hob restore CLI", () => {
     writeFileSync(join(home, "assistants", "hob", "router.jsonl"), '{"id":"mutated"}\n');
 
     // 模拟 Hob 正在运行（持锁）
-    const release = acquireHobLock(home, 30463);
+    const lock = claimHobLock(home, 30463);
     try {
       await expect(
         runRestoreCli([created.archivePath, "--only", "knowledge"], {
@@ -341,7 +375,7 @@ describe("hob restore CLI", () => {
         }),
       ).rejects.toThrow(/正在运行/);
     } finally {
-      release();
+      lock.release();
     }
 
     // 通过真实 bin/hob.mjs 子进程恢复 knowledge

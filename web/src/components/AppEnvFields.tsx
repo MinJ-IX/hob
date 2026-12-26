@@ -518,7 +518,7 @@ export function AppEnvPanel({
       if (!trimmed) {
         entry.keyErr = t("变量名不能为空");
       } else if (!isValidAppEnvKey(trimmed)) {
-        entry.keyErr = t("只能用字母、数字和下划线，且不能以数字开头");
+        entry.keyErr = t("仅支持字母、数字和下划线，且不能以数字开头");
       } else if (isForbiddenAppEnvKey(trimmed)) {
         entry.keyErr = t("系统保留变量，禁止设置");
       } else if (schemaKeysUpper.has(trimmed.toUpperCase()) || row.conflictWithConfig) {
@@ -777,7 +777,7 @@ export function AppEnvPanel({
                               spellCheck={false}
                               autoCapitalize="off"
                               autoCorrect="off"
-                              placeholder={t("变量名，如 API_BASE")}
+                              placeholder={t("变量名，例如 API_BASE")}
                               aria-label={t("环境变量名")}
                               onChange={(e) => {
                                 const nextKey = e.target.value;

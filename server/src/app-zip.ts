@@ -56,7 +56,7 @@ export function relativizeCommand(command: string, appDir: string): string {
     try { real = realpathSync(resolved); } catch { real = undefined; }
     const inside = isSameOrInside(realAppDir, resolved) || (real !== undefined && isSameOrInside(realAppDirReal, real));
     if (!inside) {
-      throw new Error(t("启动命令里的路径 {path} 在应用目录外面（或不存在），没法随 zip 带走：导出前把它改成应用目录里的相对路径或配置项。", { path: candidate }));
+      throw new Error(t("启动命令中的路径 {path} 位于应用目录之外（或不存在），无法随 zip 导出。请在导出前改为应用目录内的相对路径或配置项。", { path: candidate }));
     }
     const rel = relative(realAppDir, resolved).split(sep).join("/") || ".";
     return token.split(candidate).join(rel);
@@ -118,7 +118,7 @@ function buildExportManifest(home: string, rec: AppRecord, collected: CollectRel
   const web = rec.web;
   const run = rec.command ? relativizeCommand(rec.command, rec.dir) : undefined;
   if (web && !run && !collected.files.some((f) => f.relPath === "index.html")) {
-    throw new Error(t("这是一个静态网页应用，但代码目录里没有 index.html，装到别人机器上打不开，先补上再导出。"));
+    throw new Error(t("这是静态网页应用，但代码目录中没有 index.html，安装到其他机器后无法打开。请补充后再导出。"));
   }
   const generated: Record<string, unknown> = {
     id,
@@ -158,9 +158,7 @@ function buildExportManifest(home: string, rec: AppRecord, collected: CollectRel
 }
 
 /** 把一个应用打成可以发给别人、对方导入就能用的 zip。 */
-export function exportAppZip(runtime: HobRuntime, appId: string): { filename: string; zip: Buffer } {
-  const rec = runtime.apps.get(appId);
-  if (!rec) throw new Error(t("应用不存在"));
+export function exportAppZip(runtime: HobRuntime, rec: AppRecord): { filename: string; zip: Buffer } {
   const dataDir = assistantAppDataDir(runtime.home, rec.assistantId, rec.id);
   const collected = collectAppReleaseFiles(rec.dir, dataDir);
 
@@ -176,7 +174,7 @@ export function exportAppZip(runtime: HobRuntime, appId: string): { filename: st
         ? `- ${hit.file} · ${t("凭据/密钥文件")}`
         : `- ${hit.file}:${hit.line} · ${hit.kind}`,
     ).join("\n");
-    throw new Error(t("不能导出「{name}」：扫描发现疑似密钥或凭据，先处理（改成 app.json 里 config 声明的配置项，或删掉凭据文件）再导出：\n{detail}", { name: rec.name, detail }));
+    throw new Error(t("无法导出「{name}」：扫描发现疑似密钥或凭据。请先处理（改为 app.json 中 config 声明的配置项，或删除凭据文件）再导出：\n{detail}", { name: rec.name, detail }));
   }
 
   const entries: ZipEntry[] = releaseFiles.map((f) => ({ name: f.relPath, data: readFileSync(f.absPath) }));

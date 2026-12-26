@@ -676,13 +676,15 @@ export async function queryCredentialCandidates(
   };
 }
 
-/** 录入/保存提供者顺序：默认自带密码库（vault）优先；若显式传入合法偏好来源则排第一（绝不静默替换不可用的指定来源）。 */
+/** 录入/保存提供者顺序：显式指定优先；未指定时先看 general.passwordsSaveTo，没写或不可用时用自带密码库（vault）。 */
 export function selectEntryProviders(
   runtime: HobRuntime,
   assistantId: string,
   options: { preferredProvider?: string } = {},
 ): LoginEntryProvider[] {
-  const preferred = options.preferredProvider?.trim();
+  const explicit = options.preferredProvider?.trim();
+  const configured = !explicit ? runtime.settings?.settings?.general?.passwordsSaveTo?.trim() : undefined;
+  const preferred = explicit || configured || undefined;
   const seen = new Set<string>();
   return (runtime.plugins?.credentialProviders?.(assistantId, "save") ?? [])
     .sort((a, b) => {

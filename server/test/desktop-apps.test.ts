@@ -1,4 +1,5 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { fileOf } from "./stored-files.ts";
 import type { AddressInfo } from "node:net";
 import { WebSocket, WebSocketServer } from "ws";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -826,7 +827,7 @@ describe("P2B-3: desktop_app 工具、LRU/删屏护栏与熔断告警", () => {
     }
   });
 
-  it("Router（单聊与群聊）及 Worker 均按独立权限门禁暴露 desktop_app / desktop_exec / desktop_files，且脱敏与活动标签正常", async () => {
+  it("Router（单聊与群聊）及 Worker 均按独立权限门禁暴露 desktop_app，且脱敏与活动标签正常", async () => {
     const fake = await startFakeDesktopd({
       capabilities: [...MULTI_SCREEN_CAPABILITIES, "screen-files", "exec", DESKTOP_APPS_CAPABILITY],
     });
@@ -846,7 +847,7 @@ describe("P2B-3: desktop_app 工具、LRU/删屏护栏与熔断告警", () => {
       const originalOpen = hob.runtime.pi.open.bind(hob.runtime.pi);
       vi.spyOn(hob.runtime.pi, "open").mockImplementation(async (options) => {
         opened.push({
-          file: options.file,
+          file: fileOf(options.log),
           names: [...(options.tools ?? []), ...(options.customTools ?? []).map((t) => t.name)],
         });
         return originalOpen(options);
@@ -854,11 +855,11 @@ describe("P2B-3: desktop_app 工具、LRU/删屏护栏与熔断告警", () => {
 
       // Router 单聊（hob: exec=true, write=true）
       await hob.runtime.router.ensure("hob");
-      // Router 群聊（hob: GROUP_TOOL_NAMES 同时含 desktop_app / desktop_exec / desktop_files）
+      // Router 群聊（hob: GROUP_TOOL_NAMES 含 desktop_app）
       await hob.runtime.router.ensure("hob", { groupId: group.id });
-      // Router 单聊（noexec: exec=false -> 无 desktop_app/desktop_exec，但保留 desktop_files）
+      // Router 单聊（noexec: exec=false -> 无 desktop_app 和 GUI 工具）
       await hob.runtime.router.ensure("noexec");
-      // Router 单聊（nowrite: exec=true, write=false -> 有 desktop_app/desktop_exec/desktop_files）
+      // Router 单聊（nowrite: exec=true, write=false -> 有 desktop_app）
       await hob.runtime.router.ensure("nowrite");
 
       // Worker（hob vs noexec vs nowrite）
@@ -883,24 +884,20 @@ describe("P2B-3: desktop_app 工具、LRU/删屏护栏与熔断告警", () => {
       const workerNoExec = opened.find((o) => o.file.includes("/assistants/noexec/jobs/") && o.file.endsWith("worker.jsonl"))!;
       const workerNoWrite = opened.find((o) => o.file.includes("/assistants/nowrite/jobs/") && o.file.endsWith("worker.jsonl"))!;
 
-      expect(routerHobDirect.names).toEqual(expect.arrayContaining(["desktop_app", "desktop_exec", "desktop_files", "desktop_window", "desktop_screenshot", "desktop_action"]));
-      expect(routerHobGroup.names).toEqual(expect.arrayContaining(["desktop_app", "desktop_exec", "desktop_files", "desktop_window", "desktop_screenshot", "desktop_action"]));
-      expect(routerNoExec.names).toContain("desktop_files");
+      expect(routerHobDirect.names).toEqual(expect.arrayContaining(["desktop_app", "desktop_window", "desktop_screenshot", "desktop_action"]));
+      expect(routerHobGroup.names).toEqual(expect.arrayContaining(["desktop_app", "desktop_window", "desktop_screenshot", "desktop_action"]));
       expect(routerNoExec.names).not.toContain("desktop_app");
-      expect(routerNoExec.names).not.toContain("desktop_exec");
       expect(routerNoExec.names).not.toContain("desktop_window");
       expect(routerNoExec.names).not.toContain("desktop_screenshot");
       expect(routerNoExec.names).not.toContain("desktop_action");
-      expect(routerNoWrite.names).toEqual(expect.arrayContaining(["desktop_app", "desktop_exec", "desktop_files", "desktop_window", "desktop_screenshot", "desktop_action"]));
+      expect(routerNoWrite.names).toEqual(expect.arrayContaining(["desktop_app", "desktop_window", "desktop_screenshot", "desktop_action"]));
 
-      expect(workerHob.names).toEqual(expect.arrayContaining(["desktop_screenshot", "desktop_action", "desktop_window", "desktop_files", "desktop_exec", "desktop_app"]));
-      expect(workerNoExec.names).toContain("desktop_files");
+      expect(workerHob.names).toEqual(expect.arrayContaining(["desktop_screenshot", "desktop_action", "desktop_window", "desktop_app"]));
       expect(workerNoExec.names).not.toContain("desktop_app");
-      expect(workerNoExec.names).not.toContain("desktop_exec");
       expect(workerNoExec.names).not.toContain("desktop_window");
       expect(workerNoExec.names).not.toContain("desktop_screenshot");
       expect(workerNoExec.names).not.toContain("desktop_action");
-      expect(workerNoWrite.names).toEqual(expect.arrayContaining(["desktop_screenshot", "desktop_action", "desktop_window", "desktop_files", "desktop_exec", "desktop_app"]));
+      expect(workerNoWrite.names).toEqual(expect.arrayContaining(["desktop_screenshot", "desktop_action", "desktop_window", "desktop_app"]));
 
       // strictTools 严格校验参数（拒绝未知字段，允许合法 env 键值）
       const sessionForSchema = new DesktopToolSession(hob.runtime, "hob");

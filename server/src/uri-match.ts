@@ -1,3 +1,4 @@
+import { timed } from "./bounds.ts";
 import type { CredentialUri, UriMatchMode } from "../../shared/types.ts";
 
 export const URI_MATCH_BASE_DOMAIN = 0 as const;
@@ -152,7 +153,8 @@ export function matchUriEntry(entry: CredentialUri, pageUrl: string): UriMatchRe
     case URI_MATCH_REGEX: {
       let matched = false;
       try {
-        matched = new RegExp(savedUri).test(pageUrl);
+        // 正则是用户自己写的，写得不好会一直算下去
+        matched = timed(100, () => new RegExp(savedUri).test(pageUrl));
       } catch {
         return null;
       }

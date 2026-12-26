@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { mkdirSync } from "node:fs";
+import { SessionLog } from "../src/session-log.ts";
 import type { Item, Job } from "../../shared/types.ts";
 import { answerApproval, createFromDraft } from "../src/actions.ts";
 import { seedModels } from "../src/settings.ts";
@@ -14,6 +14,7 @@ import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai";
 import { briefModelError } from "../src/text.ts";
 import { setLocale } from "../../shared/i18n.ts";
 import { join } from "node:path";
+import { fileOf, readFileSync, writeFileSync } from "./stored-files.ts";
 
 /** 模型这一轮收到的系统提示词：pi 把它存成 system 消息的 sections，改了的话再加一条只带 diff 的 system 消息。 */
 function systemText(context: {
@@ -141,9 +142,9 @@ describe("Router", () => {
       await hob.runtime.router.send("hob", { text: "你好" });
       await hob.runtime.router.waitIdle("hob");
       await hob.runtime.router.event("hob", "任务完成");
-      await waitFor(() => readFileSync(hob.runtime.store.routerFile("hob"), "utf8").includes("[hob-event] 任务完成"));
+      await waitFor(() => readFileSync(fileOf(hob.runtime.store.routerLog("hob")), "utf8").includes("[hob-event] 任务完成"));
       await hob.runtime.router.waitIdle("hob");
-      const entries = readFileSync(hob.runtime.store.routerFile("hob"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+      const entries = readFileSync(fileOf(hob.runtime.store.routerLog("hob")), "utf8").trim().split("\n").map((line) => JSON.parse(line));
       const user = entries.find((entry) => entry.type === "message" && entry.message?.role === "user");
       expect(JSON.stringify(user.message.content)).toContain("【现在】");
       expect(JSON.stringify(user.message.content)).toContain("你好");
@@ -1069,10 +1070,10 @@ describe("Router", () => {
     );
   });
 
-  it("openSession 只读一遍既有会话文件，且在 memory.onSessionOpen 前恢复 compactEpoch", async () => {
+  it("openSession 只读一遍既有会话，且在 memory.onSessionOpen 前恢复 compactEpoch", async () => {
     const hob = makeHob({}, { memory: "off" });
     try {
-      const file = hob.runtime.store.routerFile("hob");
+      const file = fileOf(hob.runtime.store.routerLog("hob"));
       mkdirSync(join(hob.home, "assistants", "hob"), { recursive: true });
       writeFileSync(
         file,
@@ -1088,11 +1089,11 @@ describe("Router", () => {
         seenSessionId = ctx.sessionId;
         return undefined;
       });
-      const smOpen = vi.spyOn(SessionManager, "open");
+      const smOpen = vi.spyOn(SessionLog.prototype, "open");
       const state = await hob.runtime.router.ensure("hob");
       expect(seenSessionId).toBe("hob:dm:hob:e2");
       expect(state.compactEpoch).toBe(2);
-      expect(smOpen.mock.calls.filter(([openedFile]) => openedFile === file)).toHaveLength(1);
+      expect(smOpen.mock.contexts.filter((log) => fileOf(log as SessionLog) === file)).toHaveLength(1);
     } finally {
       hob.close();
     }

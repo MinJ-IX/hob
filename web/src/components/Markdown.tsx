@@ -1,7 +1,9 @@
 import { t } from "../../../shared/i18n.ts";
-import { memo, useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { copyText } from "../clipboard.ts";
 import { iconSvg } from "../icons.tsx";
+import { MermaidCard } from "./MermaidCard.tsx";
 import { hasCode, hasMath, isHighlightLoaded, loadHighlight, loadMath, renderInlineMarkdown, renderMarkdown } from "../markdown.ts";
 import { getKnowledgeEntry, openEmbeddedImage, openFilePreview, setNotice } from "../store.ts";
 import { ApiError } from "../api.ts";
@@ -33,7 +35,15 @@ export const Markdown = memo(function Markdown({ text, className, inline, stream
   // 整个界面跟着一份状态重画（回首页、任务进度推送），正文没变就不再解析一遍，长任务、长对话才不卡
   const mentionKey = mentions?.join("\n");
   const html = useMemo(() => (inline ? renderInlineMarkdown(text) : renderMarkdown(text, mentions)), [text, inline, mentionKey, mathVersion, codeVersion]);
-  return <div className={className} data-markdown={html.includes("<img ") ? "" : undefined} onClick={(event) => {
+  // 图示画在正文里它自己的位置；还在输出时每个字都会重写正文，写完再画
+  const root = useRef<HTMLDivElement>(null);
+  const [diagrams, setDiagrams] = useState<HTMLElement[]>([]);
+  useLayoutEffect(() => {
+    const found = streaming || !html.includes('class="md-diagram"') ? [] : [...root.current!.querySelectorAll<HTMLElement>(".md-diagram")];
+    for (const place of found) place.replaceChildren();
+    setDiagrams((old) => (old.length || found.length ? found : old));
+  }, [html, streaming]);
+  return <><div ref={root} className={className} data-markdown={html.includes("<img ") ? "" : undefined} onClick={(event) => {
     if (event.target instanceof HTMLImageElement) {
       event.preventDefault(); event.stopPropagation();
       openEmbeddedImage(event.target);
@@ -66,5 +76,7 @@ export const Markdown = memo(function Markdown({ text, className, inline, stream
       button.setAttribute("aria-label", t("已复制"));
       window.setTimeout(() => { button.classList.remove("copied"); button.innerHTML = iconSvg("copy", 15); button.setAttribute("aria-label", t("复制代码")); }, 1500);
     });
-  }} dangerouslySetInnerHTML={{ __html: html + (streaming ? '<span class="cur"></span>' : "") }} />;
+  }} dangerouslySetInnerHTML={{ __html: html + (streaming ? '<span class="cur"></span>' : "") }} />
+    {diagrams.map((place, i) => createPortal(<MermaidCard source={place.dataset.source ?? ""} className="md-diagram-card" />, place, String(i)))}
+  </>;
 });

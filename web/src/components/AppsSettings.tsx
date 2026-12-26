@@ -111,7 +111,7 @@ export function AppsSettingsSection() {
 
   return (
     <>
-      <PageHead title={t("应用")} desc={t("应用从哪个地址提供。在启动配置里改，改完重启 Hob；这里只显示，改不了。")} />
+      <PageHead title={t("应用")} desc={t("应用的访问地址。此处仅供查看，如需修改，请编辑启动配置并重启 Hob。")} />
 
       {s.appsSettingsError && info ? <ErrorState size="compact" title={t("读取应用设置失败")} error={s.appsSettingsError} onRetry={() => void loadAppsSettings()} /> : null}
 
@@ -133,17 +133,17 @@ export function AppsSettingsSection() {
               </div>
               <div className="mline">
                 <span className="k">{t("对外地址")}</span>
-                <span className="vals app-addr app-addr-long">{info.url ?? t("还没算出来")}</span>
+                <span className="vals app-addr app-addr-long">{info.url ?? t("尚未计算完成")}</span>
               </div>
             </div>
             {info.unavailable ? <div className="app-why">{info.unavailable}</div> : null}
-            {info.portError ? <div className="app-why">{t("应用端口没能打开：{error}", { error: info.portError })}</div> : null}
+            {info.portError ? <div className="app-why">{t("应用端口开启失败：{error}", { error: info.portError })}</div> : null}
           </Group>
 
           <Group>
             <div className="lbl">{t("能不能连上")}</div>
             {!info.probe ? (
-              <div className="note">{t("还没有带网页的应用，有了应用以后才能检测。")}</div>
+              <div className="note">{t("暂无带网页的应用，创建后方可检测。")}</div>
             ) : (
               <>
                 <div className="group-card settings-card">
@@ -151,7 +151,7 @@ export function AppsSettingsSection() {
                     <span className="k">{t("检测结果")}</span>
                     <span className="vals">
                       <span className={`app-probe ${probe ? (probe.ok ? "ok" : "bad") : ""}`}>
-                        <i aria-hidden="true" />{probe === null ? t("正在检测…") : probe.ok ? t("能连上") : t("连不上")}
+                        <i aria-hidden="true" />{probe === null ? t("正在检测…") : probe.ok ? t("能连上") : t("无法连接")}
                       </span>
                       <button className="hob-btn" onClick={() => void probeApps()}>{t("重新检测")}</button>
                     </span>

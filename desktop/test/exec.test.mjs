@@ -632,3 +632,63 @@ test("ScreenExecManager：忽略 SIGTERM 时升级 SIGKILL；遇 EPERM 且 sudo 
     `宽限期后应升级 sudo -n kill -KILL -- -<pgid>，实际调用：${JSON.stringify(sudoCalls)}`,
   );
 });
+
+test("link：推程序要核对 sha256，屏幕环境里起它并两头搬字节；连着不回收，停屏时进程结束", async (t) => {
+  const d = await startDesktopd(t, { extraEnv: { DESKTOP_IDLE_MINUTES: "0.01" } });
+  assert.ok((await (await d.api("/api/health")).json()).capabilities.includes("link"));
+
+  // 假程序：先报自己的环境，再原样回话；标准输入关了就退出
+  const program = `
+    process.stdout.write(JSON.stringify({ pid: process.pid, argv: process.argv.slice(2), display: process.env.DISPLAY, token: process.env.DESKTOP_TOKEN ?? null }) + "\\n");
+    process.stdin.pipe(process.stdout);
+    process.stdin.on("end", () => process.exit(0));
+  `;
+  const sha = crypto.createHash("sha256").update(program).digest("hex");
+  const push = (body, hash, token = d.masterToken) => fetch(`${d.baseUrl}/api/link-program`, { method: "PUT", headers: { authorization: `Bearer ${token}`, "x-hob-sha256": hash }, body });
+  assert.equal((await push(program, sha, "wrong")).status, 401);
+  assert.equal((await push("别的内容", sha)).status, 400);
+
+  const open = (screen, hash = sha, token = d.masterToken) => new Promise((resolve, reject) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${d.port}/link/${screen}?program=${hash}`, { headers: { Authorization: `Bearer ${token}` } });
+    let text = "";
+    ws.on("message", (data) => { text += data.toString(); });
+    ws.once("open", () => resolve({ ws, read: () => text }));
+    ws.once("unexpected-response", (_req, res) => { res.resume(); ws.terminate(); resolve({ status: res.statusCode }); });
+    ws.once("error", reject);
+  });
+  assert.equal((await open("main", sha, "wrong")).status, 401);
+  assert.equal((await open("main")).status, 409);
+  assert.equal((await push(program, sha)).status, 200);
+  assert.equal((await open("main")).status, 404);
+  assert.equal((await d.api("/api/screens/main/start", { method: "POST", body: {} })).status, 200);
+
+  const connect = async () => {
+    const link = await open("main");
+    const hello = await waitFor(() => link.read().includes("\n") && JSON.parse(link.read().split("\n")[0]), { label: "程序起来" });
+    return { ...link, hello };
+  };
+  const link = await connect();
+  assert.deepEqual([link.hello.argv, link.hello.display, link.hello.token], [["--serve"], ":1", null]);
+  link.ws.send(Buffer.from("ping\n"));
+  await waitFor(() => link.read().includes("ping"), { label: "回话" });
+
+  const running = async () => (await (await d.api("/api/health")).json()).screens.some((screen) => screen.id === "main" && screen.running);
+  await new Promise((r) => setTimeout(r, 1500));
+  assert.equal(await running(), true, "连着的屏幕不能被闲置回收");
+  link.ws.close();
+  await waitFor(() => !isPidAlive(link.hello.pid), { label: "断开后进程结束" });
+  await waitFor(async () => !(await running()), { label: "断开后重新计时、到点回收" });
+
+  await d.api("/api/screens/main/start", { method: "POST", body: {} });
+  const again = await connect();
+  const closed = new Promise((resolve) => again.ws.once("close", resolve));
+  assert.equal((await d.api("/api/screens/main/stop", { method: "POST", body: {} })).status, 200);
+  await closed;
+  await waitFor(() => !isPidAlive(again.hello.pid), { label: "停屏后进程结束" });
+
+  // 换了新版本，旧的删掉
+  const next = `${program}\n// next`;
+  assert.equal((await push(next, crypto.createHash("sha256").update(next).digest("hex"))).status, 200);
+  await d.api("/api/screens/main/start", { method: "POST", body: {} });
+  assert.equal((await open("main")).status, 409);
+});

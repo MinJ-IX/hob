@@ -14,14 +14,15 @@ realApi.pluginCatalog = async () => ({ plugins: [] });
 realApi.savePluginConfig = async (_id, values) => { calls.config++; window.savedPluginValues = values; for (const [key, value] of Object.entries(values)) plugin.config[key].value = value; return plugin; };
 realApi.startPluginOAuth = async () => { calls.oauth++; return { authorizationUrl: "https://auth.example.test/", callbackUrl: `${location.origin}/api/plugins/oauth/callback` }; };
 realApi.patchPlugin = async (_id, patch) => { calls.mcp++; window.lastPluginPatch = patch; if (calls.mcp === 1) throw new Error("测试失败"); if (patch.enabled !== undefined && calls.mcp > 2) plugin.plugin.enabled = patch.enabled; if (patch.tools) { plugin.plugin.tools = patch.tools; plugin.services[0].tools[0].enabled = patch.tools.read?.enabled !== false; } if (patch.assistants) plugin.plugin.assistants = patch.assistants; if (patch.exposure) plugin.plugin.exposure = patch.exposure; return plugin; };
-realApi.patchAssistant = async (id, patch) => {
+realApi.patchGroup = realApi.patchAssistant = async (id, patch) => {
   const saved = JSON.parse(localStorage.getItem("fixture.assistants") ?? "{}");
   saved[id] = patch.pinOrder;
   localStorage.setItem("fixture.assistants", JSON.stringify(saved));
   return {};
 };
 const store = await import("../src/store.ts");
-const { QuestionCard, JobCard } = await import("../src/components/Items.tsx");
+const { QuestionCard } = await import("../src/components/Items.tsx");
+const { ReplyBox } = await import("../src/components/JobDetail.tsx");
 const { PluginDetail } = await import("../src/components/PluginDetail.tsx");
 const { conversations, pinList } = await import("../src/home.ts");
 const approval = { id: "approval", assistantId: "hob", title: "是否继续？", options: [{ key: "A", label: "继续" }, { key: "B", label: "暂停" }], status: "pending", source: "router", createdAt: "2026-01-01" };
@@ -33,8 +34,7 @@ if (which === "mcp") store.getState().assistants = [{ id: "hob", name: "Hob" }, 
 if (which === "pins") {
   const saved = JSON.parse(localStorage.getItem("fixture.assistants") ?? "{}");
   store.getState().assistants = ["a", "b"].map(id => ({ id, name: id, duty: "", pinned: true, hidden: false, createdAt: "2026-01-01", pinOrder: saved[id] }));
-  store.getState().groups = [{ id: "g", name: "群", purpose: "", ownerId: "a", members: ["a"], busy: [], unread: 0, createdAt: "2026-01-01" }];
-  if (!store.getState().groupPrefs.g) store.getState().groupPrefs.g = { pinned: true };
+  store.getState().groups = [{ id: "g", name: "群", purpose: "", ownerId: "a", members: ["a"], busy: [], unread: 0, createdAt: "2026-01-01", pinnedAt: "2026-01-01", pinOrder: saved.g }];
 }
-function Pins() { const state = store.useApp(); return <><button onClick={() => void store.savePinOrder(["g", "a", "b"])}>保存顺序</button><output>{pinList(conversations(state.assistants, state.groups, state.groupPrefs), "").map(row => row.id).join(",")}</output></>; }
-createRoot(document.getElementById("root")).render(which === "pins" ? <Pins /> : which === "question" ? <Question /> : which === "job" ? <JobCard job={job} fresh={false} itemId="item" /> : which === "mcp" ? <PluginDetail id="sample" /> : <div className="older-messages">正在读取更早的消息…</div>);
+function Pins() { const state = store.useApp(); return <><button onClick={() => void store.savePinOrder(["g", "a", "b"])}>保存顺序</button><output>{pinList(conversations(state.assistants, state.groups), "").map(row => row.id).join(",")}</output></>; }
+createRoot(document.getElementById("root")).render(which === "pins" ? <Pins /> : which === "question" ? <Question /> : which === "job" ? <ReplyBox job={job} /> : which === "mcp" ? <PluginDetail id="sample" /> : <div className="older-messages">正在读取更早的消息…</div>);

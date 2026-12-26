@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { DesktopAgentActivity, DesktopScreen, DesktopScreenKeepRunningResult, DesktopScreenMeta, DesktopScreenUser } from "../../shared/types.ts";
 import { desktopMockKeepDelayMs, desktopMockKeepError, desktopMockScene, initialMockDesktopScreens } from "./mock.ts";
-import { realApi as api } from "./api.ts";
+import { realApi as api, type PromoteDesktopScreenBody, type PromoteDesktopScreenResult } from "./api.ts";
 import { MOCK, liveConnected, subscribeConnection, subscribeEvents } from "./store.ts";
 import { appUrl } from "./base-url.ts";
 import { t } from "../../shared/i18n.ts";
@@ -242,6 +242,60 @@ export function applyDesktopScreenMeta(updated: DesktopScreenMeta): void {
 export async function refreshDesktopScreensNow(): Promise<void> {
   if (MOCK) return;
   await refreshShared();
+}
+
+export async function promoteDesktopScreen(
+  screenId: string,
+  body: PromoteDesktopScreenBody,
+): Promise<PromoteDesktopScreenResult> {
+  if (MOCK) {
+    const current = mockState ?? resolveInitialMockSnapshot();
+    if (current.connected === false) {
+      throw new Error(t("云桌面当前未连接，请稍后重试。"));
+    }
+    if (!current.capabilities?.includes("screen-promote")) {
+      throw new Error(t("当前云桌面镜像版本不支持将临时屏幕转为长期屏幕，请升级 hob-desktop 镜像。"));
+    }
+    const target = current.catalog?.find((item) => item.id === screenId);
+    if (!target) throw new Error(t("屏幕不存在。"));
+    if (target.kind !== "ephemeral") throw new Error(t("该屏幕已是长期屏幕，无需转换。"));
+    const nextName = body.name.trim();
+    if (!nextName || [...nextName].length > 40) {
+      throw new Error(t("长期屏幕名称须为 1–40 字。"));
+    }
+    const nextPurpose = body.purpose === null ? undefined : (body.purpose?.trim() || undefined);
+    if (nextPurpose && [...nextPurpose].length > 120) {
+      throw new Error(t("屏幕用途说明不能超过 120 字。"));
+    }
+    const { owner: _owner, purpose: _prevPurpose, ...rest } = target;
+    const promoted: DesktopScreenMeta = {
+      ...rest,
+      kind: "named",
+      name: nextName,
+      ...(nextPurpose !== undefined ? { purpose: nextPurpose } : body.purpose === undefined && _prevPurpose !== undefined ? { purpose: _prevPurpose } : {}),
+    };
+    const next: DesktopScreensSnapshot = {
+      ...current,
+      catalog: current.catalog?.map((item) => (item.id === screenId ? promoted : item)),
+      screens: current.screens.map((item) =>
+        item.id === screenId ? { ...item, ephemeral: false } : item,
+      ),
+    };
+    mockState = next;
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("hob-mock-desktop", { detail: next }));
+    }
+    return { ok: true, screen: promoted };
+  }
+  const result = await api.promoteDesktopScreen(screenId, body);
+  setShared((old) => ({
+    ...old,
+    catalog: old.catalog?.map((item) => (item.id === result.screen.id ? result.screen : item)),
+    screens: old.screens.map((item) =>
+      item.id === result.screen.id ? { ...item, ephemeral: false } : item,
+    ),
+  }));
+  return result;
 }
 
 export async function deleteDesktopScreen(id: string, client?: string): Promise<{ ok: true; remoteDeleted: boolean }> {

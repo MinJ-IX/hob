@@ -1,6 +1,7 @@
 import { Select } from "./Select.tsx";
 import { formatProxyEndpoint } from "./DesktopEnvSettings.tsx";
 import { DialogShell } from "./DialogShell.tsx";
+import { PromoteScreenDialog } from "./PromoteScreenDialog.tsx";
 import { useMenu } from "./use-menu.ts";
 import { useModal } from "./use-modal.ts";
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
@@ -69,16 +70,17 @@ function clientId() {
   return id;
 }
 
-/** 右栏里的桌面小屏：只看，画质调低；断线 5 秒后自动重连。preview 连接不算在看，不阻止回收。 */
+/** 右栏里的桌面小屏：只看，画质调低；断线后自动重连，越等越久。preview 连接不算在看，不阻止回收。 */
 export function DesktopMini({ screen, preview = false }: { screen: string; preview?: boolean }) {
   const target = useRef<HTMLDivElement>(null);
   const [id] = useState(clientId);
   const [phase, setPhase] = useState<Phase>(MOCK ? "ready" : "connecting");
   const [attempt, setAttempt] = useState(0);
+  const tries = useRef(0);
+  const opened = useRef(false);
 
   useEffect(() => {
     if (MOCK) return;
-    setPhase("connecting");
     const client = new RFB(target.current!, desktopVncUrl(id, screen, preview));
     client.viewOnly = true;
     client.scaleViewport = true;
@@ -87,11 +89,18 @@ export function DesktopMini({ screen, preview = false }: { screen: string; previ
     client.compressionLevel = 9;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let active = true;
-    client.addEventListener("connect", () => { if (active) setPhase("ready"); });
+    client.addEventListener("connect", () => {
+      if (!active) return;
+      tries.current = 0;
+      opened.current = true;
+      setPhase("ready");
+    });
     client.addEventListener("disconnect", () => {
       if (!active) return;
-      setPhase("lost");
-      timer = setTimeout(() => setAttempt((n) => n + 1), 5000);
+      const n = tries.current++;
+      // 桌面还没起来时头几次连不上是正常的，不说成断开
+      if (opened.current || n >= 4) setPhase("lost");
+      timer = setTimeout(() => setAttempt((v) => v + 1), Math.min(1000 * 2 ** n, 15_000));
     });
     return () => {
       active = false;
@@ -161,6 +170,7 @@ export function DesktopView({
   const [screen, setScreen] = useState(initialScreen);
   const [vanished, setVanished] = useState<{ kind: "ephemeral" | "named"; assistantId: string; name?: string } | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<DesktopScreenMeta | null>(null);
+  const [promoteTarget, setPromoteTarget] = useState<DesktopScreenMeta | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState("");
   const [keepBusy, setKeepBusy] = useState(false);
@@ -224,7 +234,10 @@ export function DesktopView({
   const hasScreenFiles = Boolean(desktop.capabilities?.includes("screen-files"));
   const hasScreenDelete = desktop.connected === false || desktop.capabilities === undefined || desktop.capabilities.includes("screen-delete");
   const hasKeepRunningCap = Boolean(desktop.capabilities?.includes("screen-keep-running"));
+  const hasPromoteCap = Boolean(desktop.capabilities?.includes("screen-promote"));
   const filesEnabled = hasScreenFiles && desktop.connected !== false && !vanished && Boolean(currentMeta);
+  const isEphemeralActive = Boolean(currentMeta && currentMeta.kind === "ephemeral" && !vanished);
+  const canPromoteScreen = isEphemeralActive && desktop.connected !== false && hasPromoteCap;
   const canKeepRunning = Boolean(
     hasKeepRunningCap
     && desktop.connected !== false
@@ -234,7 +247,7 @@ export function DesktopView({
   );
   const isKeepRunning = Boolean(canKeepRunning && (liveScreen?.keepRunning ?? currentMeta?.keepRunning));
   const canDeleteScreen = Boolean(currentMeta && currentMeta.kind !== "primary" && !vanished && hasScreenDelete);
-  const hasMoreActions = canKeepRunning || canDeleteScreen;
+  const hasMoreActions = canKeepRunning || isEphemeralActive || canDeleteScreen;
   // 触摸屏在接管时提示一次手势；鼠标操作不需要
   const [touch] = useState(() => window.matchMedia("(hover: none)").matches);
 
@@ -310,6 +323,7 @@ export function DesktopView({
     }
     closeMoreMenu();
     setConfirmDelete(null);
+    setPromoteTarget(null);
     setDeleteError("");
     keepGen.current += 1;
     setKeepBusy(false);
@@ -402,6 +416,7 @@ export function DesktopView({
       setKeepBusy(false);
       setKeepError("");
       setConfirmDelete(null);
+      setPromoteTarget(null);
       setDeleteError("");
       setVanished({
         kind: lastKnownMeta.current.kind,
@@ -568,7 +583,7 @@ export function DesktopView({
         client.addEventListener("disconnect", () => {
           if (!active) return;
           updatePhase("lost");
-          setError(t("云桌面连接已断开，请重试；仍无法连接时请确认云桌面已启动。"));
+          setError(getState().desktop?.managed ? t("云桌面连接已断开，请点击「重试」重新连接。") : t("云桌面连接已断开，请重试；仍无法连接时请确认云桌面已启动。"));
         });
         client.addEventListener("clipboard", (event: Event) => {
           if (!mine.current) return;
@@ -1356,7 +1371,7 @@ export function DesktopView({
                 {phase === "connecting" ? (
                   <>
                     <Icon name="spin" size={20} className="spin" />
-                    <span>{t("正在连接云桌面…")}</span>
+                    <span>{getState().desktop?.managed ? t("正在打开云桌面，未运行时需等待几秒…") : t("正在连接云桌面…")}</span>
                   </>
                 ) : (
                   <>
@@ -1647,7 +1662,7 @@ export function DesktopView({
       {moreMenu.menu && hasMoreActions && currentMeta ? createPortal(
         <div
           id="desktop-more-menu"
-          className={`amenu desktop-more-menu${canKeepRunning ? " has-keep" : ""}`}
+          className={`amenu desktop-more-menu${canKeepRunning || (isEphemeralActive && !hasPromoteCap) ? " has-keep" : ""}`}
           ref={moreMenu.box}
           role="menu"
           aria-label={t("更多屏幕操作")}
@@ -1707,7 +1722,34 @@ export function DesktopView({
               {keepError ? <div className="desktop-more-err" role="alert">{keepError}</div> : null}
             </>
           ) : null}
-          {canKeepRunning && canDeleteScreen ? <div className="amenu-sep" role="separator" /> : null}
+          {isEphemeralActive && currentMeta ? (
+            <>
+              <button
+                type="button"
+                role="menuitem"
+                disabled={deleting || !canPromoteScreen}
+                title={!hasPromoteCap
+                  ? t("当前云桌面镜像版本不支持将临时屏幕转为长期屏幕，请升级 hob-desktop 镜像。")
+                  : desktop.connected === false
+                    ? t("云桌面当前未连接，请稍后重试。")
+                    : undefined}
+                onClick={() => {
+                  const target = currentMeta;
+                  moreMenu.close();
+                  setPromoteTarget(target);
+                }}
+              >
+                <Icon name="pin" size={14} />
+                <span>{t("转为长期屏幕")}</span>
+              </button>
+              {!hasPromoteCap ? (
+                <div className="amenu-note desktop-more-note">
+                  {t("当前云桌面镜像版本不支持将临时屏幕转为长期屏幕，请升级 hob-desktop 镜像。")}
+                </div>
+              ) : null}
+            </>
+          ) : null}
+          {(canKeepRunning || isEphemeralActive) && canDeleteScreen ? <div className="amenu-sep" role="separator" /> : null}
           {canDeleteScreen ? (
             <button
               type="button"
@@ -1727,6 +1769,13 @@ export function DesktopView({
           ) : null}
         </div>,
         document.body,
+      ) : null}
+      {promoteTarget && promoteTarget.kind === "ephemeral" && promoteTarget.id === screen ? (
+        <PromoteScreenDialog
+          screen={promoteTarget}
+          onClose={() => setPromoteTarget(null)}
+          onPromoted={() => setPromoteTarget(null)}
+        />
       ) : null}
       {confirmDelete && confirmDelete.kind !== "primary" && confirmDelete.id === screen ? (
         <DialogShell

@@ -5,6 +5,7 @@
 import { startTransition, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { currentLocale, t } from "../../../shared/i18n.ts";
 import type { AssistantSummary } from "../../../shared/types.ts";
+import { canHost } from "../account.ts";
 import { hasConfiguredChatModel, hasHomeHistory, homeFeed, homeFeedPreview, homeResume, homeStarters, homeSuggestions, idleSlotPosition, isHomeFeedEnabled, RESUME_LIMIT, RESUME_WITH_FEED_LIMIT, type HomeLayout, type HomeModuleId, type HomeStarter, type HomeSuggestion } from "../home.ts";
 import { Icon } from "../icons.tsx";
 import { Avatar } from "../sprites.tsx";
@@ -12,11 +13,13 @@ import { ensureHomeFeed, loadHomeLayout, openRoutine, saveHomeLayout, select, se
 import { clock } from "../util.ts";
 import { examples, sendName } from "./Chat.tsx";
 import { HomeBoard } from "./HomeBoard.tsx";
-import { HomeModelCard, HomeTiles, type HomeTile } from "./HomeBits.tsx";
+import { SetupModelCard, HomeTiles, type HomeTile } from "./HomeBits.tsx";
 import { HomeScene } from "./HomeScene.tsx";
 import { Select } from "./Select.tsx";
+import { HomeNotice } from "../hosted.tsx";
 
 const pickHomePage = (s: State) => ({
+  me: s.me,
   assistants: s.assistants,
   assistantTopics: s.assistantTopics,
   groups: s.groups,
@@ -110,7 +113,7 @@ export function Home({ covered = false }: { covered?: boolean } = {}) {
   const tiles: HomeTile[] = [
     ...(data.asks.length ? [{ n: data.asks.length, label: t("等你处理"), hot: true, onClick: () => reveal("asks") }] : []),
     ...(data.live.length ? [{ n: data.live.length, label: t("进行中"), onClick: () => reveal("live") }] : []),
-    ...(data.done.length ? [{ n: data.done.length, label: t("今天做完"), onClick: () => reveal("today") }] : []),
+    ...(data.done.length ? [{ n: data.done.length, label: t("今日已完成"), onClick: () => reveal("today") }] : []),
     ...(next ? [{ n: clock(new Date(next.at)), label: next.routine.name, onClick: () => openRoutine(next.routine.id) }] : []),
   ];
   // 输入框平时一行高，空文本直接清内联高度跳过 scrollHeight，避免挂载时同步强制回流；打字后再按内容长高到 6 行
@@ -131,7 +134,7 @@ export function Home({ covered = false }: { covered?: boolean } = {}) {
       .map((a) => ({ value: a.id, label: a.name, meta: a.duty, icon: <Avatar assistantId={a.id} sprite={a.sprite} size={20} /> })),
     [s.assistants],
   );
-  const suggestions = useMemo(() => homeSuggestions(s.assistants, examples(), s.homeSuggestions), [s.assistants, s.homeSuggestions]);
+  const suggestions = useMemo(() => homeSuggestions(s.assistants, examples(canHost(s.me)), s.homeSuggestions), [s.assistants, s.homeSuggestions, s.me]);
   const ready = hasConfiguredChatModel(s.settings?.settings?.models);
   // 首帧即确定列数（0/1/2），让头部和输入框坐标零跳动，同时避免对 .home-in 使用 :has(.hboard)
   const hasModule: Record<HomeModuleId, boolean> = {
@@ -166,8 +169,8 @@ export function Home({ covered = false }: { covered?: boolean } = {}) {
     [s.assistants, s.assistantTopics, s.groups, s.jobs, s.approvals],
   );
   const starters = useMemo(
-    () => (isIdle && idleSlot && resume.length === 0 && feedPreview.length === 0 && !hasHistory ? homeStarters() : []),
-    [isIdle, idleSlot, resume.length, feedPreview.length, hasHistory],
+    () => (isIdle && idleSlot && resume.length === 0 && feedPreview.length === 0 && !hasHistory ? homeStarters(canHost(s.me)) : []),
+    [isIdle, idleSlot, resume.length, feedPreview.length, hasHistory, s.me],
   );
   const showStarters = starters.length > 0;
   const summaryCalm = data.asks.length === 0 && (tiles.length > 0 || resume.length > 0 || feedPreview.length > 0)
@@ -185,6 +188,7 @@ export function Home({ covered = false }: { covered?: boolean } = {}) {
   return (
     <main className={`home${editing ? " editing" : ""}`} inert={covered} aria-hidden={covered || undefined}>
       <div className={`home-in${shownCols === 0 ? " home-empty" : shownCols === 1 ? " home-single" : ""}${isWelcome ? " home-welcome" : ""}`} ref={page}>
+        <HomeNotice />
         <div className="home-head">
           <div className="home-hi">
             <h1>{greeting(hour)}</h1>
@@ -216,7 +220,7 @@ export function Home({ covered = false }: { covered?: boolean } = {}) {
                   className="ta"
                   rows={1}
                   value={text}
-                  placeholder={target?.primary ? t("有事跟{assistant}说，它来安排", { assistant: sendName(target.name) }) : t("有事跟{assistant}说", { assistant: sendName(target?.name ?? "Hob") })}
+                  placeholder={target?.primary ? t("向{assistant}说明需求，由它安排", { assistant: sendName(target.name) }) : t("向{assistant}说明需求", { assistant: sendName(target?.name ?? "Hob") })}
                   onChange={(e) => setDraft(e.target.value)}
                   onKeyDown={(e) => {
                     if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -232,7 +236,7 @@ export function Home({ covered = false }: { covered?: boolean } = {}) {
             </div>
             {showStarters ? null : <HomeSuggest items={suggestions} assistants={s.assistants} onSend={(item) => ask(item.assistantId, item.text)} />}
           </>
-        ) : <HomeModelCard />}
+        ) : <SetupModelCard home />}
         {boardReady ? (
           <HomeBoard
             editing={editing}

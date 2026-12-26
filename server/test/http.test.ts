@@ -1,10 +1,11 @@
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { Approval, Assistant, JobStep } from "../../shared/types.ts";
 import { createApp } from "../src/http.ts";
 import type { HobRuntime } from "../src/runtime.ts";
 import { makeHob } from "./helpers.ts";
+import { existsSync, fileOf, rmSync, writeFileSync } from "./stored-files.ts";
 
 /** 登录拿 cookie：/api/* 都要它。 */
 async function signIn(app: ReturnType<typeof createApp>): Promise<string> {
@@ -414,7 +415,7 @@ describe("GET /api/jobs/:id/transcript", () => {
       });
       mkdirSync(join(hob.home, "assistants", "hob", "jobs", "t-aa01"), { recursive: true });
       writeFileSync(
-        hob.runtime.store.workerFile("t-aa01"),
+        fileOf(hob.runtime.store.workerLog("t-aa01")),
         [
           { type: "message", message: { role: "user", content: "写个脚本", timestamp: 1000 } },
           {

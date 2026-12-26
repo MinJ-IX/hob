@@ -9,6 +9,8 @@ import { publicDelegation, type StoredDelegation } from "./store.ts";
 /** 转交状态由接手助手的回合、任务、群话题和审批共同决定。 */
 export class DelegationManager {
   recovering = false;
+  /** 用户没点卡片、直接打字回应了提问的转交：读到那句话的一轮还没开始，先不收尾。 */
+  readonly answering = new Set<string>();
   private delivering = new Set<string>();
 
   constructor(private readonly runtime: HobRuntime) {
@@ -115,18 +117,24 @@ export class DelegationManager {
     return this.start(record.from, record.to, record.text, files, undefined, record.fromGroupId ? undefined : record.fromTopicId, options);
   }
 
-  takeOver(to: string, place?: Place): void {
-    const { store, bus } = this.runtime;
-    const targetTopicId = place?.topicId || undefined;
-    for (const record of store.internalDelegations()) {
-      if (record.to !== to || (record.toTopicId || undefined) !== targetTopicId || record.reportedAt || (record as StoredDelegation).pendingResult || record.status === "interrupted") continue;
-      const now = new Date().toISOString();
-      const delegation: StoredDelegation = { ...record, status: "takenOver", endedAt: now, pendingResult: `转交给「${store.assistant(to)?.name ?? to}」的事已被用户接手。交接说明：${record.text}` };
-      store.saveDelegation(delegation);
-      bus.emit({ type: "delegation", delegation: publicDelegation(delegation) });
-      this.publishGroup(delegation.fromGroupId);
-      this.deliverResult(delegation);
+  /** 用户停掉它（在哪一边停都一样）：接手的助手这一轮、它派的任务、在等的提问都停下，结果只告诉发起的助手一句。 */
+  async stop(id: string): Promise<boolean> {
+    const { store, router, jobs } = this.runtime, record = store.internalDelegation(id);
+    if (!record || record.reportedAt || record.pendingResult || !["running", "waiting"].includes(record.status)) return false;
+    const place = record.toTopicId ? { topicId: record.toTopicId } : undefined, working = router.currentDelegation(record.to, place) === id;
+    const told = `用户停止了转交给「${store.assistant(record.to)?.name ?? record.to}」的事，不用再接着办，也不用重新转交。原请求：${record.text}`;
+    const delegation: StoredDelegation = { ...record, status: "interrupted", endedAt: new Date().toISOString(), pendingResult: told };
+    store.saveDelegation(delegation);
+    this.runtime.bus.emit({ type: "delegation", delegation: publicDelegation(delegation) });
+    this.publishGroup(delegation.fromGroupId);
+    this.deliverResult(delegation);
+    if (working) {
+      router.clearCurrentDelegation(record.to, place);
+      await router.stop(record.to, place);
     }
+    if (record.approvalIds?.some((approvalId) => store.approval(approvalId)?.status === "pending")) router.expirePendingApprovals(record.to, place);
+    for (const jobId of record.jobIds) if (["queued", "running", "waiting"].includes(store.job(jobId)?.status ?? "")) await jobs.stop(jobId);
+    return true;
   }
 
   addJob(id: string, jobId: string): void {
@@ -188,7 +196,6 @@ export class DelegationManager {
       record.reportedAt ||
       record.pendingResult ||
       record.status === "interrupted" ||
-      record.status === "takenOver" ||
       record.status === "returned" ||
       record.turnFinished
     ) {
@@ -244,9 +251,9 @@ export class DelegationManager {
     if (!record || record.reportedAt || record.status === "interrupted") return;
     if (record.pendingResult) { this.deliverResult(record); return; }
     const jobs = record.jobIds.map((jobId) => store.job(jobId));
-    const waiting = jobs.some((job) => job?.status === "waiting") || store.approvals().some((approval) => approval.status === "pending" && (record.approvalIds?.includes(approval.id) || (approval.jobId && record.jobIds.includes(approval.jobId))));
+    const waiting = jobs.some((job) => job?.status === "waiting") || store.pendingApprovals().some((approval) => approval.status === "pending" && (record.approvalIds?.includes(approval.id) || (approval.jobId && record.jobIds.includes(approval.jobId))));
     const topics = Object.values(record.topics ?? {});
-    const active = topics.includes("pending") || jobs.some((job) => job && ["queued", "running", "waiting"].includes(job.status));
+    const active = this.answering.has(id) || topics.includes("pending") || jobs.some((job) => job && ["queued", "running", "waiting"].includes(job.status));
     const failed = topics.includes("failed") || record.turnFailed || jobs.some((job) => !job || job.status === "stuck" || job.status === "failed");
     const status = record.status === "returned" ? "returned" : waiting ? "waiting" : !record.turnFinished || active ? "running" : failed ? "stuck" : "done";
     const complete = record.turnFinished && !active && !waiting;
@@ -262,7 +269,9 @@ export class DelegationManager {
       const name = store.assistant(record.to)?.name ?? record.to;
       const message = record.status === "returned"
         ? `转交给「${name}」的事已退回：${record.reply}。原请求：${record.text}\n交回内容：${record.returnedText ?? record.text}\n「${name}」已退回过一次。`
-        : `转交给「${name}」的事已结束：${record.reply || "（没有回复）"}`;
+        : record.turnFailed
+          ? `转交给「${name}」的事没有办完，中途出错停下了。\n${record.reply}`
+          : `转交给「${name}」的事已结束：${record.reply || "（没有回复）"}`;
       next.pendingResult = `${message}\n${reports.join("\n")}`;
     }
     store.saveDelegation(next);
@@ -285,7 +294,7 @@ export class DelegationManager {
     if (!record.pendingResult || this.delivering.has(record.id)) return;
     this.delivering.add(record.id);
     const urgent = record.status === "stuck" || record.status === "interrupted";
-    const files = record.status === "takenOver" ? undefined : filterSafeFiles(record.resultFiles, this.runtime.home);
+    const files = filterSafeFiles(record.resultFiles, this.runtime.home);
     if (record.fromGroupId) {
       const live = this.runtime.store.group(record.fromGroupId);
       if (!live) {
@@ -311,7 +320,7 @@ export class DelegationManager {
           userInitiated: false,
           ...(record.externalDriven ? { externalDriven: true } : {}),
           bypassBusy: urgent,
-          ...(files?.length ? { files } : {}),
+          ...(files.length ? { files } : {}),
           deliveryId,
           onDelivered: () => this.markReported(record.id, expectedPending),
         });
@@ -325,8 +334,8 @@ export class DelegationManager {
     }
     const fromPlace = record.fromTopicId ? { topicId: record.fromTopicId } : undefined;
     const deliverPromise = record.externalDriven
-      ? this.runtime.router.delegationResult(record.from, record.id, record.pendingResult, urgent, fromPlace, files?.length ? files : undefined, true)
-      : files?.length
+      ? this.runtime.router.delegationResult(record.from, record.id, record.pendingResult, urgent, fromPlace, files.length ? files : undefined, true)
+      : files.length
         ? this.runtime.router.delegationResult(record.from, record.id, record.pendingResult, urgent, fromPlace, files)
         : this.runtime.router.delegationResult(record.from, record.id, record.pendingResult, urgent, fromPlace);
     void deliverPromise.then((received) => {

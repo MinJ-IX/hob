@@ -173,9 +173,8 @@ describe("前端失败路径", () => {
     await page.getByRole("button", { name: /暂停/ }).click();
     await expect.poll(() => calls("answer")).toBe(2);
   }, BROWSER_TEST_TIMEOUT);
-  it("F22 任务补话失败保留草稿，组字 Enter 不发送", async () => {
+  it("F22 任务详情里补话失败保留草稿，组字 Enter 不发送", async () => {
     await fixture("job");
-    await page.getByRole("button", { name: "补充要求", exact: true }).click();
     const input = page.getByPlaceholder("补充说明或更正方向");
     await input.fill("保留这段文字");
     await input.dispatchEvent("keydown", { key: "Enter", isComposing: true });
@@ -198,7 +197,7 @@ describe("前端失败路径", () => {
     await fixture("mcp");
     const connect = page.getByRole("button", { name: "连接", exact: true });
     await expect.poll(() => connect.isDisabled()).toBe(true);
-    expect(await page.getByText("还差：名称。填好保存后自动连接。").isVisible()).toBe(true);
+    expect(await page.getByText("缺少：名称。填写并保存后自动连接。").isVisible()).toBe(true);
     expect(await page.getByLabel("密钥").getAttribute("type")).toBe("password");
     expect(await page.getByLabel("数量").getAttribute("min")).toBe("1");
     expect(await page.getByLabel("数量").getAttribute("max")).toBe("10");

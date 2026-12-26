@@ -41,10 +41,10 @@ describe("动态一整页", () => {
     expect(html).toContain("查看任务和产出");
     expect(html).toContain("#/chat/hob/job/t-guide");
     expect(html).toContain("有用");
-    expect(html).toContain("以后别做这类");
+    expect(html).toContain("不再执行此类事项");
     expect(html).not.toContain("不感兴趣");
     feed.posts = [{ ...feed.posts[0], reaction: "stop" }];
-    expect(renderToStaticMarkup(<FeedPage />)).toContain("已反馈：以后别做这类");
+    expect(renderToStaticMarkup(<FeedPage />)).toContain("已反馈：不再执行此类事项");
   });
   it("每张卡片底下有三个动作；不感兴趣的收成一行，可以撤销", () => {
     const html = renderFeed();
@@ -60,7 +60,7 @@ describe("动态一整页", () => {
   it("收藏过的写「已收藏」；没看过的带未读点", () => {
     const html = renderFeed();
     expect(html).toContain("已收藏");
-    expect(html).toContain("没看过");
+    expect(html).toContain("未查看");
   });
 
   it("动态正文按 Markdown 渲染分段、换行与行内格式", () => {
@@ -76,7 +76,7 @@ describe("动态一整页", () => {
   it("没有动态时说实话，不用空卡片占位，不显示副标题说明句", () => {
     feed.posts = [];
     const html = renderToStaticMarkup(<FeedPage />);
-    expect(html).toContain("还没有动态");
+    expect(html).toContain("暂无动态");
     expect(html).not.toContain("hf-text");
     expect(html).not.toContain("助手按你聊过的事找来的内容");
   });
@@ -362,10 +362,10 @@ describe("首页应用快捷入口", () => {
     );
     expect(html).toContain("app-icon");
     expect(html).toContain("每日打卡");
-    expect(html).toContain("今天 4 次访问");
+    expect(html).toContain("今日 4 次访问");
     expect(html).toContain("小店订单");
     expect(html).toContain("库存盘点");
-    expect(html).toContain("地址打不开");
+    expect(html).toContain("地址无法打开");
     expect(html).toContain("ha-sub warn");
     expect(html).not.toContain("ha-frame");
     expect(html).not.toContain("ha-dot");

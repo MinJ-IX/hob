@@ -1,12 +1,13 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { readFileSync, statSync } from "node:fs";
+import { statSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Approval, DesktopScreen, Job } from "../../shared/types.ts";
+import { dbFile } from "../src/db.ts";
 import { answerApproval, answerCard } from "../src/actions.ts";
 import { collectDoctorReport } from "../src/cli-doctor.ts";
-import { desktopScreensPath, systemDir } from "../src/config.ts";
+import { systemDir } from "../src/config.ts";
 import { DesktopService } from "../src/desktop.ts";
 import {
   buildRuntimeProxyUrl,
@@ -35,6 +36,7 @@ import { readSecrets, writeSecret } from "../src/secrets.ts";
 import { DesktopToolSession, redactDesktopOutput } from "../src/desktop-tools.ts";
 import { buildWorkerDesktopScreenTool } from "../src/desktop-screen-tools.ts";
 import { call, makeHob, text, waitFor } from "./helpers.ts";
+import { readFileSync } from "./stored-files.ts";
 
 const FULL_CAPABILITIES = [
   ...MULTI_SCREEN_CAPABILITIES,
@@ -576,9 +578,8 @@ describe("P2A-5 出口代理预设、凭据隔离存储、受保护配置与零�
       defaultLang: "ja-JP",
     });
 
-    // 验证 secrets.json 0600 存储与 settings.json 零明文
-    const secretsFile = join(systemDir(hob.home), "secrets.json");
-    expect(statSync(secretsFile).mode & 0o777).toBe(0o600);
+    // 验证数据库 0600、设置里零明文
+    expect(statSync(dbFile(hob.home)).mode & 0o777).toBe(0o600);
     expect(readSecrets(hob.home)[proxyPresetSecretKey("jp-exit")]).toBe(
       JSON.stringify({ username: secretUser, password: secretPass }),
     );
@@ -956,7 +957,7 @@ describe("P2A-5 desktop_screen 与 start_job 代理预设、时区语言、隔�
     });
 
     // desktop-screens.json 落盘无明文凭据
-    const screensDisk = readFileSync(desktopScreensPath(hob.home), "utf8");
+    const screensDisk = readFileSync(join(hob.home, "system", "desktop-screens.json"), "utf8");
     expect(screensDisk).not.toContain(pUser);
     expect(screensDisk).not.toContain(pPass);
 
@@ -1674,7 +1675,7 @@ describe("P2A-5 代理缺失/更新/删除/引用关系与长期屏更新占用�
       body: JSON.stringify({ timezone: "Asia/Singapore" }),
     });
     expect(tzRes.status).toBe(200);
-    const persistedRaw = readFileSync(desktopScreensPath(hob.home), "utf8");
+    const persistedRaw = readFileSync(join(hob.home, "system", "desktop-screens.json"), "utf8");
     expect(persistedRaw).not.toContain("demo-pass-initial");
     expect(persistedRaw).not.toContain("demo-user");
     const persisted = JSON.parse(persistedRaw) as { screens: Array<{ id: string; proxy?: { host: string; port: number; presetName?: string } }> };

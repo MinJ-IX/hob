@@ -1,6 +1,5 @@
 import { execFile } from "node:child_process";
 import { once } from "node:events";
-import { readFileSync } from "node:fs";
 import { createServer, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
@@ -13,6 +12,7 @@ import { buildSystemPrompt, buildWorkerPrompt, desktopPromptLines, loginLine } f
 import { writeSecret } from "../src/secrets.ts";
 import { hobBuiltinSkillFile } from "../src/skills.ts";
 import { call, makeHob, text, type TestHob } from "./helpers.ts";
+import { fileOf, readFileSync } from "./stored-files.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -20,13 +20,12 @@ const EXEC_ONLY_DESKTOP_TOOLS = [
   "desktop_window",
   "desktop_screenshot",
   "desktop_action",
-  "desktop_exec",
+  "browser",
   "desktop_app",
 ] as const;
 
 const ALL_DESKTOP_TOOLS = [
   ...EXEC_ONLY_DESKTOP_TOOLS,
-  "desktop_files",
   "desktop_screen",
 ] as const;
 
@@ -105,10 +104,9 @@ describe("云桌面提示词与能力开关契约（正反对照）", () => {
       expect(routerPrompt).toContain("未启用的能力：");
       expect(routerPrompt).toContain("云桌面");
       for (const prompt of [routerPrompt, workerPrompt]) {
-        expect(prompt).not.toContain("playwright-cli");
-        expect(prompt).not.toContain("desktop_exec");
+        expect(prompt).not.toContain("browser 工具");
+        expect(prompt).not.toContain("在哪里执行");
         expect(prompt).not.toContain("desktop_app");
-        expect(prompt).not.toContain("desktop_files");
         expect(prompt).not.toContain("desktop_screen");
         expect(prompt).not.toContain("desktop_window");
         expect(prompt).not.toContain("desktop_screenshot");
@@ -119,7 +117,7 @@ describe("云桌面提示词与能力开关契约（正反对照）", () => {
     }
   });
 
-  it("开启云桌面但关闭执行能力（对照）：两端不暗示 playwright-cli、桌面命令、装软件、GUI 操作或桌面应用托管", () => {
+  it("开启云桌面但关闭执行能力（对照）：两端不暗示 browser、桌面命令、装软件、GUI 操作或桌面应用托管", () => {
     const hob = makeHob({}, { memory: "off" });
     try {
       const store = hob.runtime.store;
@@ -142,20 +140,16 @@ describe("云桌面提示词与能力开关契约（正反对照）", () => {
         for (const prompt of [routerPrompt, workerPrompt]) {
           expect(prompt).toContain("当前未开启执行命令能力");
           expect(prompt).toContain("desktop_screen");
-          expect(prompt).toContain("desktop_files");
+          expect(prompt).not.toContain("## 在哪里执行");
           expect(prompt).toContain("不构成进程或磁盘安全隔离");
-          expect(prompt).not.toContain("playwright-cli");
-          expect(prompt).not.toContain("desktop_exec");
+          expect(prompt).not.toContain("browser 工具");
+          expect(prompt).not.toContain("用 bash 并写");
           expect(prompt).not.toContain("desktop_app");
           expect(prompt).not.toContain("desktop_window");
           expect(prompt).not.toContain("desktop_screenshot");
           expect(prompt).not.toContain("desktop_action");
           expect(prompt).not.toContain("装软件");
-          if (write) {
-            expect(prompt).toContain("要保留的先拉回本机");
-          } else {
-            expect(prompt).toContain("未开启本地写权限，不能把文件拉回本机");
-          }
+          expect(prompt).not.toContain("copy_files");
         }
         expect(workerPrompt).toContain("不能新建或删除长期屏");
       }
@@ -196,15 +190,15 @@ describe("云桌面提示词与能力开关契约（正反对照）", () => {
         expect(prompt).not.toContain("登录信息所有助手共用，登一次就行");
 
         // 核心能力与清晰分工
-        expect(prompt).toContain("云桌面是一台独立的 Linux 桌面容器");
-        expect(prompt).toContain("playwright-cli");
-        expect(prompt).toContain("浏览器命令直接接着云桌面上当前打开的页面，换页面时再 goto 或 open");
+        expect(prompt).toContain("- desktop：云桌面，一台独立的 Linux，带屏幕，浏览器和图形程序开在这里");
+        expect(prompt).toContain("网页上的事用 browser 工具：网页总是在云桌面你当前的屏幕上打开，和你的命令在哪里执行没有关系；它直接接着当前打开的页面，换页面时再 goto 或 open");
         expect(prompt).toContain("desktop_window、desktop_screenshot 和 desktop_action");
-        expect(prompt).toContain("desktop_exec");
-        expect(prompt).toContain("bash 跑在 Hob 本机，desktop_exec 跑在云桌面容器内且自动绑定当前屏幕 DISPLAY");
+        expect(prompt).toContain('用 bash 并写 computer: "desktop"，程序会显示在当前屏幕上');
+        // 只有一套说法：旧工具名和说不清指哪台的「本机」都不再出现
+        expect(prompt).not.toMatch(/desktop_exec|desktop_files|playwright-cli|跑在 Hob 本机|拉回本机/);
         expect(prompt).toContain("desktop_app");
         expect(prompt).toContain("start_app");
-        expect(prompt).toContain("desktop_files");
+        expect(prompt).toContain("copy_files");
         expect(prompt).toContain("普通工作按需使用，不强求开新屏、装软件或托管");
 
         // 多屏、登录隔离、临时屏文件取回与诚实边界
@@ -212,7 +206,7 @@ describe("云桌面提示词与能力开关契约（正反对照）", () => {
         expect(prompt).toContain("长期屏");
         expect(prompt).toContain("独立登录");
         expect(prompt).toContain("每次仅单次允许，同屏同账号两步登录仍保留短时复用");
-        expect(prompt).toContain("拉回本机");
+        expect(prompt).toContain("结束前先用 copy_files 复制到别处");
         expect(prompt).toContain("独立登录只是浏览器登录态隔离，不是进程或磁盘安全隔离");
         expect(prompt).toContain("未托管的桌面程序不会自动重启");
         expect(prompt).toContain("hob-guide");
@@ -226,7 +220,7 @@ describe("云桌面提示词与能力开关契约（正反对照）", () => {
       expect(routerPrompt).toContain("start_job 的 desktop");
       expect(workerPrompt).toContain("任务不能新建或删除长期屏");
       expect(LOGIN_DESCRIPTION_PLAIN).toContain("共享登录屏幕之间共用登录态，独立登录屏幕各自单独保存");
-      expect(desktopPromptLines({ role: "router", abilities: { exec: true, write: false, image: false } })[0]).toContain("未开启本地写权限时不能把文件拉回本机");
+      expect(desktopPromptLines({ role: "router", abilities: { exec: true, write: false, image: false } })[0]).toContain("云桌面里的文件可以看，不能复制到别处");
     } finally {
       hob.close();
     }
@@ -234,7 +228,7 @@ describe("云桌面提示词与能力开关契约（正反对照）", () => {
 });
 
 describe("真实会话与脚本工具注册核实（假模型、无真实模型调用）", () => {
-  it("Router 与 Worker 按能力开关挂载一致的提示词和工具，bash 脚本仅放行 desktop_files", async () => {
+  it("Router 与 Worker 按能力开关挂载一致的提示词和工具，bash 脚本里能用 browser", async () => {
     const desktopd = await startMinimalDesktopd();
     const hob = makeHob({}, { memory: "off" });
     enableDesktop(hob, desktopd.url, desktopd.token);
@@ -262,7 +256,7 @@ describe("真实会话与脚本工具注册核实（假模型、无真实模型�
       vi.spyOn(hob.runtime.pi, "open").mockImplementation(async (options) => {
         const result = await origOpen(options);
         opened.push({
-          file: options.file,
+          file: fileOf(options.log),
           tools: result.session.getActiveToolNames(),
           prompt: result.session.systemPrompt,
           bashSpawnHook: options.bashSpawnHook as never,
@@ -300,26 +294,26 @@ describe("真实会话与脚本工具注册核实（假模型、无真实模型�
         }
         expect(item.tools).toContain("bash");
         expect(item.tools).toContain("start_app");
-        expect(item.prompt).toContain("desktop_exec");
+        expect(item.tools).toContain("copy_files");
+        expect(item.prompt).toContain("browser 工具");
         expect(item.prompt).toContain("desktop_app");
-        expect(item.prompt).toContain("desktop_files");
       }
 
-      // 对照：exec=false 不注册 bash / desktop_exec / desktop_app / GUI 工具，提示词也不暗示拥有权限
+      // 对照：exec=false 不注册 bash / browser / desktop_app / GUI 工具，提示词也不暗示拥有权限
       for (const item of [routerNoExec, workerNoExec]) {
         for (const toolName of [...EXEC_ONLY_DESKTOP_TOOLS, "bash", "start_app"]) {
           expect(item.tools, `${item.file} should not expose ${toolName}`).not.toContain(toolName);
         }
-        expect(item.tools).toContain("desktop_files");
+        expect(item.tools).toContain("read");
+        expect(item.tools).not.toContain("copy_files");
         expect(item.tools).toContain("desktop_screen");
         expect(item.tools).toContain("login");
         expect(item.prompt).toContain("当前未开启执行命令能力");
-        expect(item.prompt).not.toContain("playwright-cli");
-        expect(item.prompt).not.toContain("desktop_exec");
+        expect(item.prompt).not.toContain("browser 工具");
         expect(item.prompt).not.toContain("desktop_app");
       }
 
-      // 核实 Router 与 Worker 的 bash Node 脚本中 tools.$list() 仅放行 desktop_files，不放行其他桌面控制工具
+      // 核实 Router 与 Worker 的 bash Node 脚本中 tools.$list() 只有 browser，不放行其他桌面控制工具
       for (const item of [routerExec, workerExec]) {
         const spawned = item.bashSpawnHook!({ command: "node", cwd: hob.home, env: { ...process.env } });
         const { stdout } = await execFileAsync(
@@ -328,8 +322,8 @@ describe("真实会话与脚本工具注册核实（假模型、无真实模型�
           { env: spawned.env },
         );
         const scriptNames = JSON.parse(stdout) as string[];
-        expect(scriptNames).toContain("desktop_files");
-        for (const forbidden of [...EXEC_ONLY_DESKTOP_TOOLS, "desktop_screen", "login"]) {
+        expect(scriptNames).toContain("browser");
+        for (const forbidden of [...EXEC_ONLY_DESKTOP_TOOLS.filter((name) => name !== "browser"), "desktop_screen", "login"]) {
           expect(scriptNames).not.toContain(forbidden);
         }
       }
@@ -477,7 +471,8 @@ describe("真实会话与脚本工具注册核实（假模型、无真实模型�
       // 手册覆盖已确认的文件抽屉、临时屏清理、独立登录单次允许+两步复用、旧镜像升级与部署权限持久化边界
       const guide = texts[3]!;
       expect(guide).toContain("文件抽屉");
-      expect(guide).toContain("desktop_files");
+      expect(guide).toContain("copy_files");
+      expect(guide).not.toMatch(/desktop_exec|desktop_files/);
       expect(guide).toContain("收件");
       expect(guide).toContain("下载");
       expect(guide).toContain("临时屏幕的文件会在任务结束后一并清理");
@@ -488,7 +483,7 @@ describe("真实会话与脚本工具注册核实（假模型、无真实模型�
       expect(guide).toContain("hob-pkg");
       expect(guide).toContain("旧版 `hob-desktop` 镜像升级提示");
       expect(guide).toContain("不是容器内进程或磁盘安全隔离");
-      expect(guide).toContain("未托管程序不会自动重启");
+      expect(guide).toContain("没有托管的程序退出后不会自动重启");
       expect(guide).not.toContain("常驻应用看板");
       expect(guide).toContain("「更多」→「保持运行」");
       expect(guide).toContain("临时屏不支持这个开关");

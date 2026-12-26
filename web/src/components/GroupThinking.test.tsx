@@ -77,7 +77,7 @@ vi.mock("../store.ts", () => ({
   selectGroup: vi.fn(),
   openGroupHome: vi.fn(),
   openTopic: vi.fn(),
-  pinTopic: vi.fn(),
+  pinGroup: vi.fn(),
   select: vi.fn(),
   goHome: vi.fn(),
   leaveChat: vi.fn(),

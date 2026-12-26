@@ -1,4 +1,6 @@
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { normalizeSearch } from "../../shared/search.ts";
 import {
@@ -116,7 +118,7 @@ describe("WebRouter 免 Key 联网搜索", () => {
   });
 
   it("WebSearch 启用 webrouter 时不需要 Key 就能搜索", async () => {
-    const search = new WebSearch("/nonexistent-hob-home", () => [{ name: "webrouter", enabled: true }]);
+    const search = new WebSearch(mkdtempSync(join(tmpdir(), "hob-test-")), () => [{ name: "webrouter", enabled: true }]);
     (search as any).client = () => new WebRouterSearchProvider(fakeExec({ stdout: OUTPUT }) as any, {});
     const result = await search.search("hob");
     expect(result.providers).toEqual(["webrouter"]);

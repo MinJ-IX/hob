@@ -310,7 +310,7 @@ if (sockPath) {
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
-import { WebSocketServer } from ${JSON.stringify(path.resolve(__dirname, "../desktopd/node_modules/ws/wrapper.mjs"))};
+import { WebSocketServer } from ${JSON.stringify(import.meta.resolve("ws"))};
 
 const args = process.argv.slice(2);
 const noSandbox = args.includes("--no-sandbox");

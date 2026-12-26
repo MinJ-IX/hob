@@ -1,13 +1,13 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
+import { pathToFileURL } from "node:url";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import { EN } from "../../shared/i18n-en.ts";
-// 导入时把前端和服务端各区域的词条并进 EN
-import "../../web/src/i18n/en/index.ts";
-import "../../server/src/i18n/en/index.ts";
 
 const root = join(process.cwd());
+// 导入时把前端和服务端各区域的词条并进 EN；每个文件都导一遍，单独并进来的也算
+for (const dir of ["web/src/i18n/en", "server/src/i18n/en"]) for (const name of readdirSync(join(root, dir))) await import(pathToFileURL(join(root, dir, name)).href);
 // 本票翻过的样板（只作记录；检查范围是 web/src 里不在 pendingFiles 的全部文件）
 const sampleFiles = [
   "web/src/App.tsx",
@@ -85,7 +85,7 @@ function isTCall(node: ts.Node | undefined): node is ts.CallExpression {
  * shared/sprites.ts 是道具表：颜色的名字（代表色）显示时再翻；道具的 label、物件名是给模型和画头像用的数据，不翻。
  * shared/app-icons.ts 是预设图标表：label 是界面上的用途名（换图标时鼠标停上去看到），显示时再翻。
  */
-const DYNAMIC_FILES = ["server/src/store.ts", "server/src/dev-team.ts", "shared/thinking.ts", "shared/model-note.ts", "shared/sprites.ts", "shared/app-icons.ts", "web/src/components/status-meta.tsx", "web/src/components/Todos.tsx", "web/src/sprites.tsx", "server/src/cron-text.ts", "web/src/util.ts", "server/src/user-facing.ts", "server/src/app-publish.ts", "server/src/settings-areas.ts"];
+const DYNAMIC_FILES = ["server/src/store.ts", "server/src/dev-team.ts", "shared/thinking.ts", "shared/model-note.ts", "shared/sprites.ts", "shared/app-icons.ts", "web/src/components/status-meta.tsx", "web/src/components/Todos.tsx", "web/src/sprites.tsx", "shared/cron-text.ts", "web/src/util.ts", "server/src/user-facing.ts", "server/src/app-publish.ts", "server/src/settings-areas.ts", "server/src/channels/commands.ts"];
 
 /** 不该翻的中文：逐条写原因。 */
 const KEEP_CHINESE: Record<string, string> = {

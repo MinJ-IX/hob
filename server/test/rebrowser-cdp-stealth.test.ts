@@ -262,7 +262,7 @@ describe.skipIf(!executablePath)("rebrowser-playwright-core CDP stealth and CLI 
       expect(runCode.stdout).toContain("Clicked via getByRef");
       expect(runCode.stdout).toContain('"pstDetected":false');
       expect(runCode.stdout).toContain('"defaultTimeout":3000');
-      expect(runCode.stderr).not.toContain("浏览器命令会话在上一轮结束时断开了");
+      expect(runCode.stderr).not.toContain("已接上云桌面里当前的标签页");
 
       const t0 = Date.now();
       let timeoutText = "";
@@ -276,9 +276,9 @@ describe.skipIf(!executablePath)("rebrowser-playwright-core CDP stealth and CLI 
       expect(elapsed).toBeGreaterThanOrEqual(2_500);
       expect(elapsed).toBeLessThan(10_000);
       expect(timeoutText).toMatch(/Timeout/i);
-      expect(timeoutText).toContain("playwright-cli snapshot");
+      expect(timeoutText).toContain("先 snapshot");
     } finally {
-      await closePlaywrightSessions(cacheDir).catch(() => {});
+      await closePlaywrightSessions(temp, cacheDir).catch(() => {});
       wss.close();
       relayServer.close();
       await stopTempChrome(child, temp);

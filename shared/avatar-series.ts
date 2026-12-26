@@ -15,6 +15,7 @@ import {
 import type { CustomProp } from "./types.ts";
 import { faceById, faceOverlay, isFaceIdShape, type Face } from "./faces.ts";
 import { currentLocale } from "./i18n.ts";
+import { userState } from "./user-state.ts";
 import { ANIMAL_PIXEL_ART } from "./avatar-animals-pixel.ts";
 import { ANIMALS_CAST, DUTY_SLOTS, castOf } from "./avatar-cast.ts";
 import { EXTRA_BUILTIN_SERIES } from "./avatar-builtin-extra.ts";
@@ -852,16 +853,14 @@ export const DEFAULT_AVATAR_SERIES = "flame";
 
 /* ---------------- 登记表：自带的 + 自己设计的 + 插件装的（服务端读盘后登记，前端从 bootstrap 和事件里拿） ---------------- */
 
-let extraSeries: readonly AvatarSeries[] = [];
-
 /** 自己设计的、插件装的系列（服务端从 HOB_HOME 读出来；前端从 bootstrap 和 avatar-gen 事件拿）。改了就换整份。 */
 export function setExtraAvatarSeries(list: readonly AvatarSeries[]): void {
-  extraSeries = list;
+  userState().extraSeries = list;
 }
 
 /** 全部登记过的系列（含还在设计中的）：自带的在前。 */
 export function registeredAvatarSeries(): AvatarSeries[] {
-  return [...BUILTIN_AVATAR_SERIES, ...extraSeries];
+  return [...BUILTIN_AVATAR_SERIES, ...userState().extraSeries];
 }
 
 /** 系列在磁盘上的目录名：插件系列的 id 里有「/」，换成「__」。 */
@@ -883,11 +882,9 @@ export function isAvatarSeriesId(id: unknown): id is string {
 
 /* ---------------- 本机生成的角色：合并进系列，前后端共用 ---------------- */
 
-let generatedCharacters: readonly GeneratedAvatarCharacter[] = [];
-
 /** 本机生成出来的角色（服务端从 HOB_HOME/avatars 读出来；前端从 bootstrap 和 avatar-gen 事件拿）。改了就换整份。 */
 export function setGeneratedAvatarCharacters(list: readonly GeneratedAvatarCharacter[]): void {
-  generatedCharacters = list;
+  userState().generatedCharacters = list;
 }
 
 /** 一个生成出来的图换算成系列里的图（带 face）。id 和系列里已有的撞上就不要：内置的优先。 */
@@ -897,7 +894,7 @@ function generatedCharacter(entry: GeneratedAvatarCharacter): AvatarCharacter | 
 }
 
 /** 把这个系列本机生成的图接在内置图后面（后面的优先，见 characterForFace）。 */
-export function mergeGeneratedCharacters<T extends AvatarSeries>(series: T, generated: readonly GeneratedAvatarCharacter[] = generatedCharacters): T {
+export function mergeGeneratedCharacters<T extends AvatarSeries>(series: T, generated: readonly GeneratedAvatarCharacter[] = userState().generatedCharacters): T {
   const own = generated.filter((entry) => entry.seriesId === series.id).map(generatedCharacter).filter((c): c is AvatarCharacter => Boolean(c));
   if (!own.length) return series;
   const builtinIds = new Set(series.characters.map((c) => c.id));
@@ -906,7 +903,7 @@ export function mergeGeneratedCharacters<T extends AvatarSeries>(series: T, gene
 }
 
 /** 全部系列（内置 + 自己设计的 + 插件装的，各自并入本机生成的图）。 */
-export function allAvatarSeries(generated: readonly GeneratedAvatarCharacter[] = generatedCharacters): AvatarSeries[] {
+export function allAvatarSeries(generated: readonly GeneratedAvatarCharacter[] = userState().generatedCharacters): AvatarSeries[] {
   return registeredAvatarSeries().map((series) => mergeGeneratedCharacters(series, generated));
 }
 

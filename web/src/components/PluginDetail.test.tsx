@@ -5,7 +5,7 @@ vi.mock('../store.ts', () => ({ MOCK: false, useApp: () => ({ assistants: [] }) 
 vi.mock('./Plugins.tsx', () => ({}));
 import { configGroups, FileField, MoreSettings, PluginPasskeyRow, PluginRunModeRow, PluginTotpRow, ToolPluginLoginRow } from './PluginDetail.tsx';
 import { DeviceCodeLoginCard } from './DeviceCodeCard.tsx';
-import { pluginOverallStatus } from './plugin-meta.ts';
+import { canSignIn, pluginOverallStatus } from './plugin-meta.ts';
 
 describe('optional plugin settings', () => {
   it('starts closed when required fields exist and optional fields are empty', () => {
@@ -24,12 +24,22 @@ describe('optional plugin settings', () => {
   });
 });
 
+describe('service sign-in button', () => {
+  it('shows for services that declare sign-in and for those that asked for it when connecting', () => {
+    expect(canSignIn({ status: 'needs_login', oauth: { declared: false, loggedIn: false } })).toBe(true);
+    expect(canSignIn({ status: 'needs_relogin', oauth: { declared: false, loggedIn: true } })).toBe(true);
+    expect(canSignIn({ status: 'connecting', oauth: { declared: true, loggedIn: false } })).toBe(true);
+    expect(canSignIn({ status: 'connecting', oauth: { declared: false, loggedIn: false } })).toBe(false);
+    expect(canSignIn({ status: 'needs_login' })).toBe(false);
+  });
+});
+
 describe('file config field', () => {
   it('offers a file picker instead of a path box, and says when a file is already saved', () => {
     const empty = renderToStaticMarkup(<FileField configured={false} onChange={() => {}} />);
     expect(empty).toContain('type="file"');
     expect(empty).toContain('选择文件');
-    expect(empty).toContain('还没选文件');
+    expect(empty).toContain('尚未选择文件');
     const saved = renderToStaticMarkup(<FileField configured onChange={() => {}} />);
     expect(saved).toContain('重新选择文件');
     expect(saved).toContain('已上传');

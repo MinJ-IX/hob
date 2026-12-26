@@ -149,7 +149,7 @@ const TurnDetail = memo(function TurnDetail({
             onRetry={() => void loadTurnTranscript(assistantId, itemId, { topicId, groupId })}
           />
         ) : !turn ? (
-          <EmptyState size="compact" icon="tasks" title={t("还没有执行步骤")} />
+          <EmptyState size="compact" icon="tasks" title={t("暂无执行步骤")} />
         ) : (
           <>
             <StageHead assistantId={owner?.id} sprite={owner?.sprite} name={owner?.name} when={when} />

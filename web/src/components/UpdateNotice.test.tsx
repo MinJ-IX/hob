@@ -5,7 +5,6 @@ import type { PluginUpdate, UpdateCheck } from "../../../shared/types.ts";
 const state = vi.hoisted(() => ({
   assistants: [],
   groups: [],
-  groupPrefs: {},
   query: "",
   search: false,
   sel: null as string | null,
@@ -44,6 +43,7 @@ vi.mock("../store.ts", () => ({
   openKnowledge: vi.fn(),
   openPlugins: vi.fn(),
   openSettings: vi.fn(),
+  openSettingsSection: vi.fn(),
   openStars: vi.fn(),
   openApps: vi.fn(),
   openFeed: vi.fn(),
@@ -106,6 +106,22 @@ describe("新版本小箭头提示", () => {
     const withUpdate = renderToStaticMarkup(<MobileMe />);
     expect(withUpdate).toMatch(/设置<span class="update-dot" title="有新版本 1\.15\.0" role="img" aria-label="有新版本 1\.15\.0"/);
     expect(withUpdate).toMatch(/插件<span class="update-dot" title="1 个插件有新版本" role="img" aria-label="1 个插件有新版本"/);
+  });
+
+  it("手机「我」页最上面是自己的名字和邮箱；一个人用密码登录的没有这一块", () => {
+    expect(renderToStaticMarkup(<MobileMe />)).not.toContain("me-account");
+    (state as { me?: unknown }).me = { id: "u1", name: "周宁", email: "zhou@example.com", role: "member", can: { hostSettings: false } };
+    expect(renderToStaticMarkup(<MobileMe />)).toMatch(/me-account.*周宁.*zhou@example\.com.*收藏/);
+    delete (state as { me?: unknown }).me;
+  });
+
+  it("多用户时竖栏最底下是自己的头像，设置收在它的菜单里，圆点也在头像上", () => {
+    (state as { me?: unknown }).me = { id: "u1", name: "周宁", email: "zhou@example.com", role: "member", can: { hostSettings: false } };
+    expect(renderToStaticMarkup(<Rail />)).toMatch(/class="rail-me"[^>]*aria-label="账号：周宁"[^>]*><span class="me-face" aria-hidden="true">周<\/span>/);
+    expect(renderToStaticMarkup(<Rail />)).not.toContain("rail-settings");
+    state.update = { status: "available", latest: "1.15.0" };
+    expect(renderToStaticMarkup(<Rail />)).toMatch(/aria-label="账号：周宁，有新版本 1\.15\.0".*周<span class="rail-dot">/);
+    delete (state as { me?: unknown }).me;
   });
 
   it("云桌面需要更新时设置入口、云桌面分栏和关于分栏带圆点", () => {

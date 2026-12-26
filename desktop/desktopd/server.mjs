@@ -16,9 +16,23 @@ import { LangError, ensureLocale, ensureLocaleAsync, parseLang } from "./locale.
 import { ProxyBridgeError, createProxyBridge, parseProxyUrl, redactProxySecrets } from "./proxy-bridge.mjs";
 import { DEFAULT_RUNTIME_DIR, dockChildEnv, parseBoolEnv, probeSudoAvailable, screenExecEnv } from "./env.mjs";
 import { ExecError, ScreenExecManager, handleScreenExecRequest } from "./exec.mjs";
+import { linkProgram, runLink, saveLinkProgram } from "./link.mjs";
 import { PackageError, PackageManager, ensureSystemPackageDirs, isValidPackageName } from "./packages.mjs";
 import { DesktopAppError, DesktopAppManager, handleDesktopAppsRequest, parseAppTimingFromEnv } from "./apps.mjs";
-import { SharedLoginStore, changedCookies, cookieSite, pageMatchesCookieSite, pushCookiesToBrowsers, refreshAllowed, removedCookies } from "./shared-login.mjs";
+import {
+  SharedLoginStore,
+  changedCookies,
+  cookieSite,
+  filterSyncableCookieRefs,
+  filterSyncableCookies,
+  hasPendingCookiePush,
+  pageMatchesCookieSite,
+  pushCookiesToBrowsers,
+  queuePendingCookiePush,
+  refreshAllowed,
+  removedCookies,
+  resolveDeferredPush,
+} from "./shared-login.mjs";
 import {
   ScreenFileError,
   alignChromiumPreferences,
@@ -54,12 +68,14 @@ const DATA_DIR = process.env.DESKTOP_DATA || "/data";
 const PORT = Number(process.env.DESKTOP_PORT || 6080);
 const MAX_SCREENS = Number(process.env.DESKTOP_MAX_SCREENS || 6);
 const IDLE_MS = Number(process.env.DESKTOP_IDLE_MINUTES || 30) * 60000;
+const rawCookieSyncMs = process.env.DESKTOP_COOKIE_SYNC_MS;
 const rawOrphanMinutes = process.env.DESKTOP_EPHEMERAL_ORPHAN_MINUTES;
 const ORPHAN_MINUTES = rawOrphanMinutes === undefined || rawOrphanMinutes === "" ? 60 : Number(rawOrphanMinutes);
 const CAPABILITIES = [
   "screen-delete",
   "screen-isolation",
   "screen-ephemeral",
+  "screen-promote",
   "screen-files",
   "screen-keep-running",
   "screen-proxy",
@@ -69,6 +85,7 @@ const CAPABILITIES = [
   "exec",
   "desktop-apps",
   "windows",
+  "link",
 ];
 const AUTO_RESTORE_PACKAGES = parseBoolEnv(process.env.DESKTOP_AUTO_RESTORE_PACKAGES, true);
 const RUNTIME_DIR = process.env.DESKTOP_RUNTIME_DIR || (DATA_DIR === "/data" ? DEFAULT_RUNTIME_DIR : path.join(DATA_DIR, "runtime"));
@@ -129,6 +146,17 @@ if (width < 320 || width > 7680 || height < 240 || height > 4320) fail(`分辨�
 if (!Number.isFinite(ORPHAN_MINUTES) || ORPHAN_MINUTES <= 0) {
   fail(`无效的 DESKTOP_EPHEMERAL_ORPHAN_MINUTES "${rawOrphanMinutes}"（要大于 0 的数字，允许小数）`);
 }
+const COOKIE_SYNC_INTERVAL_MS = (() => {
+  if (rawCookieSyncMs === undefined || rawCookieSyncMs === "") return 5000;
+  if (!/^\d+$/.test(rawCookieSyncMs)) {
+    fail(`无效的 DESKTOP_COOKIE_SYNC_MS "${rawCookieSyncMs}"（要不小于 50 的正整数）`);
+  }
+  const parsed = Number(rawCookieSyncMs);
+  if (!Number.isSafeInteger(parsed) || parsed < 50) {
+    fail(`无效的 DESKTOP_COOKIE_SYNC_MS "${rawCookieSyncMs}"（要不小于 50 的正整数）`);
+  }
+  return parsed;
+})();
 const ORPHAN_MS = ORPHAN_MINUTES * 60000;
 let FILE_LIMITS;
 try {
@@ -1014,7 +1042,7 @@ function assertScreenIdleForConfigChange(id) {
   if (s?.stopping) {
     throw new HttpError(409, "screen_stopping", `屏幕 ${id} 正在停止`);
   }
-  if (s && (s.viewers > 0 || s.cdpClients > 0 || s.activeRequests > 0)) {
+  if (s && (s.viewers > 0 || s.cdpClients > 0 || s.links.size > 0 || s.activeRequests > 0)) {
     throw new HttpError(409, "screen_busy", `屏幕 ${id} 正在使用中，请等待空闲或停止后再修改代理、时区或语言`);
   }
   if (execManager.list(id).length > 0) {
@@ -1313,6 +1341,7 @@ function ensureScreen(id, reqTz = null, opts = {}) {
     services: new Set(),
     viewers: 0,
     cdpClients: 0,
+    links: new Set(),
     activeRequests: 1,
     sockets: new Set(),
     inputQueue: Promise.resolve(),
@@ -1420,6 +1449,7 @@ async function stopScreen(id, failed = false, { skipMetaStopUpdate = false, forc
   s.stopping = (async () => {
     if (!failed) await s.ready.catch(() => {});
     await execManager.killScreen(id);
+    await Promise.all([...s.links].map((stop) => stop()));
     await stopBrowser(id);
     for (const ws of s.sockets) ws.terminate();
     for (const stop of s.services) stop();
@@ -1506,6 +1536,7 @@ setInterval(() => {
       !s.stopping
       && !s.viewers
       && !s.cdpClients
+      && !s.links.size
       && !s.activeRequests
       && !s.keepRunning
       && appManager.managedAppsRunningCount(s.id) === 0
@@ -1528,12 +1559,17 @@ async function gcOrphanEphemeralScreens() {
       entries = [];
     }
     const now = Date.now();
+    const permanentMetaIds = new Set();
     for (const entry of entries) {
       if (!entry.isFile() || !entry.name.endsWith(".json")) continue;
       const id = entry.name.slice(0, -5);
       if (!PROFILE_RE.test(id)) continue;
-      if (screens.has(id) || browsers.has(id) || deletingScreens.has(id)) continue;
       const meta = readScreenMetaSafe(id);
+      if (meta && meta.ephemeral === false) {
+        permanentMetaIds.add(id);
+        continue;
+      }
+      if (screens.has(id) || browsers.has(id) || deletingScreens.has(id)) continue;
       if (!meta || meta.ephemeral !== true) continue;
       const anchorRaw = meta.stoppedAt ?? meta.createdAt;
       const anchorMs = typeof anchorRaw === "string" ? Date.parse(anchorRaw) : NaN;
@@ -1545,7 +1581,7 @@ async function gcOrphanEphemeralScreens() {
         console.error(`desktopd: 清理孤儿临时屏幕 ${id} 失败：${error.message || error}`);
       }
     }
-    const skipIds = new Set([...screens.keys(), ...browsers.keys(), ...deletingScreens.keys(), ...listProfiles()]);
+    const skipIds = new Set([...screens.keys(), ...browsers.keys(), ...deletingScreens.keys(), ...listProfiles(), ...permanentMetaIds]);
     for (const id of gcOrphanEphemeralFiles(DATA_DIR, { orphanMs: ORPHAN_MS, now, skipIds })) {
       console.log(`desktopd: 清理过期孤儿临时屏文件区 ${id}`);
     }
@@ -1654,6 +1690,11 @@ async function launchBrowser(profile, entry) {
     }
     entry.settledOk = true;
     if (!entry.isolated) {
+      // 正在用的屏幕停了定时同步：开新屏前先取一次它们的登录态，不然刚登录的网站在新屏里还是没登录
+      for (const [id, other] of browsers) {
+        if (id === profile || !other.settledOk || other.stopping || other.isolated || !isScreenActivelyUsed(id)) continue;
+        await syncBrowserCookies(id, other, "sync").catch((error) => console.error(`desktopd: ${id} 共享登录同步失败：${error.message || error}`));
+      }
       await syncBrowserCookies(profile, entry, "migrate");
     }
     publish();
@@ -1666,7 +1707,7 @@ function ensureBrowser(profile, isolated = false) {
   if (shuttingDown) return Promise.reject(new HttpError(503, "shutting_down", "桌面正在关闭"));
   const cur = browsers.get(profile);
   if (cur) return cur.stopping ? cur.stopping.then(() => ensureBrowser(profile, isolated)) : cur.ready;
-  const entry = { child: null, port: 0, wsPath: "", noSandbox: false, settledOk: false, isolated: Boolean(isolated), lastTitlePrefix: "", cookieBaseline: [], pendingRefreshSites: new Set(), refreshHistory: new Map(), ready: null, profile };
+  const entry = { child: null, port: 0, wsPath: "", noSandbox: false, settledOk: false, isolated: Boolean(isolated), lastTitlePrefix: "", cookieBaseline: [], pendingPush: null, pendingRefreshSites: new Set(), refreshHistory: new Map(), ready: null, profile };
   entry.ready = launchBrowser(profile, entry).catch(async (e) => {
     if (browsers.get(profile) === entry && !entry.stopping) browsers.delete(profile);
     await killAndWait(entry.child, "SIGTERM", 3000);
@@ -1776,8 +1817,20 @@ async function refreshBrowserPages(entry, sites) {
   return refreshed;
 }
 
+function isScreenActivelyUsed(profile) {
+  const s = screens.get(profile);
+  return Boolean(s && (s.viewers > 0 || s.cdpClients > 0));
+}
+
+async function applyCookieMutations(entry, cookies, removed) {
+  if (cookies.length) await cdpCommand(entry, "Storage.setCookies", { cookies });
+  for (const cookie of removed) {
+    await cdpCommand(entry, "Storage.setCookies", { cookies: [{ ...cookie, value: "", expires: 0 }] });
+  }
+}
+
 async function flushRefreshes(profile, entry) {
-  if (!entry.pendingRefreshSites.size || screens.get(profile)?.cdpClients) return;
+  if (!entry.pendingRefreshSites.size || isScreenActivelyUsed(profile)) return;
   const now = Date.now();
   for (const site of [...entry.pendingRefreshSites]) {
     const history = (entry.refreshHistory.get(site) ?? []).filter((at) => now - at < 60_000);
@@ -1796,22 +1849,26 @@ async function flushRefreshes(profile, entry) {
   }
 }
 
-async function pushSharedCookies(source, cookies, removed) {
-  const sites = new Set([...cookies, ...removed].map(cookieSite).filter(Boolean));
-  await pushCookiesToBrowsers(source, browsers, cookies, async (entry, next, deleted) => {
-    if (next.length) await cdpCommand(entry, "Storage.setCookies", { cookies: next });
-    for (const cookie of deleted) {
-      await cdpCommand(entry, "Storage.setCookies", { cookies: [{ ...cookie, value: "", expires: 0 }] });
+async function pushSharedCookies(source, cookies, removed = []) {
+  const syncCookies = filterSyncableCookies(cookies);
+  const syncRemoved = filterSyncableCookieRefs(removed);
+  if (!syncCookies.length && !syncRemoved.length) return;
+  const sites = new Set([...syncCookies, ...syncRemoved].map(cookieSite).filter(Boolean));
+  await pushCookiesToBrowsers(source, browsers, syncCookies, async (entry, next, deleted) => {
+    if (isScreenActivelyUsed(entry.profile)) {
+      entry.pendingPush = queuePendingCookiePush(entry.pendingPush, next, deleted);
+      return;
     }
+    await applyCookieMutations(entry, next, deleted);
     for (const site of sites) entry.pendingRefreshSites.add(site);
     await flushRefreshes(entry.profile, entry);
-  }, removed);
+  }, syncRemoved);
 }
 
 async function syncBrowserCookies(profile, entry, mode) {
   if (entry.isolated) return 0;
   const result = await cdpCommand(entry, "Storage.getCookies");
-  const cookies = Array.isArray(result.cookies) ? result.cookies : [];
+  const cookies = filterSyncableCookies(Array.isArray(result.cookies) ? result.cookies : []);
   const before = sharedLogin.snapshot();
   const previous = mode === "migrate" ? before : entry.cookieBaseline;
   const changed = changedCookies(previous, cookies);
@@ -1819,14 +1876,39 @@ async function syncBrowserCookies(profile, entry, mode) {
   const common = mode === "migrate"
     ? await sharedLogin.migrateProfile(profile, cookies)
     : changed.length || removed.length ? await sharedLogin.syncProfile(profile, changed, removed) : before;
-  const actual = mode === "migrate"
-    ? (await cdpCommand(entry, "Storage.setCookies", { cookies: common }), (await cdpCommand(entry, "Storage.getCookies")).cookies)
-    : cookies;
-  entry.cookieBaseline = (Array.isArray(actual) ? actual : []).map((cookie) => ({ ...cookie }));
+  let actual = cookies;
+  if (mode === "migrate") {
+    if (common.length > 0) {
+      await cdpCommand(entry, "Storage.setCookies", { cookies: common });
+      const reread = await cdpCommand(entry, "Storage.getCookies");
+      actual = filterSyncableCookies(Array.isArray(reread.cookies) ? reread.cookies : []);
+    }
+  } else if (!entry.stopping && hasPendingCookiePush(entry.pendingPush)) {
+    const pendingSnapshot = entry.pendingPush;
+    entry.pendingPush = null;
+    const deferred = resolveDeferredPush(pendingSnapshot, changed, removed);
+    try {
+      await applyCookieMutations(entry, deferred.cookies, deferred.removed);
+    } catch (err) {
+      // 应用失败时把未应用的批次回填，且保留 await 期间新到达的更新优先
+      entry.pendingPush = queuePendingCookiePush(
+        queuePendingCookiePush(null, deferred.cookies, deferred.removed),
+        entry.pendingPush ? [...entry.pendingPush.cookies.values()] : [],
+        entry.pendingPush ? [...entry.pendingPush.removed.values()] : [],
+      );
+      throw err;
+    }
+    for (const site of deferred.sites) entry.pendingRefreshSites.add(site);
+    if (deferred.cookies.length || deferred.removed.length) {
+      const reread = await cdpCommand(entry, "Storage.getCookies");
+      actual = filterSyncableCookies(Array.isArray(reread.cookies) ? reread.cookies : []);
+    }
+  }
+  entry.cookieBaseline = actual.map((cookie) => ({ ...cookie }));
   const added = changedCookies(before, common);
   const deleted = removedCookies(before, common);
   if (added.length || deleted.length) await pushSharedCookies(profile, added, deleted);
-  if (mode !== "migrate") await flushRefreshes(profile, entry);
+  if (mode !== "migrate" && !entry.stopping) await flushRefreshes(profile, entry);
   return common.length;
 }
 
@@ -1836,17 +1918,18 @@ async function syncOpenBrowsers() {
   cookieSyncing = true;
   try {
     for (const [profile, entry] of browsers) {
-      if (!entry.settledOk || entry.stopping || entry.isolated) continue;
+      if (!entry.settledOk || entry.stopping || entry.isolated || isScreenActivelyUsed(profile) || (screens.get(profile)?.activeRequests ?? 0) > 0) continue;
       await syncBrowserCookies(profile, entry, "sync");
     }
     for (const [profile, entry] of browsers) {
-      if (entry.settledOk && !entry.stopping && !entry.isolated) await flushRefreshes(profile, entry);
+      if (!entry.settledOk || entry.stopping || entry.isolated || isScreenActivelyUsed(profile) || (screens.get(profile)?.activeRequests ?? 0) > 0) continue;
+      await flushRefreshes(profile, entry);
     }
   } finally {
     cookieSyncing = false;
   }
 }
-const cookieSyncTimer = setInterval(() => { void syncOpenBrowsers().catch((error) => console.error(`desktopd: 定时同步登录态失败：${error.message || error}`)); }, 5000);
+const cookieSyncTimer = setInterval(() => { void syncOpenBrowsers().catch((error) => console.error(`desktopd: 定时同步登录态失败：${error.message || error}`)); }, COOKIE_SYNC_INTERVAL_MS);
 cookieSyncTimer.unref();
 
 function cdpClose(entry) {
@@ -2104,6 +2187,7 @@ const server = http.createServer(async (req, res) => {
   const filesRoute = /^\/api\/screens\/([^/]+)\/files(?:\/content)?$/.exec(pathname);
   const windowRoute = matchWindowRoute(pathname);
   const keepRunningRoute = /^\/api\/screens\/([^/]+)\/keep-running$/.exec(pathname);
+  const promoteRoute = /^\/api\/screens\/([^/]+)\/promote$/.exec(pathname);
   const metaRoute = /^\/api\/screens\/([^/]+)\/meta$/.exec(pathname);
   const deleteRoute = /^\/api\/screens\/([^/]+)$/.exec(pathname);
   const packageDeleteRoute = /^\/api\/packages\/([^/]+)$/.exec(pathname);
@@ -2133,6 +2217,15 @@ const server = http.createServer(async (req, res) => {
         appManager,
       });
       if (handled) return;
+    }
+    if (req.method === "PUT" && pathname === "/api/link-program") {
+      if (!isMaster) return sendError(res, 401, "unauthorized", "仅限总令牌访问");
+      try { await saveLinkProgram(req, RUNTIME_DIR); }
+      catch (error) {
+        if (error.status) return sendError(res, error.status, error.code, error.message);
+        throw error;
+      }
+      return sendJson(res, 200, {});
     }
     if (execRoute) {
       if (!isMaster) return sendError(res, 401, "unauthorized", "仅限总令牌访问");
@@ -2311,6 +2404,76 @@ const server = http.createServer(async (req, res) => {
         }
         publish();
         return sendJson(res, 200, { id, keepRunning: updated.keepRunning });
+      } finally {
+        releaseLock();
+        if (metaUpdatingScreens.get(id) === chained) metaUpdatingScreens.delete(id);
+      }
+    }
+    if (req.method === "POST" && promoteRoute) {
+      if (!isMaster) throw new HttpError(401, "unauthorized", "仅限总令牌访问");
+      const id = promoteRoute[1];
+      if (!PROFILE_RE.test(id)) throw new HttpError(400, "bad_profile", "无效的屏幕 ID");
+      if (deletingScreens.has(id)) throw new HttpError(409, "screen_stopping", `屏幕 ${id} 正在删除`);
+      const body = await readJson(req);
+      requestSecrets = extractRawProxySecrets(body);
+      if (!body || typeof body !== "object" || Array.isArray(body)) {
+        throw new HttpError(400, "bad_request", "请求体须为 JSON 对象");
+      }
+      for (const forbidden of ["isolated", "proxy", "proxyUrl", "timezone", "lang", "keepRunning"]) {
+        if (Object.hasOwn(body, forbidden)) {
+          throw new HttpError(400, "bad_request", `promote 请求不允许包含字段：${forbidden}`);
+        }
+      }
+      const hasTitle = Object.hasOwn(body, "title") && body.title !== undefined;
+      if (hasTitle && body.title !== null && typeof body.title !== "string") {
+        throw new HttpError(400, "bad_request", "title 须为字符串或 null");
+      }
+      const nextTitle = hasTitle ? normalizeTitle(body.title) : null;
+
+      const prevLock = metaUpdatingScreens.get(id);
+      let releaseLock;
+      const myLock = new Promise((resolve) => { releaseLock = resolve; });
+      const chained = (prevLock ? prevLock.catch(() => {}) : Promise.resolve()).then(() => myLock);
+      metaUpdatingScreens.set(id, chained);
+      try {
+        if (prevLock) await prevLock.catch(() => {});
+        if (deletingScreens.has(id)) throw new HttpError(409, "screen_stopping", `屏幕 ${id} 正在删除`);
+        const running = screens.get(id);
+        if (running?.stopping) throw new HttpError(409, "screen_stopping", `屏幕 ${id} 正在停止`);
+        if (running?.starting) throw new HttpError(409, "screen_starting", `屏幕 ${id} 正在启动中，请稍后重试`);
+        const existingMeta = readScreenMeta(id);
+        const { exists: profileExists } = resolveSafeProfileDir(id);
+        if (!existingMeta && !profileExists && !running) {
+          throw new HttpError(404, "screen_not_found", `屏幕 ${id} 不存在`);
+        }
+
+        const alreadyPermanent = existingMeta?.ephemeral === false
+          || (!existingMeta && (profileExists || Boolean(running)) && !running?.ephemeral);
+        const resolvedTitle = hasTitle ? nextTitle : (existingMeta?.title ?? running?.title ?? null);
+        const saved = writeScreenMeta(id, {
+          isolated: existingMeta ? existingMeta.isolated : Boolean(running?.isolated),
+          ephemeral: false,
+          keepRunning: alreadyPermanent
+            ? (existingMeta ? Boolean(existingMeta.keepRunning) : Boolean(running?.keepRunning))
+            : false,
+          title: resolvedTitle,
+          timezone: existingMeta ? existingMeta.timezone : (running?.metaTimezone ?? null),
+          lang: existingMeta ? existingMeta.lang : (running?.metaLang ?? null),
+          proxy: existingMeta ? existingMeta.proxy : (running?.proxyInfo ?? null),
+          proxySource: existingMeta ? existingMeta.proxySource : (running?.proxySource ?? null),
+          createdAt: existingMeta?.createdAt ?? new Date().toISOString(),
+          stoppedAt: running ? null : (existingMeta?.stoppedAt ?? null),
+        });
+        if (running && !running.stopping) {
+          const titleChanged = hasTitle && running.title !== saved.title;
+          running.ephemeral = false;
+          if (hasTitle) running.title = saved.title;
+          running.metaPersisted = true;
+          if (!alreadyPermanent || titleChanged) publish();
+        } else if (!alreadyPermanent) {
+          publish();
+        }
+        return sendJson(res, 200, { ok: true, id, meta: formatMetaResponse(saved), alreadyPermanent });
       } finally {
         releaseLock();
         if (metaUpdatingScreens.get(id) === chained) metaUpdatingScreens.delete(id);
@@ -2616,6 +2779,21 @@ server.on("upgrade", (req, socket, head) => {
     wss.handleUpgrade(req, socket, head, (ws) => {
       attachViewer(s, ws, isPreview(req));
       pipeVnc(ws, s.vncPort);
+    });
+    return;
+  }
+  const linkM = /^\/link\/([a-z0-9-]{1,64})$/.exec(pathname);
+  if (linkM) {
+    const program = linkProgram(RUNTIME_DIR, new URL(req.url, "http://localhost").searchParams.get("program"));
+    if (!program) return deny(409, "Conflict");
+    const s = screens.get(linkM[1]);
+    if (!s || s.stopping) return deny(404, "Not Found");
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      // 连着就算这块屏幕在用，断开后重新计时
+      const stop = runLink(ws, program, execEnvFor(s), { onClose: () => touch(s) });
+      s.links.add(stop);
+      void stop.exited.then(() => { s.links.delete(stop); touch(s); });
+      touch(s);
     });
     return;
   }

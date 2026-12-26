@@ -1,5 +1,4 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { userDb } from "./db.ts";
 import type { FillLoginCandidate, LoginApprovalScope, LoginAuthorizedMethod, LoginAutoEntry } from "../../shared/types.ts";
 
 /** 旧版永久授权仅用于填入原账号的密码，不能直接升级为提交或其他认证方式。 */
@@ -22,24 +21,15 @@ export function restrictLoginScope(scope: LoginApprovalScope, candidate: FillLog
   return { methods, autoSubmit: scope.autoSubmit === true && methods.some((m) => m !== "passkey") };
 }
 
-function file(home: string): string { return join(home, "system", "login-auto.json"); }
+const LOGIN_AUTO = "system/login-auto.json";
 
 export function readLoginAuto(home: string): LoginAutoEntry[] {
-  try {
-    const value = JSON.parse(readFileSync(file(home), "utf8"));
-    return Array.isArray(value) ? value.filter((entry): entry is LoginAutoEntry => entry && typeof entry === "object" && typeof entry.provider === "string" && typeof entry.itemId === "string" && typeof entry.host === "string" && typeof entry.username === "string" && typeof entry.at === "string") : [];
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
-    throw new Error(`读取自动填写设置失败：${error instanceof Error ? error.message : String(error)}`);
-  }
+  const value = userDb(home).read<unknown>(LOGIN_AUTO, []);
+  return Array.isArray(value) ? value.filter((entry): entry is LoginAutoEntry => entry && typeof entry === "object" && typeof entry.provider === "string" && typeof entry.itemId === "string" && typeof entry.host === "string" && typeof entry.username === "string" && typeof entry.at === "string") : [];
 }
 
 function write(home: string, entries: LoginAutoEntry[]): void {
-  const path = file(home);
-  mkdirSync(dirname(path), { recursive: true });
-  const temp = `${path}.${process.pid}.${Date.now()}.tmp`;
-  writeFileSync(temp, `${JSON.stringify(entries, null, 2)}\n`, { mode: 0o600 });
-  renameSync(temp, path);
+  userDb(home).write(LOGIN_AUTO, entries);
 }
 
 export function saveLoginAuto(home: string, entry: Omit<LoginAutoEntry, "at">): LoginAutoEntry {

@@ -1,7 +1,24 @@
 import { currentLocale, t } from "../../../shared/i18n.ts";
 import { newerPluginVersion } from "../../../shared/plugin-version.ts";
-import type { PluginCatalogView, PluginProviderSpec, PluginServiceStatus, PluginUpdate, PluginView } from "../../../shared/types.ts";
+import type { PluginCatalogView, PluginProviderSpec, PluginServiceStatus, PluginServiceView, PluginUpdate, PluginView } from "../../../shared/types.ts";
 import type { IconName } from "../icons.tsx";
+
+export function pluginName(manifest: Record<string, unknown>, id: string) {
+  return typeof manifest.displayName === "string" ? manifest.displayName : typeof manifest.name === "string" ? manifest.name : id;
+}
+
+export function pluginDescription(manifest: Record<string, unknown>, id: string): string {
+  return id === "vault" ? t("存网站的账号和密码。助手只看得到存了哪些账号，看不到密码；要登录、注册时，由 Hob 核对网址、请你批准后直接填进网页。") : String(manifest.description ?? "");
+}
+
+export function categoryName(slug: string): string {
+  return ({ providers: t("供应商"), communication: t("沟通"), productivity: t("效率"), development: t("开发工具"), data: t("数据"), search: t("搜索"), design: t("设计"), media: t("媒体"), finance: t("财务"), home: t("家居"), other: t("其他") } as Record<string, string>)[slug] ?? slug;
+}
+
+/** 这个服务能不能点「登录」。自己填的远程地址不会写明要登录，连一次被拒了才知道 */
+export function canSignIn({ oauth, status }: Pick<PluginServiceView, "oauth" | "status">): boolean {
+  return Boolean(oauth && (oauth.declared || status === "needs_login" || status === "needs_relogin"));
+}
 
 export function hobExtension(manifest: Record<string, unknown>): Record<string, unknown> {
   const extensions = manifest.extensions as Record<string, unknown> | undefined;
@@ -67,12 +84,14 @@ export function pluginReviewedVersion(manifest: Record<string, unknown>, fallbac
   return fallbackVersion ?? (typeof manifest.version === "string" ? manifest.version : "");
 }
 
-export function pluginRiskNotice(manifest: Record<string, unknown>): string {
+export function pluginRiskNotice(manifest: Record<string, unknown>, shared = false): string {
   const hob = hobExtension(manifest);
   return (
     localizedText(hob.risk) ||
     localizedText(hob.riskNotice) ||
-    t("此插件由社区维护，并非厂商官方接口，可能导致你的账号被厂商限制或封禁。插件以当前系统用户身份运行，进程隔离不是沙箱，请确认信任来源后再安装。")
+    (shared
+      ? t("此插件由社区维护，并非厂商官方接口，可能导致你的账号被厂商限制或封禁。请确认信任来源后再安装。")
+      : t("此插件由社区维护，并非厂商官方接口，可能导致你的账号被厂商限制或封禁。插件以当前系统用户身份运行，进程隔离不是沙箱，请确认信任来源后再安装。"))
   );
 }
 
@@ -91,7 +110,13 @@ export interface PermissionMeta {
   desc: string;
 }
 
-export function permissionMeta(slug: string): PermissionMeta {
+/** 要用本机程序或本机登录的。服务器版里插件跑在每个人自己的隔离环境里，用不到他电脑上的 */
+export function needsOwnMachine(manifest: Record<string, unknown>, hasProviders?: boolean): boolean {
+  return pluginPermissions(manifest, hasProviders).some((slug) => slug === "local_credentials" || slug === "local-auth");
+}
+
+/** shared 是几个人共用的服务器：那里的「本机」是他自己的隔离环境 */
+export function permissionMeta(slug: string, shared = false): PermissionMeta {
   switch (slug) {
     case "network":
       return {
@@ -102,15 +127,15 @@ export function permissionMeta(slug: string): PermissionMeta {
     case "subprocess":
       return {
         icon: "term",
-        title: t("启动本机程序"),
-        desc: t("在运行 Hob 的机器上启动或代装插件所需的命令行程序。"),
+        title: shared ? t("启动命令行程序") : t("启动本机程序"),
+        desc: shared ? t("在独立的隔离环境中启动或安装插件所需的命令行程序。") : t("在运行 Hob 的机器上启动或代装插件所需的命令行程序。"),
       };
     case "local_credentials":
     case "local-auth":
       return {
         icon: "key",
-        title: t("读取本机登录文件"),
-        desc: t("读取运行 Hob 机器上已有的本机登录状态，不读取其他设备。"),
+        title: shared ? t("读取登录文件") : t("读取本机登录文件"),
+        desc: shared ? t("仅可读取在此服务器上登录的凭据，无法读取本地电脑上的凭据。") : t("读取运行 Hob 机器上已有的本机登录状态，不读取其他设备。"),
       };
     case "bun_runtime":
     case "bun-runtime":

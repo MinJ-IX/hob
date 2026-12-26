@@ -30,8 +30,11 @@ describe("首页头像状态", () => {
     state.delegations = {};
   });
 
-  it("最近结束的任务完成且有未读时显示 SVG 对勾", () => {
-    for (const html of render()) expect(html).toMatch(/class="av-mark present done" aria-label="已完成，未读"[^>]*><span[^>]*><svg[^>]*><path/);
+  it("最近结束的任务完成且有未读时：列表行显示 SVG 对勾，置顶头像只留数字", () => {
+    const [pin, row] = render();
+    expect(pin).not.toContain("av-mark present");
+    expect(pin).toContain("条未读");
+    expect(row).toMatch(/class="av-mark present done" aria-label="已完成，未读"[^>]*><span[^>]*><svg[^>]*><path/);
   });
 
   it("上次看过之前就结束的任务不挂标记，也没有数字角标", () => {
@@ -39,6 +42,15 @@ describe("首页头像状态", () => {
     const [pin] = render({ ...assistant, readAt: "2026-01-02T02:00:00Z" });
     expect(pin).not.toContain("av-mark present");
     expect(pin).not.toContain('class="badge"');
+  });
+
+  it("没有任务结束、只有新消息时也显示未读条数，看过就没有", () => {
+    state.jobs = {};
+    for (const html of render({ ...assistant, unread: 3 })) {
+      expect(html).not.toContain("av-mark present");
+      expect(html).toContain('aria-label="3 条未读">3<');
+    }
+    for (const html of render({ ...assistant, unread: 0 })) expect(html).not.toContain("条未读");
   });
 
   it("未读清零后不显示完成状态", () => {
@@ -89,10 +101,10 @@ describe("首页头像状态", () => {
     }
   });
 
-  it("自己转交的活干完且有未读时显示对勾", () => {
+  it("自己转交的活干完且有未读时，列表行显示对勾", () => {
     state.jobs = {};
     state.delegations = { dg: { from: "a", to: "b", status: "done", endedAt: "2026-01-05" } };
-    for (const html of render()) expect(html).toContain('class="av-mark present done"');
+    expect(render()[1]).toContain('class="av-mark present done"');
   });
 
   it("转交被退回或中断时显示受阻", () => {
@@ -203,10 +215,10 @@ describe("首页头像状态", () => {
 
     // 看完话题 A（unread 归零、readAt 推进），话题 B 仍有未看 done -> 退为绿色对勾
     state.assistantTopics[0] = { ...state.assistantTopics[0]!, unread: 0, readAt: "2026-01-05T10:05:00.000Z" };
-    for (const html of render({ ...multi, unread: 1 })) {
-      expect(html).toContain('class="av-mark present done"');
-      expect(html).not.toContain('class="av-mark present stuck"');
-    }
+    const [pin, row] = render({ ...multi, unread: 1 });
+    expect(pin).not.toContain("av-mark present");
+    expect(row).toContain('class="av-mark present done"');
+    expect(row).not.toContain('class="av-mark present stuck"');
 
     // 话题 B 也看完 -> 标记消失
     state.assistantTopics[1] = { ...state.assistantTopics[1]!, unread: 0, readAt: "2026-01-05T10:15:00.000Z" };

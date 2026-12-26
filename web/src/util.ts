@@ -1,7 +1,11 @@
 // 时间与 cron 的显示/解析。界面文字用中文，时间格式照设计稿（今天 10:05 / 昨天 17:05 / 10月30日 09:00）。
+import { cronText as cronIn, timePointText as timePointIn } from "../../shared/cron-text.ts";
+import { fmtDuration } from "../../shared/activity-text.ts";
 import { currentLocale, t } from "../../shared/i18n.ts";
 import type { Locale } from "../../shared/i18n.ts";
 import type { RoutineRun } from "../../shared/types.ts";
+
+export { fmtDuration };
 
 /**
  * 名字嵌进中文句子：中文名直接连着写，英文名和前后的汉字之间留一个空格（「给 Hob 发消息」「给服务器发消息」）。
@@ -14,7 +18,6 @@ export function sendName(name: string, tail = true): string {
   return `${latin(name[0]) ? " " : ""}${name}${tail && latin(name.at(-1)) ? " " : ""}`;
 }
 const WEEK = ["日", "一", "二", "三", "四", "五", "六"];
-const WEEK_EN = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
 export function clock(d: Date): string {
   return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
@@ -49,6 +52,9 @@ function dayLabel(d: Date, diff: number, time: string, locale?: Locale): string 
   return `${monthDay(d, locale)} ${time}`;
 }
 
+/** 2027-01-23 → 2027年1月23日，就是这一天，不按时区换算 */
+export const fmtDay = (day: string): string => monthDay(new Date(`${day}T00:00`), undefined, true);
+
 /** 对话里用的完整时间：今天 10:05 / 昨天 17:05 / 10月30日 09:00 */
 export function fmtWhen(iso: string, now = new Date(), locale?: Locale): string {
   const d = new Date(iso);
@@ -75,18 +81,6 @@ export function fmtElapsed(fromIso: string, now = Date.now(), locale?: Locale): 
   const h = Math.floor(mins / 60);
   const m = mins % 60;
   return m ? t("{hours} 小时 {minutes} 分钟", { hours: h, minutes: m }, locale) : t("{n} 小时", { n: h }, locale);
-}
-
-/** 已经用掉的时间："12 秒" / "1 分 20 秒" / "2 小时 5 分钟"。 */
-export function fmtDuration(ms: number, locale?: Locale): string {
-  const seconds = Math.max(0, Math.round(ms / 1000));
-  if (seconds < 60) return t("{n} 秒", { n: seconds }, locale);
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) {
-    const rest = seconds % 60;
-    return rest ? t("{minutes} 分 {seconds} 秒", { minutes, seconds: rest }, locale) : t("{n} 分钟", { n: minutes }, locale);
-  }
-  return t("{hours} 小时 {minutes} 分钟", { hours: Math.floor(minutes / 60), minutes: minutes % 60 }, locale);
 }
 
 /** token 数：1.2k / 32k。 */
@@ -155,36 +149,9 @@ export function scheduleCron(s: Schedule): string {
 }
 
 /** 具体时间点（2026-11-08T09:00，可带秒）→「11月8日 09:00」，跨年的带年份；不是时间点就是 undefined。 */
-export function timePointText(cron: string, now = new Date(), locale?: Locale): string | undefined {
-  const match = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::\d{2})?$/.exec(cron.trim());
-  if (!match) return undefined;
-  const [, year, month, day, hour, minute] = match;
-  if (locale === "en") {
-    const date = new Date(Number(year), Number(month) - 1, Number(day));
-    const label = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", ...(Number(year) === now.getFullYear() ? {} : { year: "numeric" }) }).format(date);
-    return `${label} ${hour}:${minute}`;
-  }
-  return `${Number(year) === now.getFullYear() ? "" : `${Number(year)}年`}${Number(month)}月${Number(day)}日 ${hour}:${minute}`;
-}
+export const timePointText = (cron: string, now = new Date(), locale: Locale = currentLocale()): string | undefined => timePointIn(cron, now, locale);
 
-function ordinal(day: number): string {
-  const suffix = day % 100 >= 11 && day % 100 <= 13 ? "th" : (["th", "st", "nd", "rd"][day % 10] ?? "th");
-  return `${day}${suffix}`;
-}
-
-/** cron → localized schedule text. */
-export function cronText(cron: string, locale?: Locale): string {
-  const active = locale ?? currentLocale();
-  const point = timePointText(cron, new Date(), active);
-  if (point) return active === "en" ? t("{point}（一次）", { point }, active) : `${point}（一次）`;
-  const every = /^\*\/(\d+) \* \* \* \*$/.exec(cron.trim());
-  if (every) return t("每 {n} 分钟", { n: Number(every[1]) }, active);
-  const s = parseCron(cron);
-  const time = `${String(s.hour).padStart(2, "0")}:${String(s.minute).padStart(2, "0")}`;
-  if (s.kind === "daily") return t("每天 {time}", { time }, active);
-  if (s.kind === "weekly") return t("每周{day} {time}", { day: active === "en" ? WEEK_EN[s.weekday] ?? "?" : WEEK[s.weekday] ?? "?", time }, active);
-  if (s.kind === "monthly") return active === "en" ? `Monthly on the ${ordinal(s.day)} ${time}` : `每月${s.day}日 ${time}`;
-  return cron;
-}
+/** cron → 界面语言的说法。 */
+export const cronText = (cron: string, locale: Locale = currentLocale()): string => cronIn(cron, locale);
 
 export { WEEK };

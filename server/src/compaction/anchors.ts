@@ -271,7 +271,7 @@ export function extractAnchorIndex(
           const args = block.arguments as Record<string, unknown> | undefined;
           if (args && typeof args === "object") {
             const toolName = typeof block.name === "string" ? block.name : "";
-            if ((toolName === "bash" || toolName === "desktop_exec") && typeof args.command === "string") {
+            if ((toolName === "bash" || toolName === "browser" || toolName === "desktop_exec") && typeof args.command === "string") {
               const cmd = normalizeCommand(args.command, knownSecrets);
               if (cmd.length >= 3) buckets.commands.add(cmd, order);
             }

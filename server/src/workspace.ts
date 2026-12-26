@@ -1,10 +1,13 @@
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { isAbsolute, join, posix, relative, resolve, sep } from "node:path";
+import { computerPlace, parseComputerPlace, type ComputerPlace } from "../../shared/computers.ts";
 import type { Place } from "../../shared/types.ts";
 import { assistantWorkDir } from "./config.ts";
 import { nodeOf, resolveCwd } from "./ownership.ts";
 import type { Store } from "./store.ts";
+import { inContainers } from "./sandbox/workspace.ts";
+import { isHostHome } from "./user-context.ts";
 
 /** 自动加载项目 AGENTS.md / CLAUDE.md 的字符上限。 */
 export const WORKSPACE_AGENTS_MAX_CHARS = 32_000;
@@ -24,11 +27,13 @@ export const existingTopicCwdImmutable = (name: string, cwd?: string) =>
 export type WorkspaceSource = "topic" | "group" | "assistant" | "default";
 
 export interface ResolvedWorkspace {
-  /** 解析出的绑定外部目录；未绑定任何外部目录时为 undefined */
+  /** 解析出的绑定外部目录；未绑定任何外部目录时为 undefined。在用户的电脑上时写成「电脑 id:/路径」 */
   bound?: string;
+  /** 绑定的目录在用户的电脑上 */
+  computer?: ComputerPlace;
   /** 生效来源 */
   source: WorkspaceSource;
-  /** 对话会话实际使用的 cwd：有 bound 用 bound，否则回落到 assistants/<id>/work */
+  /** 对话会话在 Hob 这边的 cwd：有 bound 用 bound，没有或者在用户的电脑上就是 assistants/<id>/work */
   sessionCwd: string;
 }
 
@@ -56,13 +61,22 @@ export function expandHome(raw: string): string {
   return raw;
 }
 
+/** 写法统一：路径里的 . 和 .. 算掉，结尾的斜杠去掉；不是「电脑 id:/路径」的返回 undefined。 */
+export function normalizeComputerPlace(raw: string): string | undefined {
+  const place = parseComputerPlace(raw);
+  return place && computerPlace(place.computer, posix.resolve(place.path));
+}
+
+/** 任务记录里的 cwd 在 Hob 这边的那一份：在用户电脑上的没有。 */
+export const localCwd = (cwd: string | undefined): string | undefined => (cwd && !parseComputerPlace(cwd) ? cwd : undefined);
+
 /** 规范化用户/工具传入的可选工作目录字段；留空返回 undefined，非字符串报错。 */
 export function normalizeWorkspaceCwdInput(raw: unknown): string | undefined {
   if (raw === undefined || raw === null) return undefined;
   if (typeof raw !== "string") throw new Error("工作目录必须是路径文字。");
   const trimmed = raw.trim();
   if (!trimmed) return undefined;
-  return expandHome(trimmed);
+  return normalizeComputerPlace(trimmed) ?? expandHome(trimmed);
 }
 
 /**
@@ -77,6 +91,7 @@ export function isWorkspaceCwdChanged(raw: unknown, currentCwd: string | undefin
   const normalized = normalizeWorkspaceCwdInput(raw);
   if (!normalized) return false;
   if (!currentCwd) return true;
+  if (normalized === currentCwd) return false;
   if (!isAbsolute(normalized)) return true;
   const target = resolve(normalized);
   const current = resolve(currentCwd);
@@ -94,12 +109,21 @@ export function validateWorkspaceCwd(
   home: string,
   options?: ValidateWorkspaceCwdOptions,
 ): string {
+  // 在用户的电脑上：目录在不在要问那台电脑，由 ComputerManager.checkCwd 先问过
+  const place = normalizeComputerPlace(raw.trim());
+  if (place) return place;
   const expanded = expandHome(raw.trim());
   if (!expanded) {
     throw new Error("工作目录必须填写绝对路径（如 /workspace/app）。");
   }
   if (!options?.allowRelative && !isAbsolute(expanded)) {
     throw new Error("工作目录必须填写绝对路径（如 /workspace/app）。");
+  }
+  // 别人的数据目录外面都是机器主人的。先判断再碰路径，免得从报错里看出某个目录存不存在
+  if (inContainers() || !isHostHome(home)) {
+    throw new Error(options?.jobError
+      ? "这里不能指定任务工作目录；不填 cwd 就在任务自己的目录里执行，需要的文件放在 files 里。"
+      : "不支持绑定其他工作目录，文件统一保存在助手的工作目录中。");
   }
   const candidate = options?.allowRelative && options.base ? resolve(options.base, expanded) : resolve(expanded);
   if (!existsSync(candidate)) {
@@ -150,7 +174,10 @@ export function resolveWorkspaceCwd(
         : resolved.source.kind === "assistant"
           ? "assistant"
           : "topic";
-    return { bound: resolved.value, source, sessionCwd: resolved.value };
+    const computer = parseComputerPlace(resolved.value);
+    return computer
+      ? { bound: resolved.value, computer, source, sessionCwd: assistantWorkDir(home, assistantId) }
+      : { bound: resolved.value, source, sessionCwd: resolved.value };
   }
   return { source: "default", sessionCwd: assistantWorkDir(home, assistantId) };
 }
@@ -187,31 +214,31 @@ export function loadWorkspaceAgentsFile(workspaceCwd: string | undefined): Works
       continue;
     }
     if (!raw.trim()) continue;
-    let content = raw;
-    if (content.length > WORKSPACE_AGENTS_MAX_CHARS) {
-      const slice = content.slice(0, WORKSPACE_AGENTS_MAX_CHARS);
-      const cut = slice.lastIndexOf("\n");
-      const head = cut > 0 ? slice.slice(0, cut) : slice;
-      content = `${head}\n（以上为前 32,000 字，文件其余部分已省略；如需查看完整内容，请用 read 工具读取 ${candidate}。）`;
-    }
-    return [{ path: candidate, content }];
+    return [{ path: candidate, content: trimAgentsFile(raw, candidate) }];
   }
   return [];
+}
+
+export function trimAgentsFile(raw: string, path: string): string {
+  if (raw.length <= WORKSPACE_AGENTS_MAX_CHARS) return raw;
+  const slice = raw.slice(0, WORKSPACE_AGENTS_MAX_CHARS);
+  const cut = slice.lastIndexOf("\n");
+  return `${cut > 0 ? slice.slice(0, cut) : slice}\n（以上为前 32,000 字，文件其余部分已省略；如需查看完整内容，请用 read 工具读取 ${path}。）`;
 }
 
 /** 收集所有已绑定工作目录（供 /api/files 等文件读取白名单使用）。 */
 export function allowedWorkspaceDirs(store: Store): string[] {
   const dirs = new Set<string>();
   for (const assistant of store.assistants()) {
-    if (!assistant.primary && assistant.cwd) dirs.add(assistant.cwd);
+    if (!assistant.primary && localCwd(assistant.cwd)) dirs.add(assistant.cwd!);
     if (!assistant.primary) {
       for (const topic of store.assistantTopics(assistant.id)) {
-        if (topic.cwd) dirs.add(topic.cwd);
+        if (localCwd(topic.cwd)) dirs.add(topic.cwd!);
       }
     }
   }
   for (const group of store.groups()) {
-    if (group.cwd) dirs.add(group.cwd);
+    if (localCwd(group.cwd)) dirs.add(group.cwd!);
   }
   return [...dirs];
 }

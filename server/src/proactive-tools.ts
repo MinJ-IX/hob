@@ -2,8 +2,8 @@ import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { Place } from "../../shared/types.ts";
 import type { HobRuntime } from "./runtime.ts";
 
-const CONTACT = new Set(["ask_user", "send_file", "request_secret", "request_app_secrets", "install_market_app", "login", "fill_new_password", "save_2fa_secret", "add_passkey"]);
-const TASK_WORK = new Set(["bash", "run-code", "desktop_exec", "report"]);
+const CONTACT = new Set(["ask_user", "send_file", "request_secret", "request_app_secrets", "install_market_app", "connect_computer", "connect_channel", "login", "fill_new_password", "save_2fa_secret", "add_passkey"]);
+const TASK_WORK = new Set(["bash", "browser", "run-code", "report"]);
 
 export function proactiveContactReason(runtime: HobRuntime, assistantId: string, place?: Place, jobId?: string): string | undefined {
   const active = jobId ? runtime.store.job(jobId)?.origin === "proactive" : runtime.router.turnOrigin(assistantId, place).proactive;

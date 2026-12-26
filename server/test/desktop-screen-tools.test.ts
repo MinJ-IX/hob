@@ -1,4 +1,5 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { fileOf } from "./stored-files.ts";
 import type { AddressInfo } from "node:net";
 import { validateToolArguments } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -51,7 +52,7 @@ async function readJson(req: IncomingMessage): Promise<Record<string, unknown> |
 async function startFakeDesktopd(options: FakeDesktopdOptions = {}) {
   const token = options.token ?? "test-428-token";
   let capabilities = options.capabilities === undefined
-    ? [...MULTI_SCREEN_CAPABILITIES, DESKTOP_FILES_CAPABILITY, "exec", DESKTOP_APPS_CAPABILITY, DESKTOP_WINDOWS_CAPABILITY]
+    ? [...MULTI_SCREEN_CAPABILITIES, DESKTOP_FILES_CAPABILITY, "exec", "link", DESKTOP_APPS_CAPABILITY, DESKTOP_WINDOWS_CAPABILITY]
     : options.capabilities;
   let offline = false;
   const maxScreens = options.maxScreens ?? 6;
@@ -714,7 +715,7 @@ describe("ticket 428: Router desktop_screen tool (single chat, topic, group, con
       const group = hob.runtime.groups.create({ name: "研发群", purpose: "协作", ownerId: "hob", members: ["hob", "coder"] });
       const groupTopic = hob.runtime.groups.createTopic(group.id, "子话题", "user");
 
-      // 在真实会话打开后检查每个上下文工具列表：含 desktop_screen、desktop_files、login，且零重复
+      // 在真实会话打开后检查每个上下文工具列表：含 desktop_screen、login，且零重复
       const contexts = [
         { assistantId: "hob", place: undefined, label: "单聊" },
         { assistantId: "coder", place: { topicId: topic.id }, label: "助手话题" },
@@ -759,7 +760,6 @@ describe("ticket 428: Router desktop_screen tool (single chat, topic, group, con
       expect(sessionDesktop.screenId).toBe("hob");
 
       const screenTool = buildRouterTools(hob.runtime, "hob").find((t) => t.name === "desktop_screen")!;
-      const filesTool = sessionDesktop.filesTool({ cwd: hob.home, allowedWriteRoots: [hob.home], canWrite: true });
 
       // 1. create(ephemeral, isolated: true) 默认自动切换
       const createdEph = await screenTool.execute("r1", {
@@ -774,10 +774,7 @@ describe("ticket 428: Router desktop_screen tool (single chat, topic, group, con
       expect(hob.runtime.desktopScreens.sessionScreen(sessionKey("hob"), "hob")).toBe(ephId);
       expect(sessionDesktop.cliEnvironment().PLAYWRIGHT_MCP_CDP_ENDPOINT).toContain(`/cdp/${ephId}/g2`);
 
-      // 切换后后续文件工具与截图工具均指向新屏幕
-      const filesAfterSwitch = await filesTool.execute("f1", { action: "list" });
-      expect(filesAfterSwitch.isError).toBeFalsy();
-      expect(desktopd.requests.some((r) => r.pathname === `/api/screens/${ephId}/files`)).toBe(true);
+      // 切换后后续截图工具指向新屏幕
       const screenshotTool = sessionDesktop.tools().find((t) => t.name === "desktop_screenshot")!;
       const shotRes = await screenshotTool.execute("s1", {});
       expect(shotRes.isError).toBeFalsy();
@@ -1174,7 +1171,7 @@ describe("ticket 428: Worker desktop_screen boundaries, cleanup, sediment exclus
       const origOpen = hob.runtime.pi.open.bind(hob.runtime.pi);
       vi.spyOn(hob.runtime.pi, "open").mockImplementation(async (options) => {
         openedWorkerToolSets.push({
-          file: options.file,
+          file: fileOf(options.log),
           tools: options.customTools?.map((tool) => tool.name) ?? [],
         });
         return origOpen(options);
@@ -1188,13 +1185,12 @@ describe("ticket 428: Worker desktop_screen boundaries, cleanup, sediment exclus
       ]);
       const job = await hob.runtime.jobs.start("hob", { title: "回顾权限测试", instruction: "做完再回顾" });
       await hob.runtime.jobs.waitIdle();
-      const workerFile = hob.runtime.store.workerFile(job.id);
+      const workerFile = fileOf(hob.runtime.store.workerLog(job.id));
       const workerOpensAfterMain = openedWorkerToolSets.filter((entry) => entry.file === workerFile);
       expect(workerOpensAfterMain).toHaveLength(1);
-      // 主轮应有 desktop_screen（且无重复），同时保留 desktop_files 和 login
+      // 主轮应有 desktop_screen（且无重复），同时保留 login
       const mainTools = workerOpensAfterMain[0]!.tools;
       expect(mainTools.filter((n) => n === "desktop_screen")).toHaveLength(1);
-      expect(mainTools.filter((n) => n === "desktop_files")).toHaveLength(1);
       expect(mainTools.filter((n) => n === "login")).toHaveLength(1);
 
       hob.runtime.jobs.startSediment(job.id, "检查是否需要沉淀");
@@ -1269,12 +1265,12 @@ describe("ticket 428: Worker desktop_screen boundaries, cleanup, sediment exclus
       expect(routerDesktop.screenId).toBe("hob");
       expect(hob.runtime.desktopScreens.sessionScreen("hob", "hob")).toBe("hob");
 
-      // Worker 通过真实模型 tool-call 建临时屏 → 调 desktop_files（落在新屏）→ 切回主屏 → 调 desktop_files（落在主屏）→ 结束自动删临时屏
+      // Worker 通过真实模型 tool-call 建临时屏 → 调 desktop_screenshot（落在新屏）→ 切回主屏 → 再截图（落在主屏）→ 结束自动删临时屏
       hob.faux.setResponses([
         call("desktop_screen", { action: "create", kind: "ephemeral", name: "端到端临时", isolated: true }),
-        call("desktop_files", { action: "list" }),
+        call("desktop_screenshot", {}),
         call("desktop_screen", { action: "use", screen_id: "primary" }),
-        call("desktop_files", { action: "list" }),
+        call("desktop_screenshot", {}),
         call("report", { outcome: "done", result: "切屏链路验证完成" }),
         text("好"),
       ]);
@@ -1283,11 +1279,11 @@ describe("ticket 428: Worker desktop_screen boundaries, cleanup, sediment exclus
       expect(hob.runtime.store.job(job.id)?.status).toBe("done");
 
       const fileCalls = desktopd.requests
-        .filter((r) => r.method === "GET" && /^\/api\/screens\/[^/]+\/files$/.test(r.pathname))
+        .filter((r) => r.method === "GET" && /^\/api\/screens\/[^/]+\/screenshot$/.test(r.pathname))
         .map((r) => r.pathname);
       expect(fileCalls).toHaveLength(2);
-      expect(fileCalls[0]).toMatch(/^\/api\/screens\/ep-[a-z0-9]{8}\/files$/);
-      expect(fileCalls[1]).toBe("/api/screens/hob/files");
+      expect(fileCalls[0]).toMatch(/^\/api\/screens\/ep-[a-z0-9]{8}\/screenshot$/);
+      expect(fileCalls[1]).toBe("/api/screens/hob/screenshot");
       const usedEphId = fileCalls[0]!.split("/")[3]!;
       // 任务结束后该 Worker 自建的临时屏已被自动销毁
       expect(hob.runtime.desktopScreens.resolve(usedEphId)).toBeUndefined();
@@ -1861,54 +1857,54 @@ describe("ticket 428 QA remediation regressions", () => {
       desktopd.requests.length = 0;
 
       hob.faux.setResponses([
-        call("desktop_files", { action: "list" }),
+        call("desktop_screenshot", {}),
         text("旧卡后续已执行"),
       ]);
       const ansOld = await answerApproval(hob.runtime, qOld.id, { key: "A" });
       expect(ansOld.status).toBe(200);
       await hob.runtime.router.waitIdle("hob");
       expect(hob.runtime.router.sessionDesktop("hob")?.screenId).toBe(epOld.id);
-      expect(desktopd.requests.filter((r) => r.pathname.endsWith("/files")).map((r) => r.pathname)).toEqual([
-        `/api/screens/${epOld.id}/files`,
+      expect(desktopd.requests.filter((r) => r.pathname.endsWith("/screenshot")).map((r) => r.pathname)).toEqual([
+        `/api/screens/${epOld.id}/screenshot`,
       ]);
 
       // 再答复新卡 qNew：Router 自动切回 epNew 执行后续操作
       desktopd.requests.length = 0;
       hob.faux.setResponses([
-        call("desktop_files", { action: "list" }),
+        call("desktop_screenshot", {}),
         text("新卡后续已执行"),
       ]);
       const ansNew = await answerApproval(hob.runtime, qNew.id, { key: "A" });
       expect(ansNew.status).toBe(200);
       await hob.runtime.router.waitIdle("hob");
       expect(hob.runtime.router.sessionDesktop("hob")?.screenId).toBe(epNew.id);
-      expect(desktopd.requests.filter((r) => r.pathname.endsWith("/files")).map((r) => r.pathname)).toEqual([
-        `/api/screens/${epNew.id}/files`,
+      expect(desktopd.requests.filter((r) => r.pathname.endsWith("/screenshot")).map((r) => r.pathname)).toEqual([
+        `/api/screens/${epNew.id}/screenshot`,
       ]);
 
       // 答复助手话题登录卡与群聊登录卡：各自落在原话题临时屏与原群临时屏
       desktopd.requests.length = 0;
       hob.faux.setResponses([
-        call("desktop_files", { action: "list" }),
+        call("desktop_screenshot", {}),
         text("话题后续已执行"),
       ]);
       const ansTopic = await answerApproval(hob.runtime, qTopic.id, { key: "A" });
       expect(ansTopic.status).toBe(200);
       await hob.runtime.router.waitIdle("hob", 10_000, { topicId: topicA.id });
-      expect(desktopd.requests.filter((r) => r.pathname.endsWith("/files")).map((r) => r.pathname)).toEqual([
-        `/api/screens/${epTopic.id}/files`,
+      expect(desktopd.requests.filter((r) => r.pathname.endsWith("/screenshot")).map((r) => r.pathname)).toEqual([
+        `/api/screens/${epTopic.id}/screenshot`,
       ]);
 
       desktopd.requests.length = 0;
       hob.faux.setResponses([
-        call("desktop_files", { action: "list" }),
+        call("desktop_screenshot", {}),
         text("群后续已执行"),
       ]);
       const ansGroup = await answerApproval(hob.runtime, qGroup.id, { key: "A" });
       expect(ansGroup.status).toBe(200);
       await hob.runtime.router.waitIdle("coder", 10_000, { groupId: grp1.id });
-      expect(desktopd.requests.filter((r) => r.pathname.endsWith("/files")).map((r) => r.pathname)).toEqual([
-        `/api/screens/${epGroup.id}/files`,
+      expect(desktopd.requests.filter((r) => r.pathname.endsWith("/screenshot")).map((r) => r.pathname)).toEqual([
+        `/api/screens/${epGroup.id}/screenshot`,
       ]);
 
       // 阶段 B：释放会话后（以上 4 张卡均已答复），构造 6 类反例临时屏（expired / answered / idle / 跨会话错绑 / 群成员已移出 / 崩溃任务）再做一次崩溃恢复，验证全部清扫且绝不无条件保留
@@ -2182,7 +2178,7 @@ describe("ticket 428 QA remediation regressions", () => {
         desktopd.requests.some((r) => r.method === "DELETE" && r.pathname === `/api/screens/${workerEphId}` && r.search === "?force=1"),
       ).toBe(true);
 
-      // 5. 群综合与群话题同时暴露 desktop_screen / desktop_files / desktop_exec / desktop_app / login，无遗漏无重复
+      // 5. 群综合与群话题同时暴露 desktop_screen  / desktop_app / login，无遗漏无重复
       const grp = hob.runtime.groups.create({
         name: "全能力群",
         purpose: "验证合并后群工具共存",
@@ -2195,7 +2191,7 @@ describe("ticket 428 QA remediation regressions", () => {
       const originalOpen = hob.runtime.pi.open.bind(hob.runtime.pi);
       vi.spyOn(hob.runtime.pi, "open").mockImplementation(async (options) => {
         opened.push({
-          file: options.file,
+          file: fileOf(options.log),
           allowed: [...(options.tools ?? [])],
           custom: (options.customTools ?? []).map((t) => t.name),
         });
@@ -2212,8 +2208,6 @@ describe("ticket 428 QA remediation regressions", () => {
 
       const expectedTools = [
         "desktop_screen",
-        "desktop_files",
-        "desktop_exec",
         "desktop_app",
         "desktop_window",
         "desktop_screenshot",
@@ -2246,7 +2240,10 @@ describe("ticket 428 QA remediation regressions", () => {
       const routerDesktop = hob.runtime.router.sessionDesktop("hob")!;
       const screenTool = buildRouterTools(hob.runtime, "hob").find((t) => t.name === "desktop_screen")!;
       const [shotTool, actionTool, winTool] = routerDesktop.tools();
-      const execTool = routerDesktop.execTool();
+      const execTool = { execute: (_id: string, _args?: unknown) => routerDesktop.computer().then(
+        () => ({ isError: false, content: [{ type: "text" as const, text: "" }] }),
+        (error: Error) => ({ isError: true, content: [{ type: "text" as const, text: error.message }] }),
+      ) };
 
       const namedRes = await screenTool.execute("c-named", {
         action: "create",
@@ -2276,9 +2273,9 @@ describe("ticket 428 QA remediation regressions", () => {
           endpoint: /^\/api\/screens\/hob\/input$/,
         },
         {
-          label: "desktop_exec",
+          label: "desktop 上的命令",
           run: () => execTool.execute("aba-exec", { command: "echo hi" }),
-          endpoint: /^\/api\/screens\/hob\/exec$/,
+          endpoint: /^\/link\//,
         },
       ];
 
@@ -2369,7 +2366,7 @@ describe("ticket 428 QA remediation regressions", () => {
       expect(resultText(listB)).toContain("••••");
       expect(resultText(listB)).toContain("PrimaryOnlySecret#99");
 
-      // 3. 群聊中 exec=false 的成员隐藏 desktop_window/desktop_screenshot/desktop_action/desktop_exec/desktop_app，但保留 desktop_screen/desktop_files/login
+      // 3. 群聊中 exec=false 的成员隐藏 desktop_window/desktop_screenshot/desktop_action/desktop_exec/desktop_app，但保留 desktop_screen/login
       const base = hob.runtime.store.assistant("hob")!;
       hob.runtime.store.saveAssistant({
         ...base,
@@ -2390,7 +2387,7 @@ describe("ticket 428 QA remediation regressions", () => {
       const origOpen = hob.runtime.pi.open.bind(hob.runtime.pi);
       vi.spyOn(hob.runtime.pi, "open").mockImplementation(async (options) => {
         opened.push({
-          file: options.file,
+          file: fileOf(options.log),
           allowed: [...(options.tools ?? [])],
           custom: (options.customTools ?? []).map((t) => t.name),
         });
@@ -2399,7 +2396,7 @@ describe("ticket 428 QA remediation regressions", () => {
       await hob.runtime.router.ensure("noexec", { groupId: grp.id });
       const noexecGroup = opened.find((o) => o.file.includes(`/groups/${grp.id}/`) && o.file.includes("noexec"))!;
       expect(noexecGroup).toBeDefined();
-      for (const kept of ["desktop_screen", "desktop_files", "login"]) {
+      for (const kept of ["desktop_screen", "login"]) {
         expect(noexecGroup.allowed.filter((n) => n === kept)).toHaveLength(1);
         expect(noexecGroup.custom.filter((n) => n === kept)).toHaveLength(1);
       }

@@ -1,4 +1,7 @@
 // 真实客户端：REST 路由见 docs/architecture.md，事件契约见 shared/types.ts。
+import type { MultiUserPatch, MultiUserView } from "../../shared/accounts.ts";
+import type { AdoptedFolders, ComputerPairing, ComputersView, ComputerView } from "../../shared/computers.ts";
+import type { Me } from "../../shared/accounts.ts";
 import { t } from "../../shared/i18n.ts";
 import { appUrl, wsUrl } from "./base-url.ts";
 import type {
@@ -31,6 +34,13 @@ import type {
   AvatarGenView,
   AssistantTopicSummary,
   Bootstrap,
+  ChannelLineView,
+  ChannelLoginResult,
+  ChannelTakeoverTopic,
+  ChannelTestResult,
+  RemoteAccessMode,
+  RemoteAccessView,
+  ChannelsView,
   ClaudeCodeSettings,
   ClaudeCodeView,
   CleanupRunResult,
@@ -85,6 +95,7 @@ import type {
   MemoryProvider,
   ModelPick,
   ModelThinkingPatch,
+  OwnerNodeRef,
   PluginModelOverridePatch,
   ModelThinkingSaved,
   PluginAuthPromptView,
@@ -127,7 +138,7 @@ import type { KnowledgeCollection, KnowledgeEntry, KnowledgeGroup, KnowledgeOrig
 
 import type { AssistantSkill, SkillImportResult, SkillImportSource, SkillImportView, SkillsView } from "../../shared/skills.ts";
 import type { SearchSettings, SearchView } from "../../shared/search.ts";
-import type { PluginCatalogView, PluginLoginsView, PluginPatch, PluginToolLoginPollResult, PluginToolLoginStartResult, PluginToolLoginStatus, PluginView, PluginsView, AppUploadPreview } from "../../shared/types.ts";
+import type { PasswordCode, PasswordImportResult, PasswordInput, PasswordSecret, PasswordsView, PluginCatalogView, PluginLoginsView, PluginPatch, PluginToolLoginPollResult, PluginToolLoginStartResult, PluginToolLoginStatus, PluginView, PluginsView, AppUploadPreview } from "../../shared/types.ts";
 
 export type KnowledgeQuery = { origin?: KnowledgeOrigin; collection?: string; kind?: KnowledgeGroup; assistantId?: string; groupId?: string; topicId?: string; exact?: boolean; q?: string; before?: string; limit?: number };
 export type ItemsQuery = string | { before?: string; around?: string; limit?: number };
@@ -218,6 +229,14 @@ export interface UpdateDesktopScreenBody {
   timezone?: string | null;
   lang?: string | null;
 }
+export interface PromoteDesktopScreenBody {
+  name: string;
+  purpose?: string | null;
+}
+export interface PromoteDesktopScreenResult {
+  ok: true;
+  screen: DesktopScreenMeta;
+}
 export interface UpdateDesktopScreenResult {
   ok: true;
   screen: DesktopScreenMeta;
@@ -250,7 +269,7 @@ export class ApiError extends Error {
   }
 }
 
-async function req<T>(path: string, init?: RequestInit): Promise<T> {
+export async function req<T>(path: string, init?: RequestInit): Promise<T> {
   let res: Response;
   try {
     res = await fetch(appUrl(path), { credentials: "same-origin", ...init });
@@ -348,7 +367,7 @@ export interface HobApi {
   patchKnowledgeEntry(id: string, patch: { name?: string; collections?: string[] }): Promise<KnowledgeEntry>;
   deleteKnowledgeEntry(id: string): Promise<{ ok: true }>;
   uploadKnowledge(collection: string, files: File[]): Promise<{ entries: KnowledgeEntry[] }>;
-  me(): Promise<void>;
+  me(): Promise<Me>;
   login(password: string): Promise<void>;
   logout(): Promise<void>;
   bootstrap(): Promise<Bootstrap>;
@@ -396,6 +415,7 @@ export interface HobApi {
   deleteDesktopProxyPreset(id: string, options?: { force?: boolean }): Promise<DeleteDesktopProxyPresetResult>;
   desktopScreens(): Promise<DesktopScreensView>;
   updateDesktopScreen(id: string, body: UpdateDesktopScreenBody): Promise<UpdateDesktopScreenResult>;
+  promoteDesktopScreen(id: string, body: PromoteDesktopScreenBody): Promise<PromoteDesktopScreenResult>;
   deleteDesktopScreen(id: string, client?: string): Promise<{ ok: true; remoteDeleted: boolean }>;
   setDesktopScreenKeepRunning(screenId: string, keepRunning: boolean): Promise<DesktopScreenKeepRunningResult>;
   desktopScreenFiles(screenId: string, opts?: DesktopScreenFilesQuery): Promise<DesktopScreenFileList>;
@@ -432,6 +452,15 @@ export interface HobApi {
   pluginLoginSecret(id: string, loginId: string, service?: string): Promise<{ username: string; password: string; totp?: string; notes?: string }>;
   savePluginLogin(id: string, body: { id?: string; service?: string; name: string; uris: string[]; username: string; password: string; folder?: string; totp?: string; notes?: string }): Promise<{ id: string; folder?: string }>;
   deletePluginLogin(id: string, loginId: string, service?: string): Promise<{ ok: true }>;
+  passwords(): Promise<PasswordsView>;
+  savePassword(body: PasswordInput): Promise<{ id: string }>;
+  passwordSecret(id: string): Promise<PasswordSecret>;
+  passwordCode(id: string): Promise<PasswordCode>;
+  deletePassword(id: string, forever?: boolean): Promise<{ ok: true }>;
+  restorePassword(id: string): Promise<{ ok: true }>;
+  importPasswords(rows: PasswordInput[]): Promise<PasswordImportResult>;
+  importPasswordsFromPlugin(pluginId: string): Promise<PasswordImportResult>;
+  exportPasswords(): Promise<string>;
   pluginProviderHost(): Promise<ProviderHostStatusView>;
   approvePlugin(id: string): Promise<PluginView>;
   pluginProviders(id: string, load?: boolean): Promise<{ providers: PluginProviderView[]; providerHost: ProviderHostStatusView }>;
@@ -579,6 +608,34 @@ export interface HobApi {
   testWebhook(id: string): Promise<{ receipt?: WebhookReceipt; runId?: string }>;
   /** 调整某个助手的 Webhook 总并发上限（1–50；传 null 恢复默认 3） */
   patchWebhookAssistantLimit(assistantId: string, maxPendingRuns: number | null): Promise<AssistantWebhookLimitResult>;
+  /** IM 渠道：列出可用平台、线路和 Hob 地址 */
+  /** 设置 → 多用户：改动都回最新的一整份 */
+  multiUser(search?: string): Promise<MultiUserView>;
+  patchMultiUser(patch: MultiUserPatch): Promise<MultiUserView>;
+  patchMember(id: string, patch: { disabled?: boolean }): Promise<MultiUserView>;
+  deleteMember(id: string): Promise<MultiUserView>;
+  /** 配了发信就寄给本人，没配才给链接转交 */
+  resetMember(id: string): Promise<{ url: string } | { sent: true }>;
+  computers(): Promise<ComputersView>;
+  pairComputer(address?: string): Promise<ComputerPairing>;
+  patchComputer(id: string, body: { name?: string; assistants?: string[] | null }): Promise<ComputerView>;
+  deleteComputer(id: string): Promise<{ ok: true }>;
+  adoptFolders(id: string): Promise<AdoptedFolders>;
+  remoteAccess(): Promise<RemoteAccessView>;
+  setRemoteAccess(mode: RemoteAccessMode): Promise<RemoteAccessView>;
+  channels(): Promise<ChannelsView>;
+  testChannel(body: { platform: string; values: Record<string, string> }): Promise<ChannelTestResult>;
+  createChannel(body: { platform: string; values: Record<string, string>; botName?: string; card?: string }): Promise<{ line: ChannelLineView }>;
+  startChannelLogin(body: { platform?: string; values?: Record<string, string>; lineId?: string; card?: string; again?: boolean }): Promise<ChannelLoginResult>;
+  pollChannelLogin(sessionId: string): Promise<ChannelLoginResult>;
+  submitChannelLogin(sessionId: string, values: Record<string, string>): Promise<ChannelLoginResult>;
+  cancelChannelLogin(sessionId: string): Promise<{ ok: true }>;
+  patchChannel(id: string, body: { values?: Record<string, string>; disabled?: boolean; name?: string }): Promise<{ line: ChannelLineView }>;
+  deleteChannel(id: string): Promise<{ ok: true }>;
+  regenerateChannelPairing(id: string): Promise<{ line: ChannelLineView }>;
+  clearChannelOwner(id: string): Promise<{ line: ChannelLineView }>;
+  bindChannel(id: string, body: { node: OwnerNodeRef | null; takeover?: boolean }): Promise<{ line: ChannelLineView; takenOver?: ChannelTakeoverTopic[] }>;
+  setChannelPublicUrl(url: string): Promise<ChannelsView>;
   replyJob(jobId: string, text: string): Promise<void>;
   stopJob(jobId: string): Promise<void>;
   setJobKeepWork(jobId: string, keepWork: boolean): Promise<{ job: Job }>;
@@ -599,7 +656,7 @@ export interface HobApi {
   resetGroupRule(groupId: string, ruleId: string): Promise<void>;
   groups(): Promise<GroupSummary[]>;
   createGroup(body: { name: string; purpose: string; ownerId: string; members: string[]; replyMode?: import("../../shared/types.ts").GroupReplyMode; cwd?: string }): Promise<Group>;
-  patchGroup(groupId: string, patch: { rule?: { id?: string; text: string }; name?: string; purpose?: string; replyMode?: import("../../shared/types.ts").GroupReplyMode | null; listOrder?: number; pinned?: boolean; models?: { default?: import("../../shared/types.ts").ModelPick | null }; ownerId?: string; members?: string[] }): Promise<Group>;
+  patchGroup(groupId: string, patch: { rule?: { id?: string; text: string }; name?: string; purpose?: string; replyMode?: import("../../shared/types.ts").GroupReplyMode | null; listOrder?: number; pinOrder?: number; pinned?: boolean; models?: { default?: import("../../shared/types.ts").ModelPick | null }; ownerId?: string; members?: string[] }): Promise<Group>;
   patchGroupMemberModels(groupId: string, assistantId: string, patch: { model?: import("../../shared/types.ts").ModelPick | null }): Promise<Group>;
   archiveGroup(groupId: string): Promise<void>;
   /** 在群里开一个话题 */
@@ -648,7 +705,7 @@ export const realApi: HobApi = {
     for (const file of files) form.append("files", file);
     return req<{ entries: KnowledgeEntry[] }>(`api/knowledge/upload?collection=${encodeURIComponent(collection)}`, { method: "POST", body: form });
   },
-  me: () => req<void>("api/me"),
+  me: () => req<Me>("api/me"),
   login: (password) => req<void>("api/login", json({ password })),
   logout: () => req<void>("api/logout", { method: "POST" }),
   bootstrap: () => req<Bootstrap>("api/bootstrap"),
@@ -731,6 +788,8 @@ export const realApi: HobApi = {
   desktopScreens: () => req<DesktopScreensView>("api/desktop/screens"),
   updateDesktopScreen: (id, body) =>
     req<UpdateDesktopScreenResult>(`api/desktop/screens/${encodeURIComponent(id)}`, json(body, "PATCH")),
+  promoteDesktopScreen: (id, body) =>
+    req<PromoteDesktopScreenResult>(`api/desktop/screens/${encodeURIComponent(id)}/promote`, json(body, "POST")),
   deleteDesktopScreen: (id, client) =>
     req<{ ok: true; remoteDeleted: boolean }>(
       `api/desktop/screens/${encodeURIComponent(id)}${client ? `?client=${encodeURIComponent(client)}` : ""}`,
@@ -829,6 +888,27 @@ export const realApi: HobApi = {
   pluginLoginSecret: (id, loginId, service) => req<{ username: string; password: string; totp?: string; notes?: string }>(`api/plugins/${encodeURIComponent(id)}/logins/secret`, json({ id: loginId, ...(service ? { service } : {}) })),
   savePluginLogin: (id, body) => req<{ id: string; folder?: string }>(`api/plugins/${encodeURIComponent(id)}/logins`, json(body)),
   deletePluginLogin: (id, loginId, service) => req<{ ok: true }>(`api/plugins/${encodeURIComponent(id)}/logins/${encodeURIComponent(loginId)}${service ? `?service=${encodeURIComponent(service)}` : ""}`, { method: "DELETE" }),
+  passwords: () => req<PasswordsView>("api/passwords"),
+  savePassword: (body) => req<{ id: string }>("api/passwords", json(body)),
+  passwordSecret: (id) => req<PasswordSecret>(`api/passwords/${encodeURIComponent(id)}/secret`, { method: "POST" }),
+  passwordCode: (id) => req<PasswordCode>(`api/passwords/${encodeURIComponent(id)}/code`, { method: "POST" }),
+  deletePassword: (id, forever) => req<{ ok: true }>(`api/passwords/${encodeURIComponent(id)}${forever ? "?forever=1" : ""}`, { method: "DELETE" }),
+  restorePassword: (id) => req<{ ok: true }>(`api/passwords/${encodeURIComponent(id)}/restore`, { method: "POST" }),
+  importPasswords: (rows) => req<PasswordImportResult>("api/passwords/import", json({ rows })),
+  importPasswordsFromPlugin: (pluginId) => req<PasswordImportResult>(`api/passwords/import/${encodeURIComponent(pluginId)}`, { method: "POST" }),
+  exportPasswords: async () => {
+    const res = await fetch(appUrl("api/passwords/export"), { credentials: "same-origin" });
+    if (!res.ok) {
+      const text = await res.text();
+      let message = text;
+      try {
+        const parsed = JSON.parse(text) as { error?: string };
+        if (parsed?.error) message = parsed.error;
+      } catch { /* 非 JSON 响应直接按原文报错 */ }
+      throw new ApiError(res.status, message || `HTTP ${res.status}`);
+    }
+    return await res.text();
+  },
   pluginProviderHost: () => req<ProviderHostStatusView>("api/plugins/provider-host"),
   approvePlugin: (id) => req<PluginView>(`api/plugins/${encodeURIComponent(id)}/approve`, json({})),
   pluginProviders: (id, load) => req<{ providers: PluginProviderView[]; providerHost: ProviderHostStatusView }>(`api/plugins/${encodeURIComponent(id)}/providers${load ? "?load=1" : ""}`),
@@ -1065,6 +1145,34 @@ export const realApi: HobApi = {
   testWebhook: (id) => req<{ receipt?: WebhookReceipt; runId?: string }>(`api/webhooks/${encodeURIComponent(id)}/test`, { method: "POST" }),
   patchWebhookAssistantLimit: (assistantId, maxPendingRuns) =>
     req<AssistantWebhookLimitResult>(`api/webhooks/assistants/${encodeURIComponent(assistantId)}`, json({ maxPendingRuns }, "PATCH")),
+  multiUser: (search) => req<MultiUserView>(`api/multi-user${search ? `?search=${encodeURIComponent(search)}` : ""}`),
+  patchMultiUser: (patch) => req<MultiUserView>("api/multi-user", json(patch, "PATCH")),
+  patchMember: (id, patch) => req<MultiUserView>(`api/multi-user/users/${encodeURIComponent(id)}`, json(patch, "PATCH")),
+  deleteMember: (id) => req<MultiUserView>(`api/multi-user/users/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  resetMember: (id) => req<{ url: string } | { sent: true }>(`api/multi-user/users/${encodeURIComponent(id)}/reset-link`, { method: "POST" }),
+  computers: () => req<ComputersView>("api/computers"),
+  pairComputer: (address) => req<ComputerPairing>("api/computers/pairings", address ? json({ address }) : { method: "POST" }),
+  patchComputer: (id, body) => req<ComputerView>(`api/computers/${encodeURIComponent(id)}`, json(body, "PATCH")),
+  adoptFolders: (id) => req<AdoptedFolders>(`api/computers/${encodeURIComponent(id)}/folders`, { method: "POST" }),
+  deleteComputer: (id) => req<{ ok: true }>(`api/computers/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  remoteAccess: () => req<RemoteAccessView>("api/remote-access"),
+  setRemoteAccess: (mode) => req<RemoteAccessView>("api/remote-access", json({ mode }, "PUT")),
+  channels: () => req<ChannelsView>("api/channels"),
+  testChannel: (body) => req<ChannelTestResult>("api/channels/test", json(body)),
+  createChannel: (body) => req<{ line: ChannelLineView }>("api/channels", json(body)),
+  startChannelLogin: (body) => req<ChannelLoginResult>("api/channels/login/start", json(body)),
+  pollChannelLogin: (sessionId) => req<ChannelLoginResult>(`api/channels/login/${encodeURIComponent(sessionId)}`),
+  submitChannelLogin: (sessionId, values) =>
+    req<ChannelLoginResult>(`api/channels/login/${encodeURIComponent(sessionId)}/submit`, json({ values })),
+  cancelChannelLogin: (sessionId) =>
+    req<{ ok: true }>(`api/channels/login/${encodeURIComponent(sessionId)}/cancel`, { method: "POST" }),
+  patchChannel: (id, body) => req<{ line: ChannelLineView }>(`api/channels/${encodeURIComponent(id)}`, json(body, "PATCH")),
+  deleteChannel: (id) => req<{ ok: true }>(`api/channels/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  regenerateChannelPairing: (id) => req<{ line: ChannelLineView }>(`api/channels/${encodeURIComponent(id)}/pairing`, { method: "POST" }),
+  clearChannelOwner: (id) => req<{ line: ChannelLineView }>(`api/channels/${encodeURIComponent(id)}/owner`, { method: "DELETE" }),
+  bindChannel: (id, body) =>
+    req<{ line: ChannelLineView; takenOver?: ChannelTakeoverTopic[] }>(`api/channels/${encodeURIComponent(id)}/binding`, json(body, "PUT")),
+  setChannelPublicUrl: (url) => req<ChannelsView>("api/channels/public-url", json({ url }, "PUT")),
   replyJob: (jobId, text) => req<void>(`api/jobs/${encodeURIComponent(jobId)}/reply`, json({ text })),
   stopJob: (jobId) => req<void>(`api/jobs/${encodeURIComponent(jobId)}/stop`, { method: "POST" }),
   setJobKeepWork: (jobId, keepWork) => req<{ job: Job }>(`api/jobs/${encodeURIComponent(jobId)}/keep-work`, json({ keepWork }, "PUT")),

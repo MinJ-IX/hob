@@ -1,4 +1,3 @@
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { Assistant, Group, GroupItem } from "../../shared/types.ts";
@@ -7,6 +6,7 @@ import { buildSystemPrompt } from "../src/prompt.ts";
 import { buildRouterTools } from "../src/router-tools.ts";
 import { createRuntime, type HobRuntime } from "../src/runtime.ts";
 import { call, makeHob, text, waitFor, type TestHob } from "./helpers.ts";
+import { existsSync, fileOf, readFileSync, writeFileSync } from "./stored-files.ts";
 
 const ISO = "2026-11-08T02:00:00.000Z";
 
@@ -61,7 +61,7 @@ async function events(hob: TestHob, assistantId = "hob"): Promise<string[]> {
 
 /** 群会话文件的最后一条用户输入（去掉「现在时间」那段）。 */
 function inputBody(hob: TestHob, gid: string, assistantId: string): string {
-  const file = hob.runtime.store.groupMemberFile(gid, assistantId);
+  const file = fileOf(hob.runtime.store.groupMemberLog(gid, assistantId));
   if (!existsSync(file)) return "";
   const texts = readFileSync(file, "utf8")
     .split("\n")
@@ -323,7 +323,7 @@ describe("message_group", () => {
     } finally { hob.close(); }
   });
 
-  it.each(["archive", "takeover"])("群仍在处理时归档或由用户接手，发起人只收到一次结果（%s）", async (action) => {
+  it.each(["archive", "talk"])("群仍在处理时归档，或用户在接手助手那里说了话，发起人只收到一次结果（%s）", async (action) => {
     const { hob, group } = setup();
     try {
       hob.faux.setResponses([
@@ -338,14 +338,15 @@ describe("message_group", () => {
       if (action === "archive") {
         await hob.runtime.groups.archive(group.id);
       } else {
-        await hob.runtime.router.send("write", { text: "我来跟进这件事" });
+        await hob.runtime.router.send("write", { text: "周报写到哪了" });
         await hob.runtime.router.waitIdle("write");
+        expect(hob.runtime.store.delegation(delegation.id)?.status).toBe("running");
         hob.runtime.groups.closeByOwner(topic.id, "合计 128 元");
         await waitFor(() => Boolean(hob.runtime.store.group(topic.id)?.handover?.deliveredAt));
       }
       await waitFor(() => Boolean(hob.runtime.store.delegation(delegation.id)?.reportedAt));
-      expect(hob.runtime.store.delegation(delegation.id)?.status).toBe(action === "archive" ? "stuck" : "takenOver");
-      expect(await events(hob, "hob")).toEqual([expect.stringContaining(action === "archive" ? "归档" : "用户接手")]);
+      expect(hob.runtime.store.delegation(delegation.id)?.status).toBe(action === "archive" ? "stuck" : "done");
+      expect(await events(hob, "hob")).toEqual([expect.stringContaining(action === "archive" ? "归档" : "合计 128 元")]);
     } finally { hob.close(); }
   });
 

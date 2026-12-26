@@ -375,10 +375,14 @@ describe("闲时首页「继续上次」与首次上手", () => {
     };
     expect(homeResume(brandNew)).toEqual([]);
     expect(hasHomeHistory(brandNew)).toBe(false);
-    const starters = homeStarters();
-    expect(starters).toHaveLength(4);
-    expect(new Set(starters.map((s) => s.id)).size).toBe(4);
-    expect(starters.every((s) => s.title.trim() && s.prompt.trim())).toBe(true);
+    for (const host of [true, false]) {
+      const starters = homeStarters(host);
+      expect(starters).toHaveLength(4);
+      expect(new Set(starters.map((s) => s.id)).size).toBe(4);
+      expect(starters.every((s) => s.title.trim() && s.prompt.trim())).toBe(true);
+      // 服务器上的普通用户管不着那台机器，不让他去看磁盘和内存
+      expect(starters.some((s) => s.id === "check-machine")).toBe(host);
+    }
   });
 });
 

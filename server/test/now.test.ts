@@ -1,11 +1,15 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import type { HobRuntime } from "../src/runtime.ts";
 import { nowBlock } from "../src/now.ts";
-import { assistantTopicTodosPath, groupTodosPath } from "../src/config.ts";
+import { assistantTopicTodos, groupTodos } from "../src/config.ts";
+import { closeDb } from "../src/db.ts";
 import { writeTodos } from "../src/todos.ts";
+
+const empty = mkdtempSync(join(tmpdir(), "hob-now-empty-"));
+afterAll(() => { closeDb(empty); rmSync(empty, { recursive: true, force: true }); });
 
 describe("现在", () => {
   it("按助手、状态和时间过滤，并格式化各行", () => {
@@ -26,10 +30,10 @@ describe("现在", () => {
       const store = {
         jobs: () => jobs,
         delegations: () => [{ from: "hob", to: "writer", status: "running", text: "整理周报素材", createdAt: "2026-11-04T03:20:00Z" }],
-        approvals: () => [{ assistantId: "hob", status: "pending", title: "发到公众号吗？" }, { assistantId: "other", status: "pending", title: "别人的问题" }],
+        pendingApprovals: () => [{ assistantId: "hob", status: "pending", title: "发到公众号吗？" }, { assistantId: "other", status: "pending", title: "别人的问题" }],
         assistant: () => ({ name: "写作" }),
       };
-      const runtime = { store, home: "/tmp/hob-now-empty", settings: { settings: { general: { timezone: "Asia/Shanghai" } } } } as unknown as HobRuntime;
+      const runtime = { store, home: empty, settings: { settings: { general: { timezone: "Asia/Shanghai" } } } } as unknown as HobRuntime;
       expect(nowBlock(runtime, "hob")).toBe([
         "【现在】2026-11-04 17:07 周三",
         "进行中：t-run「统计用量」，运行 3 分钟；t-new「刚开始」，刚开始；t-queue「查磁盘」，排队中；t-wait「清理日志」，等你回复",
@@ -74,8 +78,8 @@ describe("现在", () => {
         { assistantId: "hob", status: "pending", source: "job", title: "任务里的问题" },
       ];
       const root = (id: string) => groups[id]?.parentId ?? groups[id]?.id;
-      const store = { jobs: () => jobs, group: (id: string) => groups[id], groupMatches: (filter: string, id?: string) => !!id && !!root(id) && root(filter) === root(id), delegations: () => [], approvals: () => approvals, assistant: () => ({ name: "写作" }) };
-      const runtime = { store, home: "/tmp/hob-now-empty", settings: { settings: { general: { timezone: "Asia/Shanghai" } } } } as unknown as HobRuntime;
+      const store = { jobs: () => jobs, group: (id: string) => groups[id], groupMatches: (filter: string, id?: string) => !!id && !!root(id) && root(filter) === root(id), delegations: () => [], pendingApprovals: () => approvals, assistant: () => ({ name: "写作" }) };
+      const runtime = { store, home: empty, settings: { settings: { general: { timezone: "Asia/Shanghai" } } } } as unknown as HobRuntime;
       // 综合：看综合 + 本群所有话题；单聊和别的群里的不列
       expect(nowBlock(runtime, "hob", { groupId: "g-a" })).toBe([
         "【现在】2026-11-04 17:07 周三",
@@ -125,10 +129,10 @@ describe("现在", () => {
         groups: () => Object.values(groups),
         groupMatches: (filter: string, id?: string) => !!id && !!root(id) && root(filter) === root(id),
         delegations: () => [],
-        approvals: () => [],
+        pendingApprovals: () => [],
         assistant: (id: string) => ({ id, name: names[id] ?? id }),
       };
-      const runtime = { store, home: "/tmp/hob-now-empty", settings: { settings: { general: { timezone: "Asia/Shanghai" } } } } as unknown as HobRuntime;
+      const runtime = { store, home: empty, settings: { settings: { general: { timezone: "Asia/Shanghai" } } } } as unknown as HobRuntime;
 
       // 综合里（群主 po）：看到所有成员在综合和各话题的任务，带成员名、话题名、任务 id，不含别的群
       expect(nowBlock(runtime, "po", { groupId: "g-team" })).toBe([
@@ -179,10 +183,10 @@ describe("现在", () => {
         groups: () => Object.values(groups),
         groupMatches: (filter: string, id?: string) => filter === id,
         delegations: () => [],
-        approvals: () => [],
+        pendingApprovals: () => [],
         assistant: (id: string) => ({ id, name: names[id] ?? id }),
       };
-      const runtime = { store, home: "/tmp/hob-now-empty", settings: { settings: { general: { timezone: "Asia/Shanghai" } } } } as unknown as HobRuntime;
+      const runtime = { store, home: empty, settings: { settings: { general: { timezone: "Asia/Shanghai" } } } } as unknown as HobRuntime;
       expect(nowBlock(runtime, "lead", { groupId: "g-team" })).toBe([
         "【现在】2026-11-04 17:07 周三",
         "进行中：t-1「打包构建」（开发），运行 2 分钟；t-2「跑回归」（测试），排队中（等 t-1）；t-3「部署预发」（开发），等你回复",
@@ -215,10 +219,10 @@ describe("现在", () => {
         groups: () => Object.values(groups),
         groupMatches: (filter: string, id?: string) => !!id && !!root(id) && root(filter) === root(id),
         delegations: () => [],
-        approvals: () => approvals,
+        pendingApprovals: () => approvals,
         assistant: (id: string) => ({ id, name: names[id] ?? id }),
       };
-      const runtime = { store, home: "/tmp/hob-now-empty", settings: { settings: { general: { timezone: "Asia/Shanghai" } } } } as unknown as HobRuntime;
+      const runtime = { store, home: empty, settings: { settings: { general: { timezone: "Asia/Shanghai" } } } } as unknown as HobRuntime;
       expect(nowBlock(runtime, "owner", { groupId: "g-team" })).toBe([
         "【现在】2026-11-04 17:07 周三",
         "等用户选：确认重启吗？（运维）",
@@ -242,12 +246,12 @@ describe("现在", () => {
         "g-t2": { id: "g-t2", name: "预算核对", parentId: "g-team", createdAt: "2026-11-04T03:00:00Z" },
         "g-closed": { id: "g-closed", name: "已结束项", parentId: "g-team", createdAt: "2026-11-04T04:00:00Z", closedAt: "2026-11-04T05:00:00Z" },
       };
-      writeTodos(groupTodosPath(home, "g-t1"), [
+      writeTodos(groupTodos(home, "g-t1"), [
         { text: "确认场地", status: "done" },
         { text: "发出通知", status: "doing" },
       ]);
-      writeTodos(groupTodosPath(home, "g-t2"), [{ text: "全部完成", status: "done" }]);
-      writeTodos(groupTodosPath(home, "g-closed"), [{ text: "未完成项", status: "todo" }]);
+      writeTodos(groupTodos(home, "g-t2"), [{ text: "全部完成", status: "done" }]);
+      writeTodos(groupTodos(home, "g-closed"), [{ text: "未完成项", status: "todo" }]);
 
       const names: Record<string, string> = { owner: "群主", writer: "文案", design: "设计" };
       const busyByGroup: Record<string, string[]> = {
@@ -261,7 +265,7 @@ describe("现在", () => {
         groups: () => Object.values(groups),
         groupMatches: (filter: string, id?: string) => !!id && !!root(id) && root(filter) === root(id),
         delegations: () => [],
-        approvals: () => [],
+        pendingApprovals: () => [],
         assistant: (id: string) => ({ id, name: names[id] ?? id }),
       };
       const router = { busyMembers: (gid: string) => busyByGroup[gid] ?? [] };
@@ -286,7 +290,7 @@ describe("现在", () => {
     const home = mkdtempSync(join(tmpdir(), "hob-now-main-"));
     try {
       const aid = "coord";
-      writeTodos(assistantTopicTodosPath(home, aid, "tp-1"), [
+      writeTodos(assistantTopicTodos(home, aid, "tp-1"), [
         { text: "收集资料", status: "done" },
         { text: "汇总方案", status: "doing" },
         { text: "发给确认", status: "todo" },
@@ -310,7 +314,7 @@ describe("现在", () => {
         groups: () => Object.values(groups),
         assistantTopics: (id: string) => (id === aid ? assistantTopics : []),
         delegations: () => delegations,
-        approvals: () => [],
+        pendingApprovals: () => [],
         assistant: (id: string) => ({ id, name: names[id] ?? id, ...(id === aid ? { topics: { enabledAt: "2026-11-01T00:00:00Z" } } : {}) }),
       };
       const router = {
@@ -344,7 +348,7 @@ describe("现在", () => {
         groupMatches: (filter: string, id?: string) => !!id && (groups[id]?.parentId ?? id) === (groups[filter]?.parentId ?? filter),
         assistantTopics: () => [{ id: "tp-1", assistantId: "hob", name: "需求梳理", createdAt: "2026-11-04T01:00:00Z" }],
         delegations: () => [],
-        approvals: () => [],
+        pendingApprovals: () => [],
         assistant: (id: string) => ({ id, name: id === "hob" ? "Hob" : id, topics: { enabledAt: "2026-11-01T00:00:00Z" } }),
       };
       const runtime = { store, home, settings: { settings: { general: { timezone: "Asia/Shanghai" } } } } as unknown as HobRuntime;

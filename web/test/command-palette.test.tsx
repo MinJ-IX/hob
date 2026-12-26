@@ -34,7 +34,6 @@ const state = vi.hoisted(() => ({
   assistants: [] as AssistantSummary[],
   assistantTopics: [] as AssistantTopicSummary[],
   groups: [] as GroupSummary[],
-  groupPrefs: {},
   approvals: {},
   jobs: {} as Record<string, Job>,
   routines: [] as Routine[],

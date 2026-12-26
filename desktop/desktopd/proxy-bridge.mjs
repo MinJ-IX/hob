@@ -620,7 +620,8 @@ export async function createProxyBridge(upstreamUrl, options = {}) {
     socket.on("error", () => tunnel.destroy());
     tunnel.on("error", () => socket.destroy());
     socket.on("close", () => tunnel.destroy());
-    tunnel.on("close", () => socket.destroy());
+    // 上游发完就关了，浏览器这边可能还没送完：送完再关，不然最后一段会丢
+    tunnel.on("close", () => socket.destroySoon());
   }
 
   async function servePlain(socket, request, leftover) {

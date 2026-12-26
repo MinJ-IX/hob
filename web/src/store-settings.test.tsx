@@ -203,26 +203,26 @@ describe("首页偏好", () => {
 describe("混排置顶", () => {
   it("保存后以持久化的助手和群顺序重新计算置顶列表", async () => {
     const state = store.getState();
-    state.groups = [{ id: "g", name: "群", purpose: "", ownerId: "a", members: ["a"], busy: [], unread: 0, createdAt: "2026-01-01" }];
-    state.groupPrefs = { g: { pinned: true, pinOrder: 9 } };
+    state.groups = [{ id: "g", name: "群", purpose: "", ownerId: "a", members: ["a"], busy: [], unread: 0, createdAt: "2026-01-01", pinnedAt: "2026-01-02", pinOrder: 9 }];
     state.assistants = ["a", "b"].map(id => ({ id, name: id, duty: "", pinned: true, hidden: false, createdAt: "2026-01-01" })) as typeof state.assistants;
     const saved: Record<string, number> = {};
     patchAssistant.mockImplementation(async (id: string, patch: { pinOrder: number }) => { saved[id] = patch.pinOrder; return {}; });
+    patchGroup.mockImplementation(async (id: string, patch: { pinOrder: number }) => { saved[id] = patch.pinOrder; return {}; });
     expect(await store.savePinOrder(["g", "a", "b"])).toBeNull();
     const reloaded = state.assistants.map(a => ({ ...a, pinOrder: saved[a.id] }));
-    const preferences = JSON.parse(storage.get("hob.groups.local")!);
-    expect(pinList(conversations(reloaded, state.groups, preferences), "").map(row => row.id)).toEqual(["g", "a", "b"]);
+    const groups = state.groups.map(g => ({ ...g, pinOrder: saved[g.id] }));
+    expect(pinList(conversations(reloaded, groups), "").map(row => row.id)).toEqual(["g", "a", "b"]);
   });
   it("按混排位置保存助手；部分失败时保留已经保存的顺序", async () => {
     const state = store.getState();
     state.groups = [{ id: "g" }] as typeof state.groups;
-    state.groupPrefs = {};
+    patchGroup.mockResolvedValue({});
     state.assistants = [{ id: "a", pinOrder: 9 }, { id: "b", pinOrder: 8 }] as typeof state.assistants;
     patchAssistant.mockImplementation((id: string) => id === "a" ? Promise.resolve({}) : Promise.reject(new Error("失败")));
     expect(await store.savePinOrder(["g", "a", "b"])).toContain("失败");
     expect(patchAssistant).toHaveBeenCalledWith("a", { pinOrder: 1 });
     expect(patchAssistant).toHaveBeenCalledWith("b", { pinOrder: 2 });
-    expect(store.getState().groupPrefs.g?.pinOrder).toBe(0);
+    expect(store.getState().groups[0]?.pinOrder).toBe(0);
     expect(store.getState().assistants.find(a => a.id === "a")?.pinOrder).toBe(1);
     expect(store.getState().assistants.find(a => a.id === "b")?.pinOrder).toBe(8);
   });
@@ -277,5 +277,17 @@ describe("任务记录筛选", () => {
     await old;
     expect(store.getState().worklog?.assistantId).toBe("b");
     expect(store.getState().worklog?.jobs.map(job => job.id)).toEqual(["new"]);
+  });
+});
+
+describe("浏览器里旧的群置顶", () => {
+  it("打开时带到服务器：没带成的留着，别处已经置顶的不盖", async () => {
+    storage.set("hob.groups.local", JSON.stringify({ a: { pinned: true, pinOrder: 1 }, b: { pinned: true }, c: { pinned: true, pinOrder: 3 }, gone: { pinned: true } }));
+    store.getState().groups = [{ id: "a" }, { id: "b" }, { id: "c", pinnedAt: "2026-01-01" }] as ReturnType<typeof store.getState>["groups"];
+    patchGroup.mockReset().mockImplementation((id: string) => (id === "b" ? Promise.reject(new Error("失败")) : Promise.resolve({ pinnedAt: "2026-02-02", pinOrder: 1 })));
+    await store.moveGroupPins();
+    expect(patchGroup.mock.calls).toEqual([["a", { pinned: true, pinOrder: 1 }], ["b", { pinned: true }]]);
+    expect(JSON.parse(storage.get("hob.groups.local")!)).toEqual({ b: { pinned: true } });
+    expect(store.getState().groups.map((g) => g.pinnedAt)).toEqual(["2026-02-02", undefined, "2026-01-01"]);
   });
 });

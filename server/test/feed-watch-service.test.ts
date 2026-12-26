@@ -1,6 +1,6 @@
 // 关注清单在动态服务里的行为：巡查基线、去重、安静时段攒着、判断会话、30 分钟间隔、每日两上限、候选过期。
 // 网络全部是假的：RSS 用假的 fetch，网页用 WebSearch.prototype.fetch 的桩，不连真实网站。
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { createServer } from "node:http";
 import { createServer as createNetServer } from "node:net";
 import { dirname } from "node:path";
@@ -10,6 +10,7 @@ import type { Assistant, FeedWatchKind } from "../../shared/types.ts";
 import { WebSearch } from "../src/search.ts";
 import { createApp } from "../src/http.ts";
 import { makeHob, type TestHob } from "./helpers.ts";
+import { fileOf, readFileSync, writeFileSync } from "./stored-files.ts";
 
 function withFeed(hob: TestHob, feed: Partial<{ enabled: boolean; dailyLimit: number }>): void {
   const revision = hob.runtime.settings.get().revision;
@@ -363,7 +364,7 @@ describe("巡查", () => {
   });
 
   it("第一次查失败时不记基线，下一次成功仍只记基线", async () => {
-    const fetchMock = vi.fn(async () => { throw new Error("连不上"); });
+    const fetchMock = vi.fn(async () => { throw new Error("无法连接"); });
     vi.stubGlobal("fetch", fetchMock);
     const hob = makeHob({}, { memory: "off" });
     try {
@@ -371,7 +372,7 @@ describe("巡查", () => {
       hob.runtime.feed.setWatch("hob", [{ kind: "rss", target: "https://example.test/feed.xml", why: "用户在等" }], start);
       await hob.runtime.feed.patrol(start);
       const failed = hob.runtime.feed.watchItems("hob")[0]!;
-      expect(failed.error).toContain("连不上");
+      expect(failed.error).toContain("无法连接");
       expect(failed.checkedAt).toBeUndefined();
       expect(failed.seen).toEqual([]);
 
@@ -382,7 +383,7 @@ describe("巡查", () => {
       // 失败了也等到下一个间隔：15 分钟后不重试
       await hob.runtime.feed.patrol(new Date(start.getTime() + 15 * 60_000));
       expect(fetchMock).toHaveBeenCalledTimes(1);
-      expect(hob.runtime.feed.watchItems("hob")[0]!.error).toContain("连不上");
+      expect(hob.runtime.feed.watchItems("hob")[0]!.error).toContain("无法连接");
       await hob.runtime.feed.patrol(new Date(start.getTime() + 30 * 60_000));
       const recovered = hob.runtime.feed.watchItems("hob")[0]!;
       expect(recovered.error).toBeUndefined();
@@ -558,7 +559,7 @@ describe("判断会话的事实", () => {
       await hob.runtime.feed.addPost("tutor", "另一件事的进展", undefined, new Date(now.getTime() - 90 * 60_000));
       await hob.runtime.feed.addPost("hob", "自己以前发过的一条", undefined, new Date(now.getTime() - 60 * 60_000));
       await userSaid(hob, "hob", "我在等绿道规划的公告");
-      const router = hob.runtime.store.routerFile("hob");
+      const router = fileOf(hob.runtime.store.routerLog("hob"));
       mkdirSync(dirname(router), { recursive: true });
       writeFileSync(router, [
         JSON.stringify({ type: "custom_message", customType: "hob.event", details: { proactive: true }, timestamp: new Date(now.getTime() - 2 * 60 * 60_000).toISOString() }),

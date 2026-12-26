@@ -17,7 +17,11 @@ metadata:
   # 2026-12-16 核过：473 升级 simple-intelligent-ui 0.4.3，正文同步包内 CARD_GUIDE_ZH（新增 spark/search/tag 图标，未知图标改画圆点占位）。
   # 2026-12-17 核过：484 审批答复的投递去向改走 approval-answer.ts，不影响回复正文内联卡片写法与交互语义。
   # 2026-12-21 核过：升级 simple-intelligent-ui 0.5.0，正文同步包内 CARD_GUIDE_ZH（新增 <item> copy/secret 键值行、<columns> 直接并排 2–3 个短表单字段、<trend style="bar"> 多系列分组柱图及 <bars><series> 兼容）。
-  checked: 2026-12-21
+  # 2026-12-22 核过：接回聊天渠道，actions.ts 在归档助手时解绑渠道线路，不影响回复正文内联卡片写法。
+  # 2026-12-23 核过：定时的说法改用 shared/cron-text.ts，不影响卡片写法。
+  # 2026-12-23 核过：actions.ts 只改成只读还没答的审批，不影响卡片写法。
+  # 2026-12-24 核过：cards.ts / actions.ts 加了接入电脑的卡和确认卡，由工具发出，不影响回复正文内联卡片写法。
+  checked: 2026-12-24 14:20
   sources: server/src/cards.ts server/src/actions.ts
 ---
 
@@ -498,7 +502,7 @@ carousel 放 2–10 个 slide。title 和 cover 必填，alt 默认标题。sour
 
 ## 本地计算与分步阅读
 
-引用同卡具名字段。根级 `<calc>` 定义唯一中间量。用字母或下划线开头，后接字母、数字或下划线，最多 64 字符，避开关键字、函数名和 `__custom` 后缀。表达式用花括号包住，普通正文须引用已声明的名称。空值或计算出错显示 —。接入方可以关闭计算，密码字段会让整卡停止计算。
+引用同卡具名字段。根级 `<calc>` 定义唯一中间量。用字母或下划线开头，后接字母、数字或下划线，最多 64 字符，避开关键字和 `__custom` 后缀。表达式用花括号包住，普通正文须引用已声明的名称。空值或计算出错显示 —。接入方可以关闭计算，密码字段会让整卡停止计算。
 
 ```xml
 <card title="费用估算">

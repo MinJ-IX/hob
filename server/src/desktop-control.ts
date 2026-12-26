@@ -1,8 +1,9 @@
 import { WebSocket, WebSocketServer } from "ws";
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
+import { relay } from "./desktop.ts";
 import type { HobRuntime } from "./runtime.ts";
-import { validCookie } from "./http.ts";
+import { sessionToken, validCookie } from "./auth/cookie.ts";
 
 const CLIENT = /^[a-f0-9-]{36}$/;
 // 云桌面已启动的屏幕升级是毫秒级的。浏览器对同一 host:port 的 WebSocket 握手排队，这里挂着就会挡住 /api/events/ws，
@@ -128,16 +129,17 @@ export class RfbClientFilter {
   }
 }
 
-export function createDesktopUpgrade(runtime: HobRuntime, options?: { handshakeTimeoutMs?: number }): { handle: (req: IncomingMessage, socket: Duplex, head: Buffer) => void; close: () => void } {
+export function createDesktopUpgrade(runtime: HobRuntime, options?: { handshakeTimeoutMs?: number; heartbeatMs?: number }): { handle: (req: IncomingMessage, socket: Duplex, head: Buffer) => void; close: () => void } {
   const handshakeTimeoutMs = options?.handshakeTimeoutMs ?? VNC_HANDSHAKE_TIMEOUT_MS;
+  const heartbeatMs = options?.heartbeatMs ?? 25_000;
   const wss = new WebSocketServer({ noServer: true, maxPayload: 1_048_576 });
   const handle = (req: IncomingMessage, socket: Duplex, head: Buffer) => {
     const pendingError = () => undefined;
     socket.on("error", pendingError);
     const reject = (status: string) => { socket.write(`HTTP/1.1 ${status}\r\nConnection: close\r\n\r\n`); socket.destroy(); };
     const requestUrl = new URL(req.url ?? "/", "http://localhost");
-    const cookie = req.headers.cookie?.split(";").map((s) => s.trim()).find((s) => s.startsWith("hob="))?.slice(4);
-    if (!validCookie(runtime.config, cookie)) return reject("401 Unauthorized");
+    const token = sessionToken(req.headers.cookie, req.headers.authorization);
+    if (!validCookie(runtime.config, token)) return reject("401 Unauthorized");
     const origin = req.headers.origin;
     const forwardedHeader = req.headers["x-forwarded-host"];
     const forwardedHost = (Array.isArray(forwardedHeader) ? forwardedHeader[0] : forwardedHeader)?.split(",")[0].trim();
@@ -185,7 +187,7 @@ export function createDesktopUpgrade(runtime: HobRuntime, options?: { handshakeT
         socket.off("error", pendingError);
         runtime.desktopControl.connected(client, screen);
         const filter = new RfbClientFilter(() => runtime.desktopControl.state(client, screen).mine);
-        upstream.on("message", (data, binary) => { if (ws.readyState === WebSocket.OPEN) ws.send(data, { binary }); });
+        upstream.on("message", (data, binary) => relay(upstream, ws, data, binary));
         ws.on("message", (data, binary) => {
           try {
             if (!binary) throw new Error("RFB 需要二进制数据");
@@ -194,7 +196,17 @@ export function createDesktopUpgrade(runtime: HobRuntime, options?: { handshakeT
         });
         ws.on("error", () => upstream.close());
         upstream.on("error", () => ws.close());
-        ws.on("close", () => { runtime.desktopControl.disconnected(client, screen); upstream.close(); });
+        // 画面不动时一个字节都没有，路上的代理会当成闲置连接掐掉：定时发个心跳。没有回音就是已经断了；
+        // 改过密码以后，别的设备已经连着的也要断开
+        let alive = true;
+        ws.on("pong", () => { alive = true; });
+        const recheck = setInterval(() => {
+          if (!alive || !validCookie(runtime.config, token)) { ws.terminate(); return; }
+          alive = false;
+          ws.ping();
+        }, heartbeatMs);
+        recheck.unref();
+        ws.on("close", () => { clearInterval(recheck); runtime.desktopControl.disconnected(client, screen); upstream.close(); });
         upstream.on("close", () => ws.close());
       });
     });

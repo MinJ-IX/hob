@@ -2,7 +2,7 @@
 // main.ts 的 onSignal 走 shutdown(true)：记下被打断的回合（interrupted-turns.json）就退出。
 // 重启后 router.recover() 按记录 + 会话文件判断被打断的回合，自动续跑：
 // 悬空工具调用补上失败结果，续跑提示发给模型，让它接着做完；任务则标成「Hob 重启，任务中断」。
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fauxProvider } from "@earendil-works/pi-ai";
@@ -12,6 +12,7 @@ import { startHob } from "../src/main.ts";
 import { PiHost } from "../src/pi.ts";
 import { defaultSettings } from "../src/settings.ts";
 import { call, text, waitFor } from "./helpers.ts";
+import { existsSync, rmSync, writeFileSync } from "./stored-files.ts";
 
 const cleanups: (() => Promise<void> | void)[] = [];
 
@@ -119,7 +120,7 @@ describe("立刻退出后的续跑（票 410 问题 3）", () => {
     const restarted = await startHob({ home, port: 0, pi: pi2 });
     cleanups.push(async () => {
       await restarted.close();
-      rmSync(home, { recursive: true, force: true });
+      rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     });
 
     // 续跑提示发给模型（会话里能看到），这一轮接着做完。
@@ -162,7 +163,7 @@ describe("立刻退出后的续跑（票 410 问题 3）", () => {
     const restarted = await startHob({ home, port: 0, pi: pi2 });
     cleanups.push(async () => {
       await restarted.close();
-      rmSync(home, { recursive: true, force: true });
+      rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     });
 
     // 悬空的工具调用补上失败结果（bash 的还提示「可能跑到一半，要用就重跑」），
@@ -203,7 +204,7 @@ describe("立刻退出后的续跑（票 410 问题 3）", () => {
     const restarted = await startHob({ home, port: 0, pi: pi2 });
     cleanups.push(async () => {
       await restarted.close();
-      rmSync(home, { recursive: true, force: true });
+      rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     });
 
     const stored = restarted.runtime.store.job(job.id);
@@ -220,7 +221,7 @@ describe("立刻退出后的续跑（票 410 问题 3）", () => {
     cleanups.push(async () => {
       if (prevEnvPassword === undefined) delete process.env.HOB_PASSWORD;
       else process.env.HOB_PASSWORD = prevEnvPassword;
-      rmSync(home, { recursive: true, force: true });
+      rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     });
     server.runtime.assistantLook.autoWrite = false;
 

@@ -3,6 +3,7 @@
 import { t } from "../../shared/i18n.ts";
 import type { JobStep } from "../../shared/types.ts";
 import type { IconName } from "./icons.tsx";
+import { DESKTOP } from "../../shared/computers.ts";
 
 /** 柱子和列表的颜色类别：命令正文色、读取灰、修改/写入强调色、搜索进行中色、提交结果绿。 */
 export type StepKind = "run" | "read" | "edit" | "write" | "search" | "list" | "web" | "done" | "think" | "say" | "other";
@@ -56,6 +57,8 @@ export function toolStepIcon(step: Pick<JobStep, "name" | "toolCategory">): Icon
 export function stepLabel(step: JobStep): StepLabel {
   if (step.kind === "thinking") return { kind: "think", verb: t("思考"), icon: "bulb", obj: (step.text ?? "").trim().split("\n")[0] ?? "", mono: false };
   if (step.kind === "text") return { kind: "say", verb: t("说"), icon: "chat", obj: (step.text ?? "").trim().split("\n")[0] ?? "", mono: false };
+  // 服务端标题里带着复制什么、到哪里，动作词单独摆出来
+  if (step.name === "copy_files") return { kind: "other", verb: t("复制"), icon: "file", obj: (step.title ?? "").replace(/^(复制|Copy) /, ""), mono: false };
   const spec = TOOL[step.name ?? ""];
   if (!spec) {
     const title = step.title ?? step.name ?? "";
@@ -230,3 +233,9 @@ export function currentRow(rows: ProcRow[]): LabeledRow | undefined {
   }
   return undefined;
 }
+
+/** 这一步用过云桌面：浏览器总在那里打开；接进来的电脑上的 playwright-cli 是那台电脑自己的浏览器。后面两种是以前的记录。 */
+export const usedDesktop = (step: JobStep): boolean =>
+  step.name === "browser" || step.computer?.id === DESKTOP
+  || /^(browser|desktop)_/.test(step.name ?? "")
+  || (step.name === "bash" && !step.computer && /(^|[\s;&|/(])playwright-cli\s/.test(String(step.args?.command ?? "")));

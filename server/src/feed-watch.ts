@@ -1,6 +1,7 @@
 // 关注清单的纯函数：目标格式、RSS / Atom 解析、指纹和正文变化。
 // 巡查和存储的调度在 feed.ts，这里不读文件、不碰网络。
 import { createHash } from "node:crypto";
+import { timed } from "./bounds.ts";
 import type { FeedWatchItem, FeedWatchKind } from "../../shared/types.ts";
 
 /** 一个助手最多盯这么多项；再多就查不过来，也说明清单没有取舍。 */
@@ -292,7 +293,9 @@ export interface FeedEntry {
 }
 
 /** RSS 2.0 和 Atom 够用的解析：标题、链接、日期、摘要，指纹优先 guid / id / 链接。 */
-export function parseFeed(xml: string, baseUrl?: string): FeedEntry[] {
+export const parseFeed = (xml: string, baseUrl?: string): FeedEntry[] => timed(1000, () => readFeed(xml, baseUrl));
+
+function readFeed(xml: string, baseUrl?: string): FeedEntry[] {
   const entries: FeedEntry[] = [];
   for (const item of blocks(xml, "item")) {
     const title = tagText(item, "title");

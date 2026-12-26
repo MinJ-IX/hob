@@ -2,6 +2,7 @@ import { createReadStream, mkdirSync, symlinkSync, utimesSync, chmodSync, create
 import { dirname, join, normalize, posix } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { openChecked } from "./sandbox/workspace.ts";
 
 export const TAR_BLOCK_SIZE = 512;
 
@@ -12,7 +13,8 @@ export interface TarEntryInput {
   mtime: Date;
   size?: number;
   sourcePath?: string;
-  content?: Buffer;
+  /** 不来自文件的内容；不是整块给的要带 size */
+  content?: Buffer | (() => Iterable<Buffer>);
   linkname?: string;
 }
 
@@ -117,7 +119,7 @@ async function* generateTarBlocks(entries: Iterable<TarEntryInput> | AsyncIterab
   for await (const entry of entries) {
     const rawPath = cleanArchivePath(entry.archivePath);
     const archivePath = entry.kind === "dir" ? `${rawPath}/` : rawPath;
-    const size = entry.kind === "file" ? (entry.content ? entry.content.length : (entry.size ?? 0)) : 0;
+    const size = entry.kind === "file" ? (Buffer.isBuffer(entry.content) ? entry.content.length : (entry.size ?? 0)) : 0;
     const mtimeSec = Math.max(0, Math.floor(entry.mtime.getTime() / 1000));
     const typeflag = entry.kind === "dir" ? "5" : entry.kind === "symlink" ? "2" : "0";
     const linkname = entry.kind === "symlink" ? (entry.linkname ?? "") : undefined;
@@ -159,14 +161,18 @@ async function* generateTarBlocks(entries: Iterable<TarEntryInput> | AsyncIterab
 
     if (entry.kind === "file") {
       if (entry.content) {
-        if (entry.content.length > 0) {
-          yield entry.content;
-          const pad = padToBlock(entry.content.length);
-          if (pad) yield pad;
+        let written = 0;
+        for (const part of Buffer.isBuffer(entry.content) ? [entry.content] : entry.content()) {
+          written += part.length;
+          yield part;
         }
+        if (written !== size) throw new Error(`打包 ${archivePath} 时内容和大小对不上（${written} / ${size}）`);
+        const pad = padToBlock(size);
+        if (pad) yield pad;
       } else if (entry.sourcePath && size > 0) {
         let written = 0;
-        const rs = createReadStream(entry.sourcePath, { start: 0, end: size - 1 });
+        // 从列出文件到这里可能过了很久，服务器版的用户能趁机把它换成指到别人那里的链接，所以打开后再核对
+        const rs = createReadStream(entry.sourcePath, { fd: openChecked(entry.sourcePath), start: 0, end: size - 1 });
         for await (const chunk of rs) {
           const buf = chunk as Buffer;
           const remaining = size - written;

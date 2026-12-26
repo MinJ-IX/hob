@@ -1,14 +1,13 @@
 // 自带的「敏捷团队」：第一次启动时建 5 个收起的助手和一个群。
-// 只建一次：标记写在 system/seeded.json；用户删了、归档了都不补回来。
+// 只建一次：标记写在 seeded.json（数据库里）；用户删了、归档了都不补回来。
 // 这 5 个是 hidden，平时从群成员里找；主助手的提示词只列没收起的助手，不会把它们当成转交对象。
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Locale } from "../../shared/i18n.ts";
 import { t } from "../../shared/i18n.ts";
 import type { Assistant, Group } from "../../shared/types.ts";
-import { archiveAssistantsDir, systemDir } from "./config.ts";
-import { listSubdirs } from "./fs-scan.ts";
+import { userDb } from "./db.ts";
 import type { CreateGroupInput } from "./groups.ts";
 import type { Store } from "./store.ts";
 import type { PluginStore } from "./plugin-store.ts";
@@ -207,43 +206,21 @@ interface SeededFile {
   plugins?: Record<string, "installed" | "uninstalled">;
 }
 
-function seededPath(home: string): string {
-  return join(systemDir(home), "seeded.json");
-}
+const SEEDED = "system/seeded.json";
 
 function readSeeded(home: string): SeededFile {
-  const path = seededPath(home);
-  if (!existsSync(path)) return {};
-  try {
-    const value = JSON.parse(readFileSync(path, "utf8")) as unknown;
-    return value && typeof value === "object" ? (value as SeededFile) : {};
-  } catch (error) {
-    throw new Error(`读取 ${path} 失败：${error instanceof Error ? error.message : String(error)}`, { cause: error });
-  }
+  const value = userDb(home).read<unknown>(SEEDED, {});
+  return value && typeof value === "object" ? (value as SeededFile) : {};
 }
 
-/** 记住别的键，只把 devTeam 标上（和设置文件一样的临时文件 + rename）。 */
+/** 记住别的键，只改给的这几个。 */
 function writeSeeded(home: string, value: SeededFile): void {
-  const path = seededPath(home);
-  mkdirSync(dirname(path), { recursive: true });
-  const tmp = `${path}.${process.pid}.${Date.now()}.tmp`;
-  writeFileSync(tmp, `${JSON.stringify({ ...readSeeded(home), ...value }, null, 2)}\n`);
-  renameSync(tmp, path);
+  userDb(home).write(SEEDED, { ...readSeeded(home), ...value });
 }
 
 /** 已经在用的 id：还在的助手和归档了的助手都算，复用会和归档目录里的同名 id 撞上。 */
 function takenIds(store: Store): Set<string> {
-  const taken = new Set(store.assistants().map((assistant) => assistant.id));
-  const root = archiveAssistantsDir(store.home);
-  for (const folder of listSubdirs(root)) {
-    try {
-      const profile = JSON.parse(readFileSync(join(root, folder, "profile.json"), "utf8")) as { id?: unknown };
-      if (typeof profile.id === "string") taken.add(profile.id);
-    } catch {
-      // 归档目录里没有档案或读不出来：跳过，不影响这次启动
-    }
-  }
-  return taken;
+  return new Set([...store.assistants(), ...store.archivedAssistants()].map((assistant) => assistant.id));
 }
 
 /** 想用的 id 被占了就往后加 -2、-3…，不覆盖别人的助手。 */

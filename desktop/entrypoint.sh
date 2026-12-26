@@ -248,6 +248,10 @@ ensure_machine_id() {
   return 0
 }
 
+# 容器停掉再启动时，上次的屏幕留下的锁还在；锁里的进程号可能已经是别的进程，屏幕就起不来。
+# 只在容器里删（tini 是 1 号进程）：测试直接在电脑上运行这个脚本，那里的锁是别人的。
+[ "$PPID" -ne 1 ] || rm -f /tmp/.X[0-9]*-lock /tmp/.X11-unix/X[0-9]*
+
 if [ "$(id -u)" -eq 0 ]; then
   if [ "$ALLOW_SUDO" -eq 1 ]; then
     mkdir -p /etc/sudoers.d

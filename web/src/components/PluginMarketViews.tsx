@@ -1,20 +1,27 @@
 import { useEffect, useState } from "react";
 import { DEFAULT_APP_ICON, appIconTint } from "../../../shared/app-icons.ts";
 import { t } from "../../../shared/i18n.ts";
+import { pluginHooksOf } from "../../../shared/plugin-hooks.ts";
 import type { AppConfigFieldView, AssistantSummary, CatalogAppItem, PluginCatalogView, PluginInstallProgress, ProviderHostStatusView } from "../../../shared/types.ts";
+import { hasAccount } from "../account.ts";
 import { Icon } from "../icons.tsx";
+import { useApp } from "../store.ts";
 import { appUrl } from "../base-url.ts";
 import { AppConfigFieldInput, normalizeFieldValue, sortConfigEntries, validateConfigFieldDraft } from "./AppEnvFields.tsx";
 import { PresetAppIcon } from "./AppIcon.tsx";
 import { Disclosure } from "./Disclosure.tsx";
+import { PluginHooks } from "./PluginHooks.tsx";
 import { Select } from "./Select.tsx";
 import {
   formatBytesMb,
   formatSourceDisplay,
   hasProviderContribution,
   isUnofficialPlugin,
+  needsOwnMachine,
   permissionMeta,
+  pluginDescription,
   pluginDetailText,
+  pluginName,
   pluginPermissions,
   pluginProviderSpecs,
   pluginPublisher,
@@ -22,7 +29,7 @@ import {
   pluginRiskNotice,
   pluginSourceUrl,
 } from "./plugin-meta.ts";
-import { PluginIcon, pluginDescription, pluginName } from "./Plugins.tsx";
+import { PluginIcon } from "./Plugins.tsx";
 
 export type CatalogPluginItem = PluginCatalogView["plugins"][number];
 
@@ -50,11 +57,12 @@ export function PluginPreInstallDetail({
   const publisher = pluginPublisher(item.manifest);
   const sourceUrl = pluginSourceUrl(item.manifest);
   const permissions = pluginPermissions(item.manifest, item.hasProviders);
+  const shared = hasAccount(useApp().me);
   const description = pluginDetailText(item.manifest, pluginDescription(item.manifest, item.id));
   const subtitle = unofficial
     ? (item.source && item.source !== "official"
-      ? `${sourceLabel} · ${t("非官方 · 社区维护 · 我们审过的版本 {version}", { version: reviewed })}`
-      : t("非官方 · 社区维护 · 我们审过的版本 {version}", { version: reviewed }))
+      ? `${sourceLabel} · ${t("非官方 · 社区维护 · 已审核版本 {version}", { version: reviewed })}`
+      : t("非官方 · 社区维护 · 已审核版本 {version}", { version: reviewed }))
     : `${sourceLabel} · ${t("版本 {version}", { version: item.version })}`;
 
   return (
@@ -102,10 +110,10 @@ export function PluginPreInstallDetail({
 
           {permissions.length > 0 ? (
             <section className="plugin-section">
-              <h2>{t("它能做什么")}</h2>
+              <h2>{t("功能")}</h2>
               <div className="plugin-list">
                 {permissions.map((perm) => {
-                  const meta = permissionMeta(perm);
+                  const meta = permissionMeta(perm, shared);
                   return (
                     <div className="plugin-cap" key={perm}>
                       <span className="plugin-cap-ic"><Icon name={meta.icon} size={15} /></span>
@@ -125,10 +133,18 @@ export function PluginPreInstallDetail({
               <Icon name="alert" size={15} />
               <span>{t("非官方接入风险提示")}</span>
             </div>
-            <div className="plugin-connection-detail">{pluginRiskNotice(item.manifest)}</div>
+            <div className="plugin-connection-detail">{pluginRiskNotice(item.manifest, shared)}</div>
           </section>
         </>
       ) : null}
+
+      {shared && needsOwnMachine(item.manifest, item.hasProviders) ? (
+        <section className="plugin-connection warn">
+          <div className="plugin-connection-detail">{t("此插件依赖本机程序或登录凭据。插件在服务器的隔离环境中运行，无法使用本地电脑上已安装的程序和已登录的账号，需在服务器上重新安装并登录；无法完成时，插件不可用。")}</div>
+        </section>
+      ) : null}
+
+      <PluginHooks hooks={pluginHooksOf(item.manifest)} />
 
       {error ? <div className="badline" role="alert">{error}</div> : null}
 
@@ -238,7 +254,7 @@ export function PluginInstallView({
         <PluginIcon id={item.id} name={name} manifest={item.manifest} source={item.source} />
         <div className="plugin-identity-text">
           <div className="plugin-title">{name}</div>
-          <div className="plugin-sub">{t("非官方 · 社区维护 · 我们审过的版本 {version}", { version: reviewed })}</div>
+          <div className="plugin-sub">{t("非官方 · 社区维护 · 已审核版本 {version}", { version: reviewed })}</div>
         </div>
       </div>
       <div className="plugin-sub">
@@ -616,7 +632,7 @@ export function AppMarketDetail({
           <span>{t("运行权限说明")}</span>
         </div>
         <div className="plugin-connection-detail">
-          {t("应用和 Hob 以同一个系统用户运行，能读写这台机器上 Hob 能读写的文件，并能调用所在助手的工具。只安装你信得过的来源里的应用。")}
+          {t("应用和 Hob 以同一个系统用户运行，能读写这台机器上 Hob 能读写的文件，并能调用所在助手的工具。请仅安装可信来源的应用。")}
         </div>
       </section>
 

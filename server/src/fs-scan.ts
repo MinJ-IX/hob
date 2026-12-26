@@ -1,6 +1,6 @@
 // 数据目录扫描工具：统一区分真实目录/文件、指向目录/文件的合法符号链接、悬空/环状符号链接与系统元数据文件。
-import { lstatSync, readdirSync, statSync, type Dirent } from "node:fs";
-import { join } from "node:path";
+import { existsSync, lstatSync, readdirSync, statSync, statfsSync, type Dirent } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 
 const OS_METADATA_FILES = new Set([".ds_store", "thumbs.db", "desktop.ini"]);
 
@@ -93,4 +93,20 @@ export function listFiles(dir: string, options: { followSymlinks?: boolean; skip
     if (isFileEntry(dir, entry, options)) out.push(entry.name);
   }
   return out;
+}
+
+/** 这个目录所在的盘还能写多少字节；目录还没有就看上层，查不到当作够用。 */
+export function freeBytes(dir: string): number {
+  let probe = resolve(dir);
+  while (!existsSync(probe)) {
+    const parent = dirname(probe);
+    if (parent === probe) break;
+    probe = parent;
+  }
+  try {
+    const stats = statfsSync(probe);
+    return Number(stats.bavail) * Number(stats.bsize);
+  } catch {
+    return Number.POSITIVE_INFINITY;
+  }
 }

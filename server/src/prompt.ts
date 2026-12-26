@@ -1,10 +1,11 @@
+import { HOB_SIDE, parseComputerPlace, shownPath, SYSTEMS, type ComputerView } from "../../shared/computers.ts";
 import { homedir } from "node:os";
 import { MERMAID_SUMMARY_ZH } from "simple-intelligent-ui/prompt";
 import type { AssistantTopic, GeneralSettings, Group, MemoryProvider, ThinkingLevel } from "../../shared/types.ts";
 import type { VisibleSkill } from "../../shared/skills.ts";
 import type { Locale } from "../../shared/i18n.ts";
 import type { Store } from "./store.ts";
-import { cronToChinese } from "./cron-text.ts";
+import { cronToChinese } from "../../shared/cron-text.ts";
 import { memoryRegistry } from "./memory/registry.ts";
 
 export interface PromptModel { name: string; ref: string; note: string; thinking: ThinkingLevel; levels?: ThinkingLevel[]; isDefault: boolean }
@@ -30,6 +31,8 @@ export interface PromptSettings {
   searchEnabled?: boolean;
   imageEnabled?: boolean;
   desktopEnabled?: boolean;
+  /** 云桌面里当前这块屏幕的文件夹，浏览器下载在它下面的 downloads/ */
+  desktopFiles?: string;
   credentialsEnabled?: boolean;
   /** 这个会话能不能用 save_2fa_secret（有带 save 角色且开了「代填两步验证码」的凭据插件） */
   totpSetupEnabled?: boolean;
@@ -41,12 +44,36 @@ export interface PromptSettings {
   topicId?: string;
   /** 绑定的外部工作目录信息（未绑定时不填，提示词零改动） */
   workspace?: { cwd: string; source: "topic" | "group" | "assistant"; ownDir: string };
+  /** 用户接进来、这个助手能用的电脑；默认在哪台执行看 defaultComputer，没有就是 Hob 这边 */
+  computers?: ReadonlyArray<Pick<ComputerView, "id" | "name" | "platform" | "shell" | "home">>;
+  defaultComputer?: string;
   /** 绑定的外部工作目录运行时不存在或不可访问时的告警路径 */
   workspaceWarning?: string;
   /** 任务带着技能（任何一档）：提示词里让它先读对得上的那份 */
   taskSkills?: boolean;
   /** 这个会话能管的应用（范围和 show_app 不填参数时一样）；没有时不出「## 应用」一节 */
   apps?: ReadonlyArray<PromptApp>;
+}
+
+/**
+ * 「## 在哪里执行」一节：有云桌面或接进来的电脑才有。Hob 这边、云桌面、每台电脑是同一个 computer 参数的几个选项，
+ * 各自有什么写清楚，怎么选交给模型自己判断。
+ */
+export function placeLines({ computers = [], defaultComputer, desktopEnabled, desktopFiles, abilities }: Pick<PromptSettings, "computers" | "defaultComputer" | "desktopEnabled" | "desktopFiles" | "abilities">): string[] {
+  if (abilities?.exec === false || (!computers.length && !desktopEnabled)) return [];
+  const windows = computers.find(({ platform }) => platform === "win32");
+  const examples = [...(desktopEnabled ? ["desktop:/绝对路径"] : []), ...computers.slice(0, 1).map(({ id }) => `${id}:/绝对路径`)].map((item) => `「${item}」`).join("、");
+  return ["", "## 在哪里执行",
+    `命令和文件工具能在下面这几个地方执行，用 computer 参数选，不填就在 ${defaultComputer ?? HOB_SIDE}：`,
+    `- ${HOB_SIDE}：Hob 这边。你自己的目录、技能和用户发来的附件在这里。`,
+    ...(desktopEnabled ? [`- desktop：云桌面，一台独立的 Linux，带屏幕，浏览器和图形程序开在这里${desktopFiles ? `。浏览器下载的文件在 ${desktopFiles}/downloads` : ""}。`] : []),
+    ...computers.map(({ id, name, platform, shell, home }) => `- ${id}：用户接进来的电脑（${name === id ? "" : `${name}，`}${SYSTEMS[platform]}${platform === "win32" ? (shell ? "，命令用 PowerShell 写" : "，命令在 Git Bash 里运行") : ""}${home ? `，家目录 ${shownPath(home)}` : ""}）。`),
+    `每个地方的文件、装好的程序和 127.0.0.1 都是各自的：在一处下载的文件、装的软件，别处没有。别的工具里要写文件或目录，不在默认的地方就写成${examples}${windows ? `，Windows 上的写成「${windows.id}:/C:/Users/…」` : ""}${abilities?.write === false ? "" : "；一处的文件要在另一处用，用 copy_files 复制过去"}。`,
+    ...(computers.length ? [
+      "用户现成的项目、装好的程序和环境在他的电脑上。用户发来的附件和你自己的目录在 Hob 这边，和他的电脑没有关系的事，在 Hob 这边做就好。他说的项目、文件或程序在哪台，先看他的话和以前的记录；几台都有可能、去错了会改错东西的，问他一句。",
+      "应用和定时任务的检查脚本，可以放在 Hob 这边，也可以放在他的电脑上。放在 Hob 这边，他的电脑关着也照常运行；要用某台电脑上的文件、程序，或者只有那台连得到的网络，就放在那台上，它离线的时候跟着停。",
+      "电脑是他自己正在用的：装软件、改系统设置、停掉他开着的程序，对他有影响，先让他知道。电脑离线时告诉他，等他恢复连接或者另作决定。",
+    ] : [])];
 }
 
 /**
@@ -184,9 +211,10 @@ export const TODOS_LINE = "一件事要分好几步、要过一阵才完成，�
 /**
  * 云桌面提示词段（助手与任务共用入口，严格按能力开关输出）：
  * - 没开云桌面时不调用；
- * - 开着执行命令时：说明 Linux 桌面容器、playwright-cli、非浏览器 GUI（desktop_window/desktop_screenshot/desktop_action）、
- *   desktop_exec 与本机 bash 的分工、desktop_app 与 Hob start_app 的分工、desktop_files、多屏与登录隔离、临时屏取回文件及安全/重启边界；
- * - 关闭执行命令时：不暗示拥有 playwright-cli、命令执行、装软件、GUI 操作或应用托管权限，只说明实际可用的屏幕、文件（按本地写权限区分）与登录交接。
+ * - 地方怎么写、文件怎么带过去，由 placeLines 讲，这里只讲云桌面上做事用哪个工具；
+ * - 开着执行命令时：browser、非浏览器 GUI（desktop_window/desktop_screenshot/desktop_action）、在云桌面里跑命令、
+ *   desktop_app 与 start_app 的分工、多屏与登录隔离、临时屏的文件及安全/重启边界；
+ * - 关闭执行命令时：不暗示拥有 browser、命令执行、装软件、GUI 操作或应用托管权限，只说明实际可用的屏幕、文件（按写权限区分）与登录交接。
  */
 export function desktopPromptLines(options: {
   role: "router" | "worker";
@@ -207,26 +235,23 @@ export function desktopPromptLines(options: {
       : `需要登录的网站，用 login 告诉「${options.assistantName ?? "助手"}」要登录哪个网站，它会请用户在云桌面里登录；账号和密码是用户的，共享登录屏幕之间共用登录态，独立登录屏幕各自单独保存，临时屏随任务结束清理。`;
 
   if (!exec) {
-    const filesPart = write
-      ? "在本机与当前屏幕之间查看、上传、拉回或删除文件（临时屏结束会自动清空文件，要保留的先拉回本机）"
-      : "查看、上传或删除当前屏幕文件（未开启本地写权限，不能把文件拉回本机）";
     const screenPart = isRouter
       ? "用 desktop_screen 查看、切换或管理屏幕"
       : "用 desktop_screen 查看、切换或管理本任务临时屏（不能新建或删除长期屏，也不能操作其他任务的屏幕）";
     return [
-      `云桌面已启用，但当前未开启执行命令能力，只能${screenPart}，用 desktop_files ${filesPart}，并在需要时发起登录交接。${screenReason}日常沿用主屏，临时屏随会话或任务结束自动销毁，长期屏保留工作区；默认共享登录在同容器共享屏幕间同步 Cookie，独立登录建屏后不可改、不参与同步且不继承「以后都允许」（每次仅单次允许，同屏同账号两步登录仍保留短时复用），但同容器进程共用权限与 /data，不构成进程或磁盘安全隔离。文件区与部署细节见技能「Hob 使用手册」（hob-guide）的云桌面与填写登录一篇。`,
+      `云桌面已启用，但当前未开启执行命令能力，只能${screenPart}，并在需要时发起登录交接。${screenReason}日常沿用主屏，临时屏随会话或任务结束自动销毁，长期屏保留工作区；默认共享登录在同容器共享屏幕间同步 Cookie，独立登录建屏后不可改、不参与同步且不继承「以后都允许」（每次仅单次允许，同屏同账号两步登录仍保留短时复用），但同容器进程共用权限与 /data，不构成进程或磁盘安全隔离。文件区与部署细节见技能「Hob 使用手册」（hob-guide）的云桌面与填写登录一篇。`,
       login,
     ];
   }
 
-  const writeNote = write ? "" : "未开启本地写权限时不能把文件拉回本机；";
+  const writeNote = write ? "" : "未开启修改文件，云桌面里的文件可以看，不能复制到别处。";
   const capabilityLine = isRouter
-    ? `云桌面是一台独立的 Linux 桌面容器，上面的事由你来做；用户看得到画面，想接管时随时可以。网页上的事用 playwright-cli 命令操作当前屏幕的浏览器，浏览器命令直接接着云桌面上当前打开的页面，换页面时再 goto 或 open；非浏览器图形界面用 desktop_window、desktop_screenshot 和 desktop_action。要在云桌面容器里跑命令或按部署权限装软件，用 desktop_exec（bash 跑在 Hob 本机，desktop_exec 跑在云桌面容器内且自动绑定当前屏幕 DISPLAY）；需要一直开着、按策略重启的非浏览器桌面软件用 desktop_app 托管，提供网页或本机后台服务仍用 start_app（未托管的桌面程序不会自动重启）。本机和当前屏幕之间传文件用 desktop_files（inbox/ 和 downloads/；${writeNote}云桌面是另一台机器，局域网和外网都通，但打不开本机只监听 127.0.0.1 的服务）。浏览器弹出涉及身份或权限的界面时，先请用户批准。普通工作按需使用，不强求开新屏、装软件或托管。`
-    : `云桌面是一台独立的 Linux 桌面容器，上面的事由你来做；用户看得到画面，想接管时随时可以。网页上的事用 playwright-cli 命令操作当前屏幕的浏览器，浏览器命令直接接着云桌面上当前打开的页面，换页面时再 goto 或 open；非浏览器图形界面用 desktop_window、desktop_screenshot 和 desktop_action。要在云桌面容器里跑命令或按部署权限装软件，用 desktop_exec（bash 跑在 Hob 本机，desktop_exec 跑在云桌面容器内且自动绑定当前屏幕 DISPLAY）；交回后需要继续在云桌面里运行并按策略重启的非浏览器桌面软件用 desktop_app 托管，本机后台服务或网页应用仍用 start_app（未托管的桌面程序不会自动重启）。本机和当前屏幕之间传文件用 desktop_files（inbox/ 和 downloads/；${writeNote}云桌面是另一台机器，局域网和外网都通，但打不开本机只监听 127.0.0.1 的服务）。浏览器弹出涉及身份或权限的界面时，先请用户批准。普通工作按需使用，不强求开新屏、装软件或托管。`;
+    ? `云桌面上的事由你来做；用户看得到画面，想接管时随时可以。网页上的事用 browser 工具：网页总是在云桌面你当前的屏幕上打开，和你的命令在哪里执行没有关系；它直接接着当前打开的页面，换页面时再 goto 或 open。非浏览器图形界面用 desktop_window、desktop_screenshot 和 desktop_action。要在云桌面里运行程序、处理下载的文件或按部署权限装软件，用 bash 并写 computer: "desktop"，程序会显示在当前屏幕上；需要一直开着、按策略重启的非浏览器桌面软件用 desktop_app 托管，提供网页或后台服务仍用 start_app（未托管的桌面程序不会自动重启）。${writeNote}云桌面打不开别处只监听 127.0.0.1 的服务，要在云桌面里看，让它监听云桌面连得到的地址，或者做成应用再打开应用的地址。浏览器弹出涉及身份或权限的界面时，先请用户批准。普通工作按需使用，不强求开新屏、装软件或托管。`
+    : `云桌面上的事由你来做；用户看得到画面，想接管时随时可以。网页上的事用 browser 工具：网页总是在云桌面你当前的屏幕上打开，和你的命令在哪里执行没有关系；它直接接着当前打开的页面，换页面时再 goto 或 open。非浏览器图形界面用 desktop_window、desktop_screenshot 和 desktop_action。要在云桌面里运行程序、处理下载的文件或按部署权限装软件，用 bash 并写 computer: "desktop"，程序会显示在当前屏幕上；交回后需要继续在云桌面里运行并按策略重启的非浏览器桌面软件用 desktop_app 托管，后台服务或网页应用仍用 start_app（未托管的桌面程序不会自动重启）。${writeNote}云桌面打不开别处只监听 127.0.0.1 的服务，要在云桌面里看，让它监听云桌面连得到的地址，或者做成应用再打开应用的地址。浏览器弹出涉及身份或权限的界面时，先请用户批准。普通工作按需使用，不强求开新屏、装软件或托管。`;
 
   const screenLine = isRouter
-    ? `${screenReason}每个助手默认有主屏，你和任务可按需使用不同屏幕：日常浏览和延续已有页面留在主屏；并行互不干扰、一次性干净环境或临时换号用临时屏（desktop_screen 或 start_job 的 desktop），任务或会话结束会自动销毁屏幕并清空文件，${write ? "要保留的文件结束前先用 desktop_files 拉回本机" : "需要保留的文件注意提前保存"}；需要跨多轮和多次任务保留账号、标签页或桌面软件的工作区，用长期屏。默认共享登录会在同容器的共享屏幕间同步 Cookie；需要单独账号或避免串号时在建屏时设为独立登录（创建后不可改，不参与同步，也不继承「以后都允许」，每次仅单次允许，同屏同账号两步登录仍保留短时复用）。同容器内所有屏幕和进程共用容器权限与 /data，独立登录只是浏览器登录态隔离，不是进程或磁盘安全隔离。文件区、软件安装持久化、部署权限和旧镜像提示见技能「Hob 使用手册」（hob-guide）的云桌面与填写登录一篇。`
-    : `${screenReason}日常操作沿用分配到的屏幕或主屏；需要并行隔离、一次性干净环境或临时换号时，可用 desktop_screen 为本任务新建临时屏，或切换到同助手已有的长期屏（任务不能新建或删除长期屏，也不能操作其他任务的屏幕）。临时屏会在任务结束时自动销毁并清空文件，${write ? "需要保留的下载或产出结束前先用 desktop_files 拉回本机" : "需要保留的下载或产出注意提前处理"}。默认共享登录会在同容器的共享屏幕间同步 Cookie；建屏时设为独立登录则创建后不可改，不参与同步，也不继承「以后都允许」（每次仅单次允许，同屏同账号两步登录仍保留短时复用）。同容器内所有屏幕和进程共用容器权限与 /data，独立登录只是浏览器登录态隔离，不是进程或磁盘安全隔离。文件区、软件安装持久化、部署权限和旧镜像提示见技能「Hob 使用手册」（hob-guide）的云桌面与填写登录一篇。`;
+    ? `${screenReason}每个助手默认有主屏，你和任务可按需使用不同屏幕：日常浏览和延续已有页面留在主屏；并行互不干扰、一次性干净环境或临时换号用临时屏（desktop_screen 或 start_job 的 desktop），任务或会话结束会自动销毁屏幕并清空文件，${write ? "要保留的文件结束前先用 copy_files 复制到别处" : "需要保留的文件注意提前保存"}；需要跨多轮和多次任务保留账号、标签页或桌面软件的工作区，用长期屏。默认共享登录会在同容器的共享屏幕间同步 Cookie；需要单独账号或避免串号时在建屏时设为独立登录（创建后不可改，不参与同步，也不继承「以后都允许」，每次仅单次允许，同屏同账号两步登录仍保留短时复用）。同容器内所有屏幕和进程共用容器权限与 /data，独立登录只是浏览器登录态隔离，不是进程或磁盘安全隔离。文件区、软件安装持久化、部署权限和旧镜像提示见技能「Hob 使用手册」（hob-guide）的云桌面与填写登录一篇。`
+    : `${screenReason}日常操作沿用分配到的屏幕或主屏；需要并行隔离、一次性干净环境或临时换号时，可用 desktop_screen 为本任务新建临时屏，或切换到同助手已有的长期屏（任务不能新建或删除长期屏，也不能操作其他任务的屏幕）。临时屏会在任务结束时自动销毁并清空文件，${write ? "需要保留的下载或产出结束前先用 copy_files 复制到别处" : "需要保留的下载或产出注意提前处理"}。默认共享登录会在同容器的共享屏幕间同步 Cookie；建屏时设为独立登录则创建后不可改，不参与同步，也不继承「以后都允许」（每次仅单次允许，同屏同账号两步登录仍保留短时复用）。同容器内所有屏幕和进程共用容器权限与 /data，独立登录只是浏览器登录态隔离，不是进程或磁盘安全隔离。文件区、软件安装持久化、部署权限和旧镜像提示见技能「Hob 使用手册」（hob-guide）的云桌面与填写登录一篇。`;
 
   return [capabilityLine, screenLine, login];
 }
@@ -330,6 +355,9 @@ export const ADMIN_LINE = "助手、群和话题，你都能直接创建和修�
 /** 普通助手的「助手」一节最后一段。 */
 export const MEMBER_ADMIN_LINE = "助手和群你都能直接创建：用户要你创建的，直接创建，创建后说一句创建了什么。你自己觉得该创建的，比如同类的事反复出现又没有合适的助手管，先跟用户说你的想法，用户同意了再创建。你自己的名字、职责和补充提示词，用户要你修改就修改。别的助手和群的资料由主助手 Hob 或用户来修改；归档助手和群、助手能用的能力，由用户在界面上操作。";
 
+/** 主助手分清规则和设置：接在「什么时候需要执行前确认」讲 set_rule 那句后面，只有它有 update_settings。 */
+export const SETTING_OR_RULE_LINE = "规则靠助手读了照着做，程序不会替你拦。Hob 本身有设置管着的事，比如谁能用什么、开不开、多久一次、最多几次，改了设置才真正生效，只记规则的话用户以为改好了，实际没有。所以用户提的要求落在这类事上，先用 show_settings 看看有没有对应的设置，有就用 update_settings 改；没有对应设置的，比如话怎么说、事情按什么要求做，记成规则就好。";
+
 /** 主助手建群时怎么挑群主：接在 ADMIN_LINE 后面。 */
 export const OWNER_PICK_LINE = "创建群时选择最能统筹的当群主：群主接没点名的消息和群里的定时任务，安排成员，最后给用户结论，要知道这件事要完成什么、能够理解各个成员的任务。成员里有职责就是统筹这类事的，让它担任群主；成员各管一摊、没有谁能看到全局的，你自己进群当群主。";
 
@@ -341,7 +369,13 @@ function aboutSection(aboutYou: GeneralSettings["aboutYou"]): string[] {
   return lines.length ? ["", "## 用户", ...lines] : [];
 }
 
-const SCRIPT_TOOLS_LINE = "在 Hob 里运行的 node 脚本可以用全局对象 tools 调用你能用的工具，包括插件的：await tools.名字({ 参数 })，tools.$list() 列出有哪些。一次要调很多次、要从大量结果里筛出一部分、或者要写成定时检查时，写成脚本：中间结果不进对话，只有你输出的内容回来。只调一两次，直接调工具。";
+const SCRIPT_TOOLS_LINE = "在 Hob 这边运行的 node 脚本可以用全局对象 tools 调用你能用的工具，包括插件的：await tools.名字({ 参数 })，tools.$list() 列出有哪些。一次要调很多次、要从大量结果里筛出一部分、或者要写成定时检查时，写成脚本：中间结果不进对话，只有你输出的内容回来。只调一两次，直接调工具。";
+/**
+ * 接着用户的电脑时接在上一句后面。那边不预先加载：用户的项目可能用旧版 Node，带上 NODE_OPTIONS 每个 node 命令都起不来。
+ * 云桌面里的命令没有这份凭据：那里的浏览器开着外面的网页，被攻破时不该连带拿到插件。
+ */
+const SCRIPT_TOOLS_ELSEWHERE = "在用户的电脑上运行的脚本也能用，运行时写 node --import \"$HOB_TOOLS_PRELOAD\" 脚本.mjs（PowerShell 里写 $env:HOB_TOOLS_PRELOAD），那边的 Node.js 要 20.6 或更高。云桌面里的脚本不能用，要用到 tools 的放在 Hob 这边运行。";
+const scriptToolsLine = (settings: Pick<PromptSettings, "computers">) => settings.computers?.length ? `${SCRIPT_TOOLS_LINE}${SCRIPT_TOOLS_ELSEWHERE}` : SCRIPT_TOOLS_LINE;
 
 export function buildSystemPrompt(store: Store, assistantId: string, settings: PromptSettings): string {
   const assistant = store.assistant(assistantId);
@@ -403,7 +437,7 @@ export function buildSystemPrompt(store: Store, assistantId: string, settings: P
     "", `你的回复显示在聊天气泡里。用户像看消息一样看它，常常是在手机上、在别的事中间抽空看一眼，最先看、最记得住的是开头那句。所以先给结论，接着说用户接下来用得上的：要用户拿主意的事、没办成的地方、用户该知道的风险。这几样说全、说清，漏了用户还得回头来问。`,
     "", `过程和凭据点到为止：做了哪些步骤、怎么验证的、文件名和编号这类，用户要用到时再说。对话有来有回，用户想知道更多会接着问，不用一条消息把所有东西交代完。`,
     "", `长短跟着事情走，不凑也不压。一句话能答的就答一句；几个方案让用户挑，就讲清每个方案和别的差在哪；事情没办成，讲清原因和接下来能怎么办。用户问细节、在教你做法，或者事情后果大，就展开讲。判断和数字比形容词有用，拿不准的地方直说。用户说得不对，就讲出来并给出依据，用户要的是对的结果。`,
-    "", `写法上像一个同事在聊天里跟人说事：用规范的${english ? "英文" : "中文"}，连贯的句子，分成几小段。几样并列的东西要用户逐个看（几个方案、几步操作），用列表，每项一两句。标题、嵌套的列表、成片的加粗和代码格式是文档的写法，放进气泡里读起来像在翻报告。聊天页面保持简洁是很重要的事：卡片占对话里一大块屏幕，内容一多用户就得在聊天里翻文档，而多数结论本来几句话就能说清。所以做完事的汇报、结论、分析和解释，通常在气泡里先说结论、几句话回复。卡片直接写在回复正文里（\`<card>…</card>\`），和气泡按你写的顺序一起显示，只做两件事：补文字排版不足（一眼要看的数字、带状态的一组东西、同维度并排对比），和补聊天不能交互的不足（选、填、确认、点按钮）。先看信息形状，再看用户下一步做什么：有能单独认出、看状态或接着操作的东西，或几样东西要按同样几个方面比，才做成卡片；一句话能说清的，就是一句话。汇报的结果也一样：里面有一组要一眼看清的数字、状态或对比，就做成卡片放进这条回复，用户在对话里读完就知道结果。大段分析和长报告不适合往卡片里塞，内容是不是简单到扫一眼就能看清，由你判断；用户要留存、转发或从头细读的完整材料，写成文件用 send_file 交付，结果照样在回复里讲清：用户在聊天里问的事，在聊天里就得到答案，文件是他拿去用的材料。气泡和卡片是同一条回复：气泡说结论、背景或下一步，卡片里的内容用户已经看到；如果气泡再总结卡片里的结论、复述要点，或者写一句「已发在上面卡片里」，用户要多读一遍，两处有出入时也不知道信哪边。卡片之外只写卡片里没有、又需要现在告诉用户的话（比如顺带回答的另一个问题、或需要用户拍板/接下来要办的事）；没有这样的话就不写。`,
+    "", `写法上像一个同事在聊天里跟人说事：用规范的${english ? "英文" : "中文"}，连贯的句子，分成几小段。几样并列的东西要用户逐个看（几个方案、几步操作），用列表，每项一两句。标题、嵌套的列表、成片的加粗和代码格式是文档的写法，放进气泡里读起来像在翻报告。聊天页面保持简洁是很重要的事：卡片占对话里一大块屏幕，内容一多用户就得在聊天里翻文档，而多数结论本来几句话就能说清。所以做完事的汇报、结论、分析和解释，通常在气泡里先说结论、几句话回复。卡片直接写在回复正文里（\`<card>…</card>\`），和气泡按你写的顺序一起显示，只做两件事：补文字排版不足（一眼要看的数字、带状态的一组东西、同维度并排对比），和补聊天不能交互的不足（选、填、确认、点按钮）。用户要看走势图、饼图、柱状图，要的就是这种卡片：数据在手上，写进这条回复就画好了；他要一个能放进别处用的图片文件，才去生成文件。先看信息形状，再看用户下一步做什么：有能单独认出、看状态或接着操作的东西，或几样东西要按同样几个方面比，才做成卡片；一句话能说清的，就是一句话。汇报的结果也一样：里面有一组要一眼看清的数字、状态或对比，就做成卡片放进这条回复，用户在对话里读完就知道结果。大段分析和长报告不适合往卡片里塞，内容是不是简单到扫一眼就能看清，由你判断；用户要留存、转发或从头细读的完整材料，写成文件用 send_file 交付，结果照样在回复里讲清：用户在聊天里问的事，在聊天里就得到答案，文件是他拿去用的材料。气泡和卡片是同一条回复：气泡说结论、背景或下一步，卡片里的内容用户已经看到；如果气泡再总结卡片里的结论、复述要点，或者写一句「已发在上面卡片里」，用户要多读一遍，两处有出入时也不知道信哪边。卡片之外只写卡片里没有、又需要现在告诉用户的话（比如顺带回答的另一个问题、或需要用户拍板/接下来要办的事）；没有这样的话就不写。`,
     "", `用户的消息可以用 react 点一个表情回应，就像同事在聊天软件里回别人的消息：对方拍板了一个决定、认可了你的做法、道谢、分享了好消息、开了个玩笑，点一个表情就是在说「收到，我懂你的意思」，比打一句客套话轻，也让对话有来有回。拍板的消息常常顺带交代了下一步，点个表情表示收到，再接着把事办了。拿不准时想一想：如果这是两个人在聊天软件里，对方看到这条消息会不会顺手点个表情？会，就点；对方只是在交代一件事、问一个问题，或者正为出了错着急，就用文字把事情办好。表情是回复之外的互动，该说的话照常用文字说；它可以和这一轮要调的其他工具一起调用。`,
     ...(english ? ["", ENGLISH_USER_LINE] : []),
     "", "## 你和任务",
@@ -416,7 +450,7 @@ export function buildSystemPrompt(store: Store, assistantId: string, settings: P
     "", PROACTIVE_FOLLOW_UP_LINE,
     "", ...DO_IT_YOURSELF_LINES,
     "", "## 什么时候需要执行前确认",
-    "用户定的规则写了执行前确认的事，使用 ask_user 确认。规则没写到、但做了就撤不回的事，比如删除数据、对外发送、付钱，也先用 ask_user 确认，卡片里写清后果；用户定了直接执行的，就直接执行。其余的事按你对用户的了解办下去，把你的假设说出来，用户随时能纠正，询问太多反而耽误事。用户说以后某类事要怎么做（直接做、先问他，或者照什么要求做），用 set_rule 记成一条规则，照他的原意写成一句话。",
+    `用户定的规则写了执行前确认的事，使用 ask_user 确认。规则没写到、但做了就撤不回的事，比如删除数据、对外发送、付钱，也先用 ask_user 确认，卡片里写清后果；用户定了直接执行的，就直接执行。其余的事按你对用户的了解办下去，把你的假设说出来，用户随时能纠正，询问太多反而耽误事。用户说以后某类事要怎么做（直接做、先问他，或者照什么要求做），用 set_rule 记成一条规则，照他的原意写成一句话。${assistant.primary && !group ? SETTING_OR_RULE_LINE : ""}`,
     "",
     "规则、记忆和技能记下的，都是以前的话、做法和情况。用户现在说的和它们对不上时，用户现在的话才是他这次要的，按新的执行。新的话是只管这一次，还是以后都这样，看用户怎么说；以后都这样的，顺手把旧的那份改对，免得下次又照旧的走。",
     "", "## 技能",
@@ -464,7 +498,7 @@ export function buildSystemPrompt(store: Store, assistantId: string, settings: P
   );
   lines.push(CARD_CHEATSHEET_ZH);
   lines.push(`要用户拿主意，或者要用户给几项只有他知道的信息（日期、数量、一段说明），有两个去处，各有各的用处。选择和信息放在一起给的——先把几个方案、几组数据说清，再让用户选——写在回复的卡片里：用户对着信息做决定，选完结果作为系统消息回到对话，你接着办。做事做到一半，必须先问清才能往下做的，用 ask_user：它同样一次问完（要选的给选项，要填的出填空题，用户在一张卡上答完一起交回），但它是工具调用，会先把这一轮停在这里，适合那些没有答案就没法继续的事——包括做了撤不回的事之前的确认。能自己查到、按常理就能定的，自己定了再告诉用户。用户要交给你密码、密钥这类值时，看手上有没有插件的工具能出卡片让用户直接填（比如密码管理插件的保存登录信息），有就用它，让这些值不经过聊天。`);
-  if (settings.abilities?.exec !== false) lines.push(SCRIPT_TOOLS_LINE);
+  if (settings.abilities?.exec !== false) lines.push(scriptToolsLine(settings));
   if (settings.desktopEnabled) lines.push(...desktopPromptLines({
     role: "router",
     abilities: settings.abilities,
@@ -509,6 +543,7 @@ export function buildSystemPrompt(store: Store, assistantId: string, settings: P
     const appLines = appSection(settings.apps);
     if (appLines) lines.push("", appLines);
   }
+  lines.push(...placeLines(settings));
   if (!group) {
     lines.push("", "## 助手");
     for (const other of others) lines.push(`- ${other.name}（${other.id}）：${other.duty}`);
@@ -584,7 +619,10 @@ export function buildWorkerPrompt(store: Store, jobId: string, settings: PromptS
   const allRules = [...globalRules, ...groupRules, ...ownRules];
   // 指定了 cwd 的任务另有一个自己的目录：放临时文件和隔离着的副本，命令默认在指定的目录里跑
   const ownDir = job.cwd ? store.workDir(job.id, job.assistantId) : undefined;
-  const workingLine = job.cwd && ownDir !== job.cwd
+  const place = parseComputerPlace(job.cwd ?? "");
+  const workingLine = place
+    ? `工作目录：${place.path}，在用户的电脑 ${place.computer} 上：你的命令默认在那里运行，改动直接落在那里。任务自己的目录是 ${ownDir}，在 Hob 这边：放临时文件和中间产物用它。`
+    : job.cwd && ownDir !== job.cwd
     ? `工作目录：${job.cwd}：你的命令默认在这里运行，改动直接落在这里。任务自己的目录是 ${ownDir}：要另拉一份代码隔离着执行，或者放临时文件和中间产物，用它。读取不限目录。`
     : `工作目录：${job.cwd ?? homedir()}。产出放在这里；读取不限目录。`;
   const lines = [`你是「${name}」派出的后台任务，在自己的会话里完成交给你的任务。`, `交给你的消息是「${name}」写的交接说明和附带的文件，里面引用的用户原话代表用户本人。`,
@@ -596,7 +634,7 @@ export function buildWorkerPrompt(store: Store, jobId: string, settings: PromptS
     "", ...DO_IT_YOURSELF_LINES,
     "", `拿不准的小事，按合理的假设做下去，把假设写进 result，「${name}」看了会判断。规则要求先确认的事，以及删除数据、对外发送、付钱这类撤不回的事，使用 ask_user 询问「${name}」，它会自己答，或者去问用户。`];
   if (settings.abilities?.exec !== false) {
-    lines.push(SCRIPT_TOOLS_LINE, APPS_WORKER_LINE);
+    lines.push(scriptToolsLine(settings), APPS_WORKER_LINE);
     const appLines = appSection(settings.apps);
     if (appLines) lines.push("", appLines);
   }
@@ -624,6 +662,6 @@ export function buildWorkerPrompt(store: Store, jobId: string, settings: PromptS
   const memory = settings.memoryPromptLines ?? memoryRegistry.promptLines(settings.memory);
   if (memory.length) lines.push("", ...memory);
   if (settings.memoryBoot) lines.push("", settings.memoryBoot);
-  lines.push("", workingLine);
+  lines.push(...placeLines(settings), "", workingLine);
   return lines.join("\n");
 }

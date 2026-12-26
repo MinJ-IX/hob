@@ -67,12 +67,15 @@ import {
   writeProxyCredentials,
 } from "./desktop-proxy.ts";
 import { checkEmbeddingSettings, embed, embeddingKey, embeddingModel, EMBEDDING_KEY_SECRET } from "./embedding.ts";
+import { bindProblem, nodeTitle } from "./channels/binding.ts";
+import { adoptFolders, missingFolders } from "./computers/adopt.ts";
 import { newId } from "./ids.ts";
 import { checkImageSettings, generateImage, imageConfigured, imageKey, IMAGE_KEY_SECRET } from "./image.ts";
 import { kiokuConnection, saveKiokuConnection, KiokuService } from "./memory/providers/kioku-client.ts";
 import { loreConnection, saveLoreConnection, testLoreConnection } from "./memory/providers/lore.ts";
-import { checkModelsPatch, fitThinking, thinkingLevelsOf } from "./models.ts";
+import { checkModelsPatch, fitThinking, SHARED_PROVIDER, thinkingLevelsOf } from "./models.ts";
 import { applyNetworkProxy } from "./network-proxy.ts";
+import { requireOwnKeys } from "./quota.ts";
 import { inspectOpenAISearchStatus } from "./openai-search.ts";
 import { isListableProviderApi, PROVIDER_APIS } from "./providers.ts";
 import {
@@ -84,16 +87,25 @@ import {
 } from "./oauth-policy.ts";
 import { sanitizeErrorSummary, sanitizeModelErrorMessage } from "./text.ts";
 import type { HobRuntime } from "./runtime.ts";
-import { WebSearch } from "./search.ts";
+import { isHostHome } from "./user-context.ts";
+import { givenSearch, WebSearch } from "./search.ts";
 import { readSecrets, writeSecret } from "./secrets.ts";
 import { checkApiKeyHeader } from "./custom-search.ts";
+import { sameNode, type OwnerNode } from "./ownership.ts";
+import { nodeById, type ConfirmAsk } from "./setup-cards.ts";
 import { generalSkillsDir, skillViews } from "./skills.ts";
 import { THINKING_LEVELS } from "../../shared/thinking.ts";
 
 export type SettingsAreaId =
+  | "account"
+  | "multi-user"
   | "general"
   | "appearance"
   | "rules"
+  | "passwords"
+  | "channels"
+  | "remote-access"
+  | "computers"
   | "push"
   | "providers"
   | "models"
@@ -122,9 +134,14 @@ function emitSettingsChanged(ctx: SettingsAreaContext): void {
 }
 
 export class SettingsActionError extends Error {
-  constructor(message: string, readonly status = 400) {
+  constructor(message: string, readonly status = 400, readonly code?: string) {
     super(message);
   }
+}
+
+/** 影响整台机器、或者会读写机器上任意目录的设置，一台服务器装多个用户时只有机器主人能改。网页和助手的工具都走到这里。 */
+export function requireHost(home: string): void {
+  if (!isHostHome(home)) throw new SettingsActionError("此项由服务方统一设置，当前账号无权修改。", 403, "forbidden.host_setting");
 }
 
 export interface SettingsFieldSpec {
@@ -157,6 +174,8 @@ export interface SettingsUpdateOutcome {
   details: string[];
   effectiveNote: string;
   testResult?: string;
+  /** 要先请用户点头的那部分：还没做，工具拿它出一张确认卡 */
+  confirm?: ConfirmAsk;
 }
 
 export interface SettingsArea {
@@ -328,6 +347,8 @@ export async function applySettingsPatch(
   if (typeof email === "string" && email.trim() && !EMAIL_RE.test(email.trim())) {
     throw new SettingsActionError("邮箱格式无效", 400);
   }
+  if (["proxy", "noProxy"].some((key) => patch.general?.[key as "proxy"] !== undefined && patch.general[key as "proxy"] !== runtime.settings.settings.general[key as "proxy"])) requireHost(ctx.home);
+  if (typeof email === "string" && email.trim() !== runtime.settings.settings.push.email) requireHost(ctx.home);
   await checkModelsPatch(patch, runtime.settings.settings.models, runtime.models);
 
   // 对话模型防锁死检查：改成新模型之前，先真发一次最短请求；不通就不保存
@@ -414,6 +435,17 @@ export function updateDesktopSettings(
   ctx: SettingsAreaContext,
   input: { revision: number; url: string; enabled: boolean; token?: string; defaultProxyPresetId?: string | null },
 ): DesktopView {
+  const { managed } = ctx.runtime.desktop;
+  if (managed && !input.url.trim() && !input.token) {
+    if (!managed.allowed) throw new SettingsActionError(t("当前账号无法使用云桌面。"), 403);
+    if (!ctx.runtime.settings.setDesktop(input.revision, { url: "", enabled: false, off: !input.enabled })) throw new SettingsActionError(CONFLICT_ERROR, 409);
+    ctx.releaseSessions();
+    if (!input.enabled) void ctx.runtime.desktop.stop().catch((error) => console.error("云桌面没有停下：", error));
+    ctx.runtime.desktopEvents.restart();
+    emitSettingsChanged(ctx);
+    return ctx.runtime.desktop.clientView();
+  }
+  requireHost(ctx.home);
   if (ctx.runtime.desktop.deployed) {
     throw new SettingsActionError("云桌面由部署配置，不能在此修改。", 403);
   }
@@ -434,7 +466,7 @@ export function updateDesktopSettings(
     });
   }
   emitSettingsChanged(ctx);
-  return ctx.runtime.desktop.view();
+  return ctx.runtime.desktop.clientView();
 }
 
 function formatPresetReferenceList(ctx: SettingsAreaContext, presetId: string): string {
@@ -700,6 +732,7 @@ export async function testDesktopConnection(ctx: SettingsAreaContext): Promise<D
 }
 
 export function updateBackupSettings(ctx: SettingsAreaContext, body: BackupSaveBody): ReturnType<HobRuntime["backup"]["view"]> {
+  requireHost(ctx.home);
   const saved = ctx.runtime.backup.saveConfig(body);
   if (!saved) throw new SettingsActionError(CONFLICT_ERROR, 409);
   emitSettingsChanged(ctx);
@@ -710,6 +743,7 @@ export async function testBackupConnection(
   ctx: SettingsAreaContext,
   draft?: { backup?: BackupSettings; secrets?: BackupSaveBody["secrets"] },
 ): Promise<BackupTestResult> {
+  requireHost(ctx.home);
   return ctx.runtime.backup.testConnection(draft);
 }
 
@@ -750,6 +784,7 @@ export async function updateClaudeSettings(
   revision: number,
   claude: ClaudeCodeSettings,
 ): Promise<ClaudeCodeView> {
+  requireHost(ctx.home);
   const settings = ctx.runtime.settings.setClaude(revision, claude);
   if (!settings) throw new SettingsActionError("设置已更改，请刷新后重试。", 409);
   await ctx.runtime.providers.apply();
@@ -831,6 +866,7 @@ export function updateMemoryProviderSetting(
   revision: number,
   provider: unknown,
 ): MemoryConfig {
+  if (provider !== "local" && provider !== "off") requireHost(ctx.home);
   const next = ctx.runtime.settings.setMemoryProvider(revision, provider);
   if (!next) throw new SettingsActionError(CONFLICT_ERROR, 409);
   ctx.runtime.memory.onConfigChanged();
@@ -922,7 +958,9 @@ export async function testSearchProvider(
       () => ctx.runtime.settings.settings.providers,
       () => ctx.runtime.settings.settings.general,
     ).search("hob");
-    return result.errors.length ? { ok: false, error: result.errors[0].error } : { ok: true, count: result.results.length };
+    if (result.errors.length) return { ok: false, error: result.errors[0].error };
+    // 自建的搜索连得上、底下的引擎却全被封了，回来的就是空的：当成通过，用户那边就一直搜不到东西
+    return result.results.length ? { ok: true, count: result.results.length } : { ok: false, error: "已连接，但没有搜索到结果，可能是搜索引擎被限流或封禁。请更换搜索引擎或服务商后重试。" };
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : String(error) };
   }
@@ -1057,6 +1095,13 @@ const FIELD_LABELS: Record<string, string> = {
   background: "后台功能开关",
   avatarAutoGenerate: "头像自动生成",
   claude: "Claude 订阅",
+  computerName: "电脑名称",
+  computerAssistants: "允许使用的助手",
+  computerFolders: "工作目录",
+  channelTarget: "对话对象",
+  channelDisabled: "线路启停",
+  channelName: "线路名称",
+  remoteAccess: "远程访问",
 };
 
 function labelOf(key: string): string {
@@ -1270,6 +1315,213 @@ const RULES_AREA: SettingsArea = {
   },
 };
 
+/** 对话在设置里用的 id */
+const nodeId = (node: OwnerNode): string => ("topicId" in node ? node.topicId : node.kind === "group" ? node.groupId : node.assistantId);
+
+const PASSWORDS_AREA: SettingsArea = {
+  id: "passwords",
+  name: "密码",
+  summary: "用户存的网站登录：添加、修改、导入导出，以及代填两步验证码、使用通行密钥、哪些助手能用（只读）。",
+  where: "设置 → 密码",
+  editable: false,
+  fields: [],
+  notes: ["有哪些登录用密码库的 list_logins 查；要存一条新的用 save_login，它会出卡让用户自己填。改已有的、删除、导入导出和上面这些开关，请用户到设置页操作，密码不要发进对话。"],
+  read: async () => ({ values: {} }),
+};
+
+const CHANNELS_AREA: SettingsArea = {
+  id: "channels",
+  name: "渠道",
+  summary: "接进来的聊天软件：每条线路接着谁、在不在线、停用、改名、删除。",
+  where: "设置 → 渠道",
+  editable: true,
+  fields: [
+    { name: "id", label: "哪条线路", type: "string", description: "必填，照上面列出的线路 id" },
+    { name: "to", label: "接到谁", type: "string", description: "助手、群或话题的 id；写 null 是先不接任何对话" },
+    { name: "disabled", label: "停用", type: "boolean", description: "true 停用，false 启用" },
+    { name: "name", label: "名称", type: "string", description: "显示的名称，最多 40 字，空字符串是改回机器人名" },
+    { name: "remove", label: "删除", type: "boolean", description: "写 true：删除这条线路和它的凭据，会先出一张卡请用户确认；对话不受影响" },
+  ],
+  notes: ["接入新的聊天软件用 connect_channel 工具。", "令牌、App Secret 要换，或者要重新登录、重新配对时，请用户到「设置 → 渠道」里点开那条线路做，凭据不要发进对话。"],
+  read: async ({ runtime }) => {
+    const { publicUrl, lines, platforms } = runtime.channels.view();
+    return { values: {
+      publicUrl,
+      lines: lines.map(({ id, platform, name, botName, node, disabled, owner, status, waitingFor }) =>
+        ({ id, platform, name, botName, ...(node ? { to: nodeId(node), toName: nodeTitle(node, runtime.store) } : {}), disabled, paired: Boolean(owner), status, waitingFor })),
+      platforms: platforms.map(({ id, name }) => ({ id, name })),
+    } };
+  },
+  update: async ({ runtime }, changes) => {
+    checkAllowedKeys(CHANNELS_AREA, changes);
+    const { channels, store } = runtime;
+    const line = channels.store.line(String(changes.id ?? ""));
+    if (!line) throw new SettingsActionError(`没有 id 是「${String(changes.id ?? "")}」的线路。现有：${channels.store.lines().map(({ id }) => id).join("、") || "一条都没有，用 connect_channel 接入"}。`, 404);
+    const shown = (one: typeof line) => one.name ?? one.botName ?? channels.platform(one.platform)?.name ?? one.platform;
+    if (changes.remove) return {
+      changed: [], details: [], effectiveNote: "",
+      confirm: {
+        action: "channels.remove", args: { id: line.id, name: shown(line) }, title: t("删除线路：{name}", { name: shown(line) }),
+        lines: [t("将清除已保存的凭据，Hob 中的对话会保留。")], button: t("删除"), danger: true,
+      },
+    };
+    if (changes.name !== undefined && typeof changes.name !== "string") throw new SettingsActionError("name 必须是字符串。");
+    if (changes.disabled !== undefined && typeof changes.disabled !== "boolean") throw new SettingsActionError("disabled 必须填 true 或 false。");
+    // 先把会出错的查完，免得改了一半
+    const name = changes.name === undefined ? undefined : channels.lineName(changes.name);
+    const changed: string[] = [], details: string[] = [];
+    if (changes.to !== undefined) {
+      const node = changes.to === null || changes.to === "null" ? null : nodeById(runtime, String(changes.to));
+      if (node === undefined) throw new SettingsActionError(`没有 id 是「${String(changes.to)}」的助手、群或话题。助手：${store.assistants().map((one) => `${one.id}（${one.name}）`).join("、")}。群：${store.groups().filter(({ parentId }) => !parentId).map((one) => `${one.id}（${one.name}）`).join("、") || "没有"}。`);
+      const problem = node ? bindProblem({ lineId: line.id, node, store, channelStore: channels.store }) : undefined;
+      if (problem?.takeover) return {
+        changed: [], details: [], effectiveNote: "",
+        confirm: {
+          action: "channels.bind", args: { id: line.id, node }, title: t("更换对话对象：{name}", { name: shown(line) }),
+          lines: [t("以下话题单独连接的线路将解除，改为跟随「{name}」：", { name: nodeTitle(node!, store) }), ...problem.takeover.map((item) => `- ${item.name}`)], button: t("更换"),
+        },
+      };
+      if (problem) {
+        const taken = channels.store.lineByNode(node!);
+        throw new SettingsActionError(taken ? `「${nodeTitle(node!, store)}」已经接着线路 ${taken.id}（${shown(taken)}）。先把那条线路换走（to 写别的对话或 null），或者接到别的对话。` : problem.error, problem.status);
+      }
+      const result = channels.bindLine(line.id, node);
+      if (!result.ok) throw new SettingsActionError(result.error, result.status);
+      if (!sameNode(line.node, node ?? undefined)) { changed.push(labelOf("channelTarget")); details.push(node ? `接到「${nodeTitle(node, store)}」` : "不接任何对话"); }
+    }
+    const disabled = changes.disabled === undefined || changes.disabled === Boolean(line.disabled) ? undefined : changes.disabled;
+    const renamed = name === undefined || name === (line.name ?? "") ? undefined : name;
+    if (disabled !== undefined || renamed !== undefined) {
+      await channels.updateLine(line.id, { ...(disabled === undefined ? {} : { disabled }), ...(renamed === undefined ? {} : { name: renamed }) });
+      if (disabled !== undefined) { changed.push(labelOf("channelDisabled")); details.push(disabled ? "已停用" : "已启用"); }
+      if (renamed !== undefined) { changed.push(labelOf("channelName")); details.push(renamed ? `名称：${renamed}` : "名称改回机器人名"); }
+    }
+    return { changed, details, effectiveNote: changed.length ? "已立即生效。" : "" };
+  },
+};
+
+const REMOTE_ACCESS_AREA: SettingsArea = {
+  id: "remote-access",
+  name: "远程访问",
+  summary: "通过 Tailscale 在其他网络中打开 Hob：查看状态、开启（仅 Tailscale 网络或公网）或关闭。",
+  where: "设置 → 远程访问",
+  editable: true,
+  settingsKeys: ["tailscale"],
+  fields: [
+    { name: "mode", label: "模式", type: "enum", options: ["off", "serve", "funnel"], description: "off（关闭）、serve（仅 Tailscale 网络）或 funnel（公网）" },
+  ],
+  notes: [
+    "仅单用户模式可用；多用户服务器上的地址由管理员在启动配置里定死。",
+    "切换为 serve 会直接生效；切换为 funnel 或 off 会先出一张确认卡请用户同意。",
+  ],
+  read: async ({ runtime }) => {
+    if (runtime.config.multiUser) {
+      throw new SettingsActionError("多用户模式不支持远程访问设置。", 404);
+    }
+    const view = await runtime.tailscale.view();
+    return { values: view as unknown as Record<string, unknown> };
+  },
+  update: async ({ runtime }, changes) => {
+    if (runtime.config.multiUser) {
+      throw new SettingsActionError("多用户模式不支持远程访问设置。", 404);
+    }
+    checkAllowedKeys(REMOTE_ACCESS_AREA, changes);
+    const mode = changes.mode;
+    if (mode !== "off" && mode !== "serve" && mode !== "funnel") {
+      throw new SettingsActionError("mode 必须填 off、serve 或 funnel。", 400);
+    }
+    if (mode === "funnel") {
+      return {
+        changed: [],
+        details: [],
+        effectiveNote: "",
+        confirm: {
+          action: "remote-access.set",
+          args: { mode: "funnel" },
+          title: t("开启远程访问（公网）"),
+          lines: [t("开启后，公网上任何人都能打开 Hob 的登录页面，请确认登录密码足够安全。")],
+          button: t("开启公网访问"),
+        },
+      };
+    }
+    if (mode === "off") {
+      return {
+        changed: [],
+        details: [],
+        effectiveNote: "",
+        confirm: {
+          action: "remote-access.set",
+          args: { mode: "off" },
+          title: t("关闭远程访问"),
+          lines: [t("关闭后，通过该地址打开的 Hob 会断开。")],
+          button: t("关闭"),
+          danger: true,
+        },
+      };
+    }
+    const view = await runtime.tailscale.setMode("serve");
+    if (view.problem) {
+      const parts = [view.problem.text];
+      if (view.problem.link) parts.push(`启用链接：${view.problem.link}`);
+      if (view.problem.command) parts.push(`请运行：${view.problem.command}`);
+      throw new SettingsActionError(parts.join("\n"), 400);
+    }
+    return {
+      changed: [labelOf("remoteAccess")],
+      details: [`远程访问已开启（仅 Tailscale 网络）：${view.url ?? ""}`],
+      effectiveNote: "已立即生效。",
+    };
+  },
+};
+
+const COMPUTERS_AREA: SettingsArea = {
+  id: "computers",
+  name: "电脑",
+  summary: "用户接进来的电脑：在不在线、叫什么、哪些助手能用、移除。",
+  where: "设置 → 电脑",
+  editable: true,
+  fields: [
+    { name: "id", label: "哪台电脑", type: "string", description: "必填，照上面列出的 id" },
+    { name: "name", label: "名称", type: "string", description: "1–40 字" },
+    { name: "assistants", label: "允许使用的助手", type: "array", description: "助手 id 的数组；全部助手都能用就写 null" },
+    { name: "bindFolders", label: "查找并绑定工作目录", type: "boolean", description: "写 true：绑定在 Hob 这边、这边却没有的工作目录（missingFolders 是有几个），在这台电脑上找得到的改成绑定到它，路径不变。电脑要在线" },
+    { name: "remove", label: "移除", type: "boolean", description: "写 true：把这台电脑从 Hob 移除，会先出一张卡请用户确认；电脑上的文件不受影响" },
+  ],
+  notes: ["接入新的电脑用 connect_computer 工具。"],
+  read: async (ctx) => ({ values: {
+    computers: ctx.runtime.computers.list().map(({ id, name, platform, online, lastSeenAt, assistants, folders }) => ({ id, name, platform, online, lastSeenAt, assistants: assistants ?? "全部", folders })),
+    missingFolders: missingFolders(ctx.runtime),
+  } }),
+  update: async ({ runtime }, changes) => {
+    checkAllowedKeys(COMPUTERS_AREA, changes);
+    const before = runtime.computers.list().find(({ id }) => id === changes.id);
+    if (!before) throw new SettingsActionError(`没有 id 是「${String(changes.id ?? "")}」的电脑。现有：${runtime.computers.list().map(({ id }) => id).join("、") || "一台都没有，用 connect_computer 接入"}。`, 404);
+    if (changes.remove) return {
+      changed: [], details: [], effectiveNote: "",
+      confirm: {
+        action: "computers.remove", args: { id: before.id, name: before.name }, title: t("移除电脑：{name}", { name: before.name }),
+        lines: [t("移除后，助手无法再使用这台电脑，电脑上的文件不受影响。")], button: t("移除"), danger: true,
+      },
+    };
+    if (Array.isArray(changes.assistants)) {
+      const unknown = changes.assistants.filter((id) => typeof id !== "string" || !runtime.store.assistant(id));
+      if (unknown.length) throw new SettingsActionError(`没有这些助手：${unknown.join("、")}。写助手的 id：${runtime.store.assistants().map(({ id, name }) => `${id}（${name}）`).join("、")}。`);
+    }
+    const changed: string[] = [], details: string[] = [];
+    if (changes.name !== undefined || changes.assistants !== undefined) {
+      const { name, assistants } = runtime.computers.update(before.id, { name: changes.name, assistants: changes.assistants })!;
+      if (name !== before.name) { changed.push(labelOf("computerName")); details.push(`名称：${name}`); }
+      if (String(assistants) !== String(before.assistants)) { changed.push(labelOf("computerAssistants")); details.push(`允许使用的助手：${assistants ? assistants.join("、") || "没有" : "全部"}`); }
+    }
+    if (changes.bindFolders) {
+      const { moved, left } = await adoptFolders(runtime, before.id);
+      if (moved) changed.push(labelOf("computerFolders"));
+      details.push(`${moved} 个工作目录改成绑定到 ${before.id}${left ? `，还有 ${left} 个在这台电脑上没有找到` : ""}`);
+    }
+    return { changed, details, effectiveNote: changed.length ? "已立即生效。" : "" };
+  },
+};
+
 const PUSH_AREA: SettingsArea = {
   id: "push",
   name: "通知",
@@ -1372,6 +1624,7 @@ const PROVIDERS_AREA: SettingsArea = {
     return {
       values: {
         configured,
+        ...(view.given ? { given: `服务方已提供模型，无需添加服务商：${(view.models[SHARED_PROVIDER] ?? []).map(({ name }) => name).join("、") || "暂不可用"}。在「设置 → 模型」中选择。` } : {}),
         claude: safeClaude,
         claudeStatus: safeClaudeStatus,
       },
@@ -1739,7 +1992,7 @@ const IMAGE_AREA: SettingsArea = {
     const img = ctx.runtime.settings.settings.image;
     const configured = Boolean(imageKey(ctx.home));
     return {
-      values: { ...img, keyConfigured: configured },
+      values: { ...img, keyConfigured: configured, ...(img.source === "given" ? { given: "服务方已提供图像生成，无需配置；填了自己的就用自己的。" } : {}) },
       secrets: [{ field: "apiKey", label: "图像生成 API Key", configured, description: "OpenAI 兼容生图接口的 API Key" }],
     };
   },
@@ -1763,7 +2016,7 @@ const IMAGE_AREA: SettingsArea = {
     }
     return {
       changed: JSON.stringify(after) !== JSON.stringify(current) ? ["图像生成"] : [],
-      details: [after.source === "off" ? "图像生成：关闭" : `图像生成：${after.baseUrl}（模型 ${after.model}${after.size ? `，尺寸 ${after.size}` : ""}）`],
+      details: [after.source === "off" ? "图像生成：关闭" : after.source === "given" ? "图像生成：使用服务方提供的" : `图像生成：${after.baseUrl}（模型 ${after.model}${after.size ? `，尺寸 ${after.size}` : ""}）`],
       effectiveNote: "已立即生效。",
       ...(testResult ? { testResult } : {}),
     };
@@ -1793,7 +2046,7 @@ const KNOWLEDGE_AREA: SettingsArea = {
     const emb = ctx.runtime.settings.settings.knowledge?.embedding ?? { source: "off" };
     const configured = Boolean(embeddingKey(ctx.home));
     return {
-      values: { ...emb, keyConfigured: configured },
+      values: { source: emb.source, ...(emb.source === "openai" ? { baseUrl: emb.baseUrl, model: emb.model } : {}), keyConfigured: configured, ...(emb.source === "given" ? { given: "服务方已提供语义检索，无需配置；填了自己的就用自己的。" } : {}) },
       secrets: [{ field: "apiKey", label: "向量模型 API Key", configured, description: "向量模型接口的 API Key" }],
     };
   },
@@ -1817,7 +2070,7 @@ const KNOWLEDGE_AREA: SettingsArea = {
     }
     return {
       changed: JSON.stringify(after) !== JSON.stringify(current) ? ["知识库向量模型"] : [],
-      details: [after.source === "off" ? "向量模型：关闭（仅关键词查找）" : `向量模型：${after.baseUrl}（${after.model}）`],
+      details: [after.source === "off" ? "向量模型：关闭（仅关键词查找）" : after.source === "given" ? "向量模型：使用服务方提供的" : `向量模型：${after.baseUrl}（${after.model}）`],
       effectiveNote: "已立即生效，知识库索引将按新配置更新。",
       ...(testResult ? { testResult } : {}),
     };
@@ -1869,7 +2122,7 @@ const SEARCH_AREA: SettingsArea = {
         description: `使用 request_secret(area="search", field="key:${p.name}", reason="...") 请用户填写`,
       }));
     return {
-      values: { providers: list },
+      values: { providers: list, ...(givenSearch(ctx.home) ? { given: "服务方提供了联网搜索，无需配置：一家都没启用时用它；启用了自己的先用自己的，都失败时再用它。" } : {}) },
       // webrouter 不用 Key，不列出它的密钥字段。
       secrets: [
         ...KEYED_SEARCH_PROVIDERS.map((name) => ({
@@ -1979,7 +2232,7 @@ const DESKTOP_AREA: SettingsArea = {
     { field: "proxy:<presetId>", label: "出口代理预设凭据", description: "填写指定出口代理预设的用户名与密码（把 <presetId> 换成预设 id，如 proxy:jp-exit）", prefix: true },
   ],
   read: async (ctx) => {
-    const view = ctx.runtime.desktop.view();
+    const view = ctx.runtime.desktop.clientView();
     const presets = view.proxyPresets ?? [];
     return {
       values: view,
@@ -1996,7 +2249,7 @@ const DESKTOP_AREA: SettingsArea = {
   },
   update: async (ctx, changes) => {
     checkAllowedKeys(DESKTOP_AREA, changes);
-    const before = ctx.runtime.desktop.view();
+    const before = ctx.runtime.desktop.clientView();
     const changed: string[] = [];
     const details: string[] = [];
     const notes: string[] = [];
@@ -2375,6 +2628,29 @@ const BACKGROUND_AREA: SettingsArea = {
   },
 };
 
+// 多用户时才有：登录这类事只能本人在界面上操作
+const ACCOUNT_AREA: SettingsArea = {
+  id: "account",
+  name: "账号",
+  summary: "多用户时自己的名字、登录密码、已登录的设备和注销（只读，单机没有这一块）。",
+  where: "设置 → 账号",
+  editable: false,
+  fields: [],
+  notes: ["改密码、绑定或解除第三方登录、让别的设备退出和注销账号都要用户本人在设置页操作。"],
+  read: async () => ({ values: {} }),
+};
+
+const MULTI_USER_AREA: SettingsArea = {
+  id: "multi-user",
+  name: "多用户",
+  summary: "几个人共用的服务器上，主人开关注册、管其他用户、定给他们用哪些模型和服务（只读，只有主人有）。",
+  where: "设置 → 多用户",
+  editable: false,
+  fields: [],
+  notes: ["这里的事会花主人的钱、影响别人的账号，要主人本人在设置页操作；可以告诉他在哪一块、怎么填。"],
+  read: async () => ({ values: {} }),
+};
+
 const ABOUT_AREA: SettingsArea = {
   id: "about",
   name: "关于",
@@ -2393,9 +2669,15 @@ const ABOUT_AREA: SettingsArea = {
 };
 
 export const SETTINGS_AREAS: SettingsArea[] = [
+  ACCOUNT_AREA,
+  MULTI_USER_AREA,
   GENERAL_AREA,
   APPEARANCE_AREA,
   RULES_AREA,
+  PASSWORDS_AREA,
+  CHANNELS_AREA,
+  REMOTE_ACCESS_AREA,
+  COMPUTERS_AREA,
   PUSH_AREA,
   PROVIDERS_AREA,
   MODELS_AREA,
@@ -2544,8 +2826,17 @@ export async function updateSettingsArea(
     const note = area.notes?.[0] ?? "此项设置只能在启动配置或界面里查看，不能用工具修改。";
     throw new SettingsActionError(`「${area.name}」（${area.where}）不可通过工具修改：${note}`, 400);
   }
+  checkArea(ctx, area.id, changes);
   const outcome = await area.update(ctx, changes, { probeConversation: true });
   return { ...outcome, area };
+}
+
+/** 要用自己的 Key 的几块 */
+const OWN_KEY_AREAS = new Set<SettingsAreaId>(["providers", "search", "image", "knowledge"]);
+/** 助手替用户改设置时，和网页一样先看他能不能改 */
+function checkArea(ctx: SettingsAreaContext, id: SettingsAreaId, changes: Record<string, unknown>): void {
+  if (OWN_KEY_AREAS.has(id)) requireOwnKeys(ctx.home);
+  if (id === "memory" && ("kioku" in changes || "lore" in changes)) requireHost(ctx.home);
 }
 
 export interface ResolvedSecretField {
@@ -2564,6 +2855,7 @@ export async function resolveSecretField(
   if (!area) {
     throw new SettingsActionError(`没有这个设置块：${areaId}。可用设置块：${SETTINGS_AREAS.map((a) => a.id).join("、")}。`, 404);
   }
+  checkArea(ctx, area.id, { [fieldInput.trim().split(".")[0]!]: true });
   const field = fieldInput.trim();
   if (!field) {
     throw new SettingsActionError("field 不能为空：请照 show_settings 返回的密钥字段名填写。", 400);
@@ -2617,8 +2909,10 @@ export async function resolveSecretField(
     return { area, field: `key:${name}`, label: `联网搜索「${custom ? custom.label || name : name}」的 API Key` };
   }
 
+  if (area.id === "storage") requireHost(ctx.home);
   if (area.id === "desktop") {
     if (field === "token") {
+      requireHost(ctx.home);
       if (ctx.runtime.desktop.deployed) {
         throw new SettingsActionError("云桌面由部署配置，不能在此修改令牌。", 403);
       }
@@ -2702,7 +2996,7 @@ export async function saveSecretField(
   }
 
   if (areaId === "image") {
-    const current = ctx.runtime.settings.settings.image;
+    const current = ctx.runtime.settings.own.image;
     updateImageSettings(ctx, ctx.runtime.settings.get().revision, current, value);
     let testResult: string | undefined;
     if (current.source === "openai") {
@@ -2713,7 +3007,7 @@ export async function saveSecretField(
   }
 
   if (areaId === "knowledge") {
-    const current = ctx.runtime.settings.settings.knowledge?.embedding ?? { source: "off" };
+    const current = ctx.runtime.settings.own.knowledge?.embedding ?? { source: "off" };
     await updateEmbeddingSettings(ctx, ctx.runtime.settings.get().revision, current, value);
     let testResult: string | undefined;
     if (current.source === "openai") {

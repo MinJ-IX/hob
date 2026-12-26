@@ -304,4 +304,31 @@ describe("renderMarkdown", () => {
     expect(safe).not.toContain("<b>");
     expect(safe).not.toContain("<i>");
   });
+
+  it("写完的图示在哪一层都留出画图的位置，没写完的和别的语言照旧是代码", () => {
+    const fence = (indent: string, end = "```") => ["```mermaid", 'flowchart LR', '  A["<b>"] --> B', end].map((line) => indent + line).join("\n");
+    for (const input of [fence(""), `- 甲\n\n${fence("  ")}`, fence("> ")]) {
+      const html = renderMarkdown(input);
+      expect(html).toContain('<div class="md-diagram" data-source="flowchart LR\n  A[&quot;&lt;b&gt;&quot;] --&gt; B">');
+      expect(html).not.toContain("<b>");
+    }
+    expect(renderMarkdown(fence("", ""))).not.toContain("md-diagram");
+    expect(renderMarkdown("```js\nlet a;\n```")).not.toContain("md-diagram");
+  });
+
+  it("脚注、换行和上下标照写的意思显示，别的标签和没有正文的脚注照原样", () => {
+    const html = renderMarkdown("先看乙[^b]，再看甲[^a]，正则 [^x]。\n\n[^a]: 甲的出处\n[^b]: https://example.com\n\nH<sub>2</sub>O<br>换行 <b onclick=x>不认</b> <sub onclick=x>");
+    expect(html).toContain("先看乙<sup>1</sup>，再看甲<sup>2</sup>，正则 [^x]。");
+    expect(html).toContain("<p><sup>2</sup> 甲的出处</p>");
+    expect(html).toMatch(/<p><sup>1<\/sup> <a [^>]*href="https:\/\/example\.com"/);
+    expect(html).toContain("H<sub>2</sub>O<br>换行 &lt;b onclick=x&gt;不认&lt;/b&gt; &lt;sub onclick=x&gt;");
+    // 编号不带到下一段
+    expect(renderMarkdown("丙[^c]\n\n[^c]: 丙")).toContain("丙<sup>1</sup>");
+    expect(renderMarkdown("又见 [^c]")).toContain("[^c]");
+  });
+
+  it("有序列表从写的数字开始", () => {
+    expect(renderMarkdown("5. 五\n6. 六")).toContain('<ol start="5" style="counter-reset:n 4">');
+    expect(renderMarkdown("1. 一")).toContain("<ol>");
+  });
 });

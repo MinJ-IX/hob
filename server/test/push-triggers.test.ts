@@ -395,7 +395,7 @@ describe("推送触发全路径回归", () => {
       await hob.runtime.groups.deliverEvent(handoverTopic.id, "ops", "需要用户确认是否终止进程");
       await waitFor(() => push.mock.calls.length === 1);
       expect(push.mock.calls[0]?.slice(0, 2)).toEqual([
-        expect.objectContaining({ title: "是否立即终止 8080 进程？", body: "运维 · 等待你的回答", url: `/#/group/${handoverTopic.id}` }),
+        expect.objectContaining({ title: "是否立即终止 8080 进程？", body: "运维 · 终止后测试服务将下线", url: `/#/group/${handoverTopic.id}` }),
         `group:${handoverTopic.id}`,
       ]);
 

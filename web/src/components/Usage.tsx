@@ -1,14 +1,20 @@
 // 设置 → 消耗：从会话文件统计的请求、token 和估算花费（数据来源见 docs/architecture.md“消耗”）。
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import type { TokenPrice, UsageModelPrice, UsagePrices, UsageRange, UsageRow, UsageSource, UsageView } from "../../../shared/types.ts";
+import { canUseOwnKeys, hasAccount } from "../account.ts";
 import { EmptyState } from "./EmptyState.tsx";
 import { ErrorState } from "./ErrorState.tsx";
 import { Group, PageHead, Seg } from "./SettingsParts.tsx";
 import { DelayedSkeleton } from "./Skeleton.tsx";
-import { loadUsage, saveUsagePrice, useApp } from "../store.ts";
+import { loadModels, loadUsage, saveUsagePrice, useApp } from "../store.ts";
 import { usageDays, usageRowCost, usageSourceLabel, usageToday, USAGE_RANGE_KEYS, USAGE_SOURCES } from "../usage-view.ts";
 import { fmtWhen } from "../util.ts";
 import { t, currentLocale } from "../../../shared/i18n.ts";
+import { provided } from "../../../shared/service.ts";
+import { UsageExtra } from "../hosted.tsx";
+
+/** 管理员给大家用的模型：单价由他定 */
+const SHARED = "hob-shared";
 
 type UsageMetric = "requests" | "tokens" | "cost";
 type PriceFields = Record<keyof TokenPrice, string>;
@@ -106,14 +112,14 @@ function usageTotals(rows: UsageRow[], prices: UsagePrices): UsageTotals {
   return totals;
 }
 
-/** 价格表的状态：拉取失败时如实写原因和用的是哪天的。 */
-function priceNote(prices: UsagePrices): string | null {
-  if (prices.error) {
-    return prices.updatedAt
-      ? t("价格表更新失败：{error}，当前使用 {when} 的价格表。", { error: prices.error, when: fmtWhen(prices.updatedAt) })
-      : t("尚未获取过价格表：{error}，所有模型暂按未定价计算。", { error: prices.error });
+/** 有模型没算进花费，或者单价是旧的，说一声；都有单价就不提单价表，拉没拉到和他没关系。 */
+function priceNote(prices: UsagePrices, unpriced: number, listed: boolean): string | null {
+  if (unpriced) {
+    return prices.error || !prices.updatedAt
+      ? t("有 {n} 个模型缺少单价，其费用未计入。单价表（来自 models.dev）暂时无法下载，稍后将自动重试，也可在下方手动填写。", { n: unpriced })
+      : t("有 {n} 个模型没有价格，这些模型的花费没有计入。", { n: unpriced });
   }
-  return prices.updatedAt ? null : t("尚未获取价格表，所有模型暂按未定价计算。");
+  return prices.error && prices.updatedAt && listed ? t("单价表更新失败，当前按 {when} 的版本计算。", { when: fmtWhen(prices.updatedAt) }) : null;
 }
 
 export function UsageSection() {
@@ -145,7 +151,7 @@ export function UsageSection() {
     };
   }, [range, s.settingsTick]);
 
-  const head = <PageHead title={t("消耗")} desc={t("对话、任务和后台功能消耗的 token 与花费，按服务商返回的用量统计；花费按模型价格估算，以服务商账单为准。")} />;
+  const head = <PageHead title={t("消耗")} desc={canUseOwnKeys(s.me) ? t("对话、任务和后台功能消耗的 token 与花费，按服务商返回的用量统计；花费按模型价格估算，以服务商账单为准。") : t("对话、任务和后台功能消耗的 token 与花费，计入额度。")} />;
   if (error) {
     return (
       <>
@@ -188,6 +194,11 @@ function UsagePage({
   const heatGrid = useRef<HTMLDivElement | null>(null);
   const heatIds = useId();
   const readoutId = `${heatIds}-readout`;
+  const [names, setNames] = useState<Record<string, string>>({});
+  useEffect(() => {
+    if (!hasAccount(s.me)) return;
+    void loadModels().then((models) => setNames(Object.fromEntries((models?.models ?? []).map(({ ref, name }) => [ref, name]))));
+  }, [s.me, view]);
   const [editing, setEditing] = useState<string | null>(null);
   const [fields, setFields] = useState<PriceFields>({ input: "", output: "", cacheRead: "", cacheWrite: "" });
   const [busy, setBusy] = useState(false);
@@ -307,6 +318,8 @@ function UsagePage({
       }))
       .sort((a, b) => (b.cost ?? -1) - (a.cost ?? -1) || b.requests - a.requests);
   }, [current, prices]);
+  /** 管理员提供的模型不显示单价，用户看花费就够了；一个自己的模型都没有时整列不要 */
+  const pricing = modelRows.some((row) => row.provider !== SHARED);
 
   const whoRows = useMemo(() => {
     const byAssistant = new Map<string, { chat: number; job: number; background: number; requests: number }>();
@@ -388,10 +401,11 @@ function UsagePage({
 
   const priceOf = (model: string) => prices.models[model];
   const providerLabel = (id: string) => {
+    if (id === SHARED) return provided();
     const provider = s.settings.settings.providers.find((item) => item.id === id);
     return provider?.kind === "custom" ? provider.name : id;
   };
-  const note = priceNote(prices);
+  const note = priceNote(prices, totals.unpriced, current.some((row) => row.provider !== SHARED && prices.models[row.model]?.custom === false));
   const maxModelCost = Math.max(0, ...modelRows.map((row) => row.cost ?? 0));
   const maxWhoCost = Math.max(0, ...whoRows.map((row) => row.cost));
   const maxSourceCost = Math.max(0, ...sourceRows.map((row) => row.cost));
@@ -465,7 +479,9 @@ function UsagePage({
 
   return (
     <>
-      <PageHead title={t("消耗")} desc={t("对话、任务和后台功能消耗的 token 与花费，按服务商返回的用量统计；花费按模型价格估算，以服务商账单为准。")} />
+      <PageHead title={t("消耗")} desc={canUseOwnKeys(s.me) ? t("对话、任务和后台功能消耗的 token 与花费，按服务商返回的用量统计；花费按模型价格估算，以服务商账单为准。") : t("对话、任务和后台功能消耗的 token 与花费，计入额度。")} />
+
+      <UsageExtra />
 
       <Group>
         <div className="u-seg">
@@ -502,7 +518,6 @@ function UsagePage({
           </div>
         </div>
         {note ? <div className="note">{note}</div> : null}
-        {totals.unpriced ? <div className="note">{t("有 {n} 个模型没有价格，这些模型的花费没有计入。", { n: totals.unpriced })}</div> : null}
       </Group>
 
       <Group>
@@ -563,7 +578,7 @@ function UsagePage({
       <Group>
         <div className="lbl">{t("按模型 · {range}", { range: rangeLabel })}</div>
         {modelRows.length ? (
-          <div className="u-mhead">
+          <div className={`u-mhead${pricing ? "" : " no-price"}`}>
             <span>{t("模型")}</span>
             <span>{t("花费占比")}</span>
             <span>{t("请求")}</span>
@@ -571,7 +586,7 @@ function UsagePage({
             <span>{t("输出")}</span>
             <span>{t("缓存")}</span>
             <span>{t("花费")}</span>
-            <span>{t("单价")}</span>
+            {pricing ? <span>{t("单价")}</span> : null}
           </div>
         ) : null}
         <div className="group-card settings-card u-cards">
@@ -580,9 +595,9 @@ function UsagePage({
             const share = maxModelCost > 0 && row.cost ? (row.cost / maxModelCost) * 100 : 0;
             return (
               <div key={row.model}>
-                <div className="u-mrow">
+                <div className={`u-mrow${pricing ? "" : " no-price"}`}>
                   <div className="u-mname">
-                    <b title={row.model}>{row.model}</b>
+                    <b title={row.model}>{row.provider === SHARED ? names[`${SHARED}/${row.model}`] ?? row.model.split("/").at(-1) : row.model}</b>
                     <span>{providerLabel(row.provider)}{price?.custom ? <em>{t("自定")}</em> : null}</span>
                   </div>
                   <div className="u-bar"><i style={{ width: `${share}%` }} /></div>
@@ -591,9 +606,9 @@ function UsagePage({
                   <div className="u-num u-out"><span className="u-k">{t("输出")}</span>{usageCount(row.output)}</div>
                   <div className="u-num u-cache"><span className="u-k">{t("缓存命中")}</span>{row.input ? usagePercent(row.cacheRead / row.input) : "—"}</div>
                   <div className="u-num strong u-cost">{row.cost === null ? "—" : usageMoney(row.cost)}</div>
-                  <button className={`u-price${price ? "" : " missing"}`} onClick={() => openEditor(row.model)} title={t("点击修改单价")}>
+                  {!pricing ? null : row.provider === SHARED ? <span className="u-price fixed">—</span> : <button className={`u-price${price ? "" : " missing"}`} onClick={() => openEditor(row.model)} title={t("点击修改单价")}>
                     {price ? unitText(price.price) : t("未定价")}
-                  </button>
+                  </button>}
                 </div>
                 {editing === row.model ? (
                   <div className="u-edit">
@@ -621,9 +636,9 @@ function UsagePage({
                 ) : null}
               </div>
             );
-          }) : <EmptyState size="compact" icon="chart" title={t("这段时间没有用量")} />}
+          }) : <EmptyState size="compact" icon="chart" title={t("此时段无用量")} />}
         </div>
-        <div className="note">{t("点击单价可改为自定义价格；修改过的标记为「自定」，可恢复默认。")}</div>
+        {pricing ? <div className="note">{t("点击单价可改为自定义价格；修改过的标记为「自定」，可恢复默认。")}</div> : null}
       </Group>
 
       <Group>
@@ -639,7 +654,7 @@ function UsagePage({
                 <div className="u-num strong">{usageMoney(row.cost)}</div>
               </div>
             );
-          }) : <EmptyState size="compact" icon="chart" title={t("这段时间没有用量")} />}
+          }) : <EmptyState size="compact" icon="chart" title={t("此时段无用量")} />}
         </div>
         <div className="note">{t("对话、任务、沉淀技能、定时任务、会话压缩和动态从会话文件统计；主动联系按轮次标记统计；推荐提问、首页推荐、话题起名、头像标志物和头像构思各自记下自己调模型用的量。")}</div>
       </Group>
@@ -664,7 +679,7 @@ function UsagePage({
                 <div className="u-num strong">{usageMoney(row.cost)}</div>
               </div>
             );
-          }) : <EmptyState size="compact" icon="chart" title={t("这段时间没有用量")} />}
+          }) : <EmptyState size="compact" icon="chart" title={t("此时段无用量")} />}
         </div>
       </Group>
     </>

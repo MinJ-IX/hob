@@ -1,6 +1,6 @@
 // 应用的访问数据：页面和接口分开计数、访客 cookie、跨天去重、30 天以前的桶丢掉、5xx 记出错、删除时一起删、show_app 那一行。
 // 不碰真实模型；应用是静态网页或几行 node 脚本，端口都在 127.0.0.1。
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -11,6 +11,7 @@ import type { AppRecord } from "../src/apps.ts";
 import { assistantDir } from "../src/config.ts";
 import type { AppDayStats } from "../../shared/types.ts";
 import { makeHob, type TestHob } from "./helpers.ts";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "./stored-files.ts";
 
 const HOB = "http://127.0.0.1:31877";
 const APPS = "http://127.0.0.1:31878";

@@ -4,6 +4,7 @@ import { delimiter, isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
 import { applyEngineEnv } from "./boot.ts";
 import type { ClaudeCodeStatus } from "../../shared/types.ts";
+import { isHostHome } from "./user-context.ts";
 
 const run = promisify(execFile);
 
@@ -18,6 +19,8 @@ export function findClaude(path: string | undefined, env: NodeJS.ProcessEnv): st
 
 /** 只保留状态展示需要的字段，不返回程序的原始输出或错误。 */
 export async function claudeStatus(home: string, path?: string, inherited = process.env): Promise<ClaudeCodeStatus> {
+  // 登录在机器主人的账号上，程序路径也是随便填的：别的用户不能用
+  if (!isHostHome(home)) return { found: false, loggedIn: false };
   const env = { ...inherited };
   applyEngineEnv(env, home);
   const executable = findClaude(path, env);

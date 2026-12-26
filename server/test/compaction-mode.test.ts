@@ -1,6 +1,6 @@
 // 487 压缩方式切换：智能压缩（默认，Hob 自己的一套）与基础压缩（pi 原生行为）。
 // 全部用 pi-ai 的假模型跑，不依赖真实模型。
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -12,6 +12,7 @@ import { compactionModeOf } from "../../shared/background.ts";
 import { PiHost } from "../src/pi.ts";
 import { applyCompactionPolicyToSettings } from "../src/compaction/index.ts";
 import { SettingsStore } from "../src/settings.ts";
+import { logAt, rmSync, writeFileSync } from "./stored-files.ts";
 
 /** pi 原生默认：窗口 − 16K 触发、保留尾部 2 万 token（engine 的 settings-defaults）。 */
 const NATIVE_RESERVE_TOKENS = 16_384;
@@ -159,7 +160,7 @@ describe("压缩方式：端到端（假模型 + 真实 AgentSession）", () => 
     try {
       const beforeCompact = vi.fn();
       const opened = await env.host.open({
-        file: env.file,
+        log: logAt(env.file),
         cwd: env.dir,
         model: "hob-faux/m-128k",
         thinking: "off",
@@ -223,7 +224,7 @@ describe("压缩方式：端到端（假模型 + 真实 AgentSession）", () => 
       let mode: CompactionMode = "basic";
       const beforeCompact = vi.fn();
       const opened = await env.host.open({
-        file: env.file,
+        log: logAt(env.file),
         cwd: env.dir,
         model: "hob-faux/m-128k",
         thinking: "off",
@@ -279,7 +280,7 @@ describe("压缩方式：端到端（假模型 + 真实 AgentSession）", () => 
       let callSeq = 0;
       const openWith = async () =>
         env.host.open({
-          file: env.file,
+          log: logAt(env.file),
           cwd: env.dir,
           model: "hob-faux/m-64k",
           thinking: "off",

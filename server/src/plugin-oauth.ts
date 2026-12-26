@@ -1,5 +1,6 @@
 import { McpOAuthAuthorizationRequiredError, McpOAuthProvider, authorizeMcp, parseWwwAuthenticate, type McpOAuthState, type McpOAuthStateStore, type OAuthChallenge } from "@earendil-works/pi-mcp/oauth";
 import type { AuthProvider, McpFetch } from "@earendil-works/pi-mcp";
+import { t } from "../../shared/i18n.ts";
 import { readSecrets, writeSecret } from "./secrets.ts";
 
 export interface PluginOAuthConfig { clientId?: string; clientSecret?: string; scope?: string; authServerMetadataUrl?: string; authorizationParams?: Record<string, string> }
@@ -52,6 +53,16 @@ export async function startPluginOAuth(target: OAuthTarget, redirect: string): P
   const state = await client.state();
   savePending(state, { ...target, redirect, challenge, expires: Date.now() + 10 * 60_000 });
   return { authorizationUrl: String(authorizationUrl) };
+}
+/**
+ * 没登录 Hob 的浏览器带着授权结果回来：从手机应用里打开的授权页没有 Hob 的登录，把结果交还给应用，由它带着自己的登录来换。
+ * 这里不碰那次登录：code 要配上存在服务端的那一半才有用，不登录换不到东西。
+ */
+export function handBackPluginOAuth(request: Request): Response | undefined {
+  const url = new URL(request.url);
+  if (request.method !== "GET" || url.pathname !== "/api/plugins/oauth/callback" || !url.search) return undefined;
+  const app = `hob://plugin-oauth${url.search.replaceAll("&", "&amp;")}`;
+  return new Response(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta http-equiv="refresh" content="0;url=${app}"></head><body><p><a href="${app}">${t("返回 Hob 应用")}</a></p><p>${t("此浏览器未登录 Hob。如需在网页上连接插件，请先登录 Hob，再在插件页重新点击「连接」。")}</p></body></html>`, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
 }
 export function pendingPluginOAuthId(state: string, home: string): string | undefined { return findPending(state, home)?.id; }
 export async function completePluginOAuth(state: string, code: string, home: string, iss?: string): Promise<{ home: string; id: string }> {

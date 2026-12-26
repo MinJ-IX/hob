@@ -4,9 +4,13 @@ import { join, resolve, sep } from "node:path";
 import { getMimeType } from "hono/utils/mime";
 import { currentLocale, t } from "../../shared/i18n.ts";
 import { newVisitorId, VISITOR_COOKIE, VISITOR_TTL_SECONDS } from "./app-stats.ts";
+import { clientAddress } from "./auth/attempt-limit.ts";
+import { metered } from "./bounds.ts";
 import { APP_ID_RE, forwardedPrefix, requestOrigin, type AppRecord } from "./apps.ts";
-import { COOKIE, validCookie } from "./http.ts";
+import { COOKIE, validCookie } from "./auth/cookie.ts";
+import { relayFetch } from "./network-proxy.ts";
 import type { HobRuntime } from "./runtime.ts";
+import { realInside, streamChecked } from "./sandbox/workspace.ts";
 
 /**
  * 应用的请求入口，两个端口共用（见 docs/architecture.md「应用」）：
@@ -43,6 +47,13 @@ export async function appsResponse(runtime: HobRuntime, request: Request, listen
     if (validCookie(runtime.config, cookieValue(request, COOKIE))) apps.recordOrigin(request);
   }
   return undefined;
+}
+
+/** 这个主机名是哪个应用的；应用不存在、或者主机名不归应用管就没有。domain 不带端口。 */
+export function appOfDomain(runtime: HobRuntime, domain: string): AppRecord | undefined {
+  const { url } = runtime.config.apps;
+  const id = url && matchHost(url.replace(/:\d+(?=\/|$)/, ""), domain)?.id;
+  return id ? runtime.apps.get(id) : undefined;
 }
 
 /** apps.url 的主机名对得上 Host 时：带 {app} 就取出 id（第一段按模板前后缀切），固定域名只表示「归应用管」。 */
@@ -121,11 +132,6 @@ function keyMatches(key: string, given: string): boolean {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
-/** 限速用的客户端地址：过了反代用 X-Forwarded-For 的第一个（反代会写上真实来源），否则用连接的对端地址。 */
-function clientIp(request: Request, remote: string | undefined): string {
-  return request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || remote || "";
-}
-
 /** next 只认应用自己源上的地址，别的一律回应用首页。 */
 function nextTarget(own: URL, action: string, next: string): string {
   let target = `${own.origin}${action.replace(/\/\.hob\/(key|auth)$/, "/")}`;
@@ -185,7 +191,7 @@ async function serveApp(runtime: HobRuntime, id: string, rest: string, request: 
   const seen = page ? cookieValue(request, VISITOR_COOKIE) : undefined;
   const visitor = page ? seen ?? newVisitorId() : undefined;
   let response: Response;
-  if (!rec.command) response = serveStatic(rec, rest);
+  if (!rec.command) response = serveStatic(runtime.home, rec, rest);
   else if (!apps.alive(id)) return text(503, t("应用没在运行（{status}）。在 Hob 里看它的输出，或用 show_app 看原因。", { status: statusText(rec) }));
   else response = await proxy(runtime, rec, rest, request, url);
   apps.recordRequest(rec, { page, status: response.status, ...(visitor ? { visitor } : {}) });
@@ -216,7 +222,7 @@ function statusText(rec: AppRecord): string {
 function finishAuth(runtime: HobRuntime, rec: AppRecord, request: Request, url: URL): Response {
   const apps = runtime.apps;
   if (!apps.consumeToken(rec.id, url.searchParams.get("t") ?? "")) {
-    return text(403, t("登录链接已经失效（60 秒内只能用一次）。回到 Hob 重新打开这个应用。"));
+    return text(403, t("登录链接已失效（仅限使用一次）。请返回 Hob 重新打开此应用。"));
   }
   const secure = publicUrl(request).protocol === "https:" ? "; Secure" : "";
   return new Response(null, {
@@ -241,10 +247,11 @@ function keySetCookie(runtime: HobRuntime, rec: AppRecord, request: Request, mod
 async function keyEntry(runtime: HobRuntime, rec: AppRecord, request: Request, url: URL, mode: "origin" | "same", ip: string | undefined, prefix = ""): Promise<Response> {
   const apps = runtime.apps;
   const action = `${prefix}${url.pathname}`;
-  const client = clientIp(request, ip);
+  const client = clientAddress(request.headers, ip);
   const tooMany = t("试的次数太多，10 分钟后再试。");
   if (request.method === "POST") {
-    const form = await request.formData().catch(() => null);
+    // 没登录的人也能发到这里
+    const form = await new Response(request.body && metered(`key:${client}`, request.body, 64 * 1024), { headers: { "content-type": request.headers.get("content-type") ?? "" } }).formData().catch(() => null);
     const next = String(form?.get("next") ?? "");
     if (apps.keyLocked(rec.id, client)) return keyPage(rec, action, next, tooMany, 429);
     if (!rec.key || !keyMatches(rec.key, String(form?.get("key") ?? "").trim())) {
@@ -338,7 +345,7 @@ function authStart(runtime: HobRuntime, request: Request, url: URL): Response {
 }
 
 /** 静态网页：目录里的文件，目录取 index.html；不许跑出应用目录。 */
-function serveStatic(rec: AppRecord, rest: string): Response {
+function serveStatic(home: string, rec: AppRecord, rest: string): Response {
   let decoded: string;
   try { decoded = decodeURIComponent(rest); } catch { return text(400, t("路径不对。")); }
   const root = resolve(rec.dir);
@@ -346,8 +353,8 @@ function serveStatic(rec: AppRecord, rest: string): Response {
   if (file !== root && !file.startsWith(`${root}${sep}`)) return text(404, t("没有这个文件。"));
   if (existsSync(file) && statSync(file).isDirectory()) file = join(file, "index.html");
   if (!existsSync(file) || !statSync(file).isFile()) return text(404, t("没有这个文件。"));
-  // ponytail: 整个文件读进内存再发，静态网页不大；大文件再改成流式
-  return new Response(readFileSync(file), { headers: { "content-type": getMimeType(file) ?? "application/octet-stream", "cache-control": "no-cache" } });
+  const { size, body } = streamChecked(realInside(home, file));
+  return new Response(body, { headers: { "content-type": getMimeType(file) ?? "application/octet-stream", "content-length": String(size), "cache-control": "no-cache" } });
 }
 
 /** Hob 自己的 cookie：登录态（hob）、私有应用在应用源上的登录态（hob-app-<id>）、访问密钥的 cookie（hob-app-key-<id>）和访客 id（hob-app-vid），都不许带到应用程序那里。 */
@@ -368,7 +375,7 @@ async function proxy(runtime: HobRuntime, rec: AppRecord, rest: string, request:
   headers.set("x-forwarded-proto", own.protocol.slice(0, -1));
   const bodyless = request.method === "GET" || request.method === "HEAD";
   try {
-    const upstream = await fetch(`http://127.0.0.1:${runtime.apps.port(rec.id)}${rest}${url.search}`, {
+    const upstream = await relayFetch(`http://127.0.0.1:${runtime.apps.port(rec.id)}${rest}${url.search}`, {
       method: request.method,
       headers,
       body: bodyless ? undefined : request.body,

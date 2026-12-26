@@ -5,6 +5,7 @@
 import { existsSync, mkdirSync, realpathSync } from "node:fs";
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { cacheDir } from "./config.ts";
+import { inContainers } from "./sandbox/workspace.ts";
 
 export const DEFAULT_USER_TOOLS_DIRNAME = "local";
 
@@ -69,6 +70,8 @@ export function resolveUserToolsDir(
   home: string,
   env: NodeJS.ProcessEnv = process.env,
 ): string | undefined {
+  // 服务器版每个用户各有一份，就在自己的 local/ 下，沙箱里也是这个位置
+  if (inContainers()) return join(resolve(home), "local");
   const raw = env.HOB_USER_TOOLS_DIR?.trim();
   if (!raw || DISABLED_VALUES.has(raw.toLowerCase())) return undefined;
   if (raw.includes("\0") || !isAbsolute(raw)) {

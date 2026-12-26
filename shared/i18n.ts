@@ -1,9 +1,8 @@
+import { userState } from "./user-state.ts";
 import { EN, type PluralTranslation, type TranslationEntry, type TranslationValues } from "./i18n-en.ts";
 
 export type Locale = "zh-CN" | "en";
 export type { PluralTranslation, TranslationEntry, TranslationValues };
-
-let activeLocale: Locale = "zh-CN";
 
 /** 前端、服务端各自的英文词条在启动时并进来（见 web/src/i18n/en、server/src/i18n/en）。 */
 export function addEnglish(entries: Record<string, TranslationEntry>): void {
@@ -11,11 +10,11 @@ export function addEnglish(entries: Record<string, TranslationEntry>): void {
 }
 
 export function setLocale(locale: Locale): void {
-  activeLocale = locale;
+  userState().locale = locale;
 }
 
 export function currentLocale(): Locale {
-  return activeLocale;
+  return userState().locale;
 }
 
 function replaceValues(text: string, values: TranslationValues): string {
@@ -26,7 +25,7 @@ function replaceValues(text: string, values: TranslationValues): string {
 }
 
 /** Translate a Chinese source string. Missing English entries intentionally fall back to Chinese. */
-export function t(source: string, values: TranslationValues = {}, locale: Locale = activeLocale): string {
+export function t(source: string, values: TranslationValues = {}, locale: Locale = currentLocale()): string {
   if (locale === "zh-CN") return replaceValues(source, values);
   const entry: TranslationEntry | undefined = EN[source];
   if (!entry) return replaceValues(source, values);
@@ -40,7 +39,7 @@ export function t(source: string, values: TranslationValues = {}, locale: Locale
  * 同一句中文在不同地方意思不同时用它，比如「收藏」既是页面名（Favorites），又是消息上的按钮（Favorite）。
  * 英文词条登记成「语境|原文」；中文照原文，英文没登记这个语境时退回原文那一条。
  */
-export function tIn(context: string, source: string, values: TranslationValues = {}, locale: Locale = activeLocale): string {
+export function tIn(context: string, source: string, values: TranslationValues = {}, locale: Locale = currentLocale()): string {
   const key = `${context}|${source}`;
   return locale !== "zh-CN" && EN[key] !== undefined ? t(key, values, locale) : t(source, values, locale);
 }

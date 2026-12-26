@@ -1,10 +1,8 @@
 // 应用的访问数据：按天分桶，攒在内存里每分钟写一次（见 docs/architecture.md「应用」）。
 // 只记次数和访客 id 的哈希，不记 IP 和 User-Agent。
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
-import { dirname, join } from "node:path";
 import type { AppDayStats, AppStats, AppStatsRange } from "../../shared/types.ts";
-import { assistantDir, writeAtomic } from "./config.ts";
+import { userDb } from "./db.ts";
 
 /**
  * 访客 cookie：一个浏览器一个，随机值，一年有效。
@@ -16,7 +14,7 @@ export const VISITOR_TTL_SECONDS = 365 * 24 * 3600;
 export const KEEP_DAYS = 30;
 /** 每天最多记这么多个访客 id；满了只加访问次数，不加人数。 */
 export const VISITOR_CAP = 5000;
-/** 攒一分钟写一次盘。 */
+/** 攒一分钟存一次。 */
 const FLUSH_MS = 60_000;
 /** 访客 id 的哈希留多少位：一天最多 5000 个，64 位足够不撞。 */
 const HASH_CHARS = 16;
@@ -36,7 +34,7 @@ interface Entry {
   dirty: boolean;
 }
 
-/** 统计按应用 id 和它属于哪个助手找文件；AppRecord 直接能用。 */
+/** 统计按应用 id 和它属于哪个助手找；AppRecord 直接能用。 */
 export interface AppStatsTarget {
   id: string;
   assistantId: string;
@@ -77,13 +75,15 @@ function hashVisitor(appId: string, visitor: string): string {
   return createHash("sha256").update(`${appId}:${visitor}`).digest("hex").slice(0, HASH_CHARS);
 }
 
+const statsPath = (appId: string, assistantId: string): string => `assistants/${assistantId}/app-stats/${appId}.json`;
+
 function emptyBucket(): Bucket {
   return { visits: 0, requests: 0, errors: 0, restarts: 0, visitors: new Set() };
 }
 
 /**
- * 每个应用的按天访问数据。文件是 AppDayStats[]，读的时候丢掉 30 天以前的桶；
- * 写盘由 flush 做（每分钟一次，Hob 正常退出时再一次），删除应用时文件一起删。
+ * 每个应用的按天访问数据。存的是 AppDayStats[]，读的时候丢掉 30 天以前的桶；
+ * 由 flush 存（每分钟一次，Hob 正常退出时再一次），删除应用时一起删。
  */
 export class AppStatsStore {
   private readonly entries = new Map<string, Entry>();
@@ -156,14 +156,12 @@ export class AppStatsStore {
     };
   }
 
-  /** 把攒着的写回文件。 */
+  /** 把攒着的存下来。 */
   flush(): void {
     for (const [id, entry] of this.entries) {
       if (!entry.dirty) continue;
       this.prune(entry);
-      const file = this.file(id, entry.assistantId);
-      mkdirSync(dirname(file), { recursive: true });
-      writeAtomic(file, `${JSON.stringify(this.serialize(entry))}\n`);
+      userDb(this.home).write(statsPath(id, entry.assistantId), this.serialize(entry));
       entry.dirty = false;
     }
   }
@@ -174,10 +172,10 @@ export class AppStatsStore {
     this.flush();
   }
 
-  /** 删除应用：内存里的和文件一起删。 */
+  /** 删除应用：内存里的和存下来的一起删。 */
   remove(app: AppStatsTarget): void {
     this.entries.delete(app.id);
-    rmSync(this.file(app.id, app.assistantId), { force: true });
+    userDb(this.home).remove(statsPath(app.id, app.assistantId));
   }
 
   private today(): string {
@@ -236,17 +234,9 @@ export class AppStatsStore {
     for (const date of entry.days.keys()) if (date < oldest) entry.days.delete(date);
   }
 
-  private file(appId: string, assistantId: string): string {
-    return join(assistantDir(this.home, assistantId), "app-stats", `${appId}.json`);
-  }
-
   private read(app: AppStatsTarget): Map<string, Bucket> {
     const days = new Map<string, Bucket>();
-    const file = this.file(app.id, app.assistantId);
-    if (!existsSync(file)) return days;
-    let stored: unknown;
-    try { stored = JSON.parse(readFileSync(file, "utf8")); }
-    catch (error) { console.error(`应用统计读不出来，跳过：${file}`, error); return days; }
+    const stored = userDb(this.home).read<unknown>(statsPath(app.id, app.assistantId), []);
     if (!Array.isArray(stored)) return days;
     for (const raw of stored as Partial<AppDayStats>[]) {
       if (!raw || typeof raw.date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(raw.date)) continue;

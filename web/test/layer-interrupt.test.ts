@@ -138,9 +138,12 @@ describe("面板退场从当前位置开始", () => {
       await mpage.waitForSelector(".setpage.narrow");
       await mpage.waitForTimeout(260);
       await mpage.locator(".setpage .hob-icon-btn").first().click();
-      await mpage.waitForSelector(".setpage.narrow.leaving");
-      const animName = await mpage.locator(".setpage.narrow.leaving").evaluate((el) => getComputedStyle(el).animationName);
-      expect(animName).toBe("page-out");
+      // 退场只有一瞬间：等到它出现的同时就读动画名，分两步读时它可能已经没了
+      const animName = await mpage.waitForFunction((sel) => {
+        const el = document.querySelector(sel);
+        return el && getComputedStyle(el).animationName;
+      }, ".setpage.narrow.leaving");
+      expect(await animName.jsonValue()).toBe("page-out");
     } finally {
       await mobile.close();
     }
@@ -153,9 +156,12 @@ describe("面板退场从当前位置开始", () => {
       await dpage.waitForSelector(".setpage:not(.narrow)");
       await dpage.waitForTimeout(260);
       await dpage.locator(".setpage .setnav-head button").first().click();
-      await dpage.waitForSelector(".setpage.leaving:not(.narrow)");
-      const animName = await dpage.locator(".setpage.leaving:not(.narrow)").evaluate((el) => getComputedStyle(el).animationName);
-      expect(animName).toBe("leave-fade");
+      // 退场只有一瞬间：等到它出现的同时就读动画名，分两步读时它可能已经没了
+      const animName = await dpage.waitForFunction((sel) => {
+        const el = document.querySelector(sel);
+        return el && getComputedStyle(el).animationName;
+      }, ".setpage.leaving:not(.narrow)");
+      expect(await animName.jsonValue()).toBe("leave-fade");
     } finally {
       await desktop.close();
     }

@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import type { KnowledgeChunk, KnowledgeEntry } from "../../shared/knowledge.ts";
 
+// 服务器版在沙箱里直接用 node 跑这个文件（见 knowledge.ts 的 extract）：只能写去掉类型就能跑的，也别引用 Hob 的其他模块
 export type IndexedChunk = KnowledgeChunk & { start: number; end: number };
 export class UnsupportedIndex extends Error {}
 const MAX_TEXT = 5 * 1024 * 1024;
@@ -14,7 +15,7 @@ export function cleanPdfText(text: string): string {
 }
 
 /** 位置针对抽出的文字；PDF 每页独立计算。 */
-export async function extractChunks(entry: KnowledgeEntry): Promise<IndexedChunk[]> {
+export async function extractChunks(entry: Pick<KnowledgeEntry, "path" | "kind" | "name">): Promise<IndexedChunk[]> {
   if (!["markdown", "text", "code", "csv", "json", "html", "xml", "pdf"].includes(entry.kind)) throw new UnsupportedIndex("这类文件还不能建索引");
   const data = await readFile(entry.path);
   const chunks: IndexedChunk[] = [];

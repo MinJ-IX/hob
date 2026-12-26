@@ -127,9 +127,9 @@ describe("群信息在手机上进得去", () => {
     await tap(".gtopics-head .hob-icon-btn[title=群信息]");
     await page.waitForSelector(".mfull .gmembers");
     expect(await page.locator(".mfull .gmembers .gm-open").count()).toBeGreaterThanOrEqual(3);
-    // 成员、定时任务、技能、规则、没点名时、导出都在这一页
+    // 成员、定时任务、技能、规则、未点名时、导出都在这一页
     const info = await page.locator(".mfull .pbody").innerText();
-    for (const label of ["成员", "定时任务", "技能", "规则", "没点名时", "导出"]) expect(info).toContain(label);
+    for (const label of ["成员", "定时任务", "技能", "规则", "未点名时", "导出"]) expect(info).toContain(label);
     // 关掉再进对话页，右上角的「…」还是它
     await tap(".mfull .panel-head .hob-icon-btn");
     await page.waitForSelector(".mfull", { state: "detached" });

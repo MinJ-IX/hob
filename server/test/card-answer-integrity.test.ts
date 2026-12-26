@@ -1,10 +1,10 @@
-import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { formatCardIssues } from "simple-intelligent-ui";
 import { answerCard, saveCardValues } from "../src/actions.ts";
 import { createApp } from "../src/http.ts";
 import { createRuntime } from "../src/runtime.ts";
 import { makeHob, text, waitFor } from "./helpers.ts";
+import { fileOf, readFileSync } from "./stored-files.ts";
 
 describe("425 卡片作答完整性 · 服务端", () => {
   it("第 3 条：两个同名 item 按钮各带稳定标识，点击第二个时回执写清卡片标题、条目标题、按钮文字和动作名", async () => {
@@ -44,7 +44,7 @@ describe("425 卡片作答完整性 · 服务端", () => {
 
       await waitFor(() => hob.faux.state.callCount >= 2);
       await hob.runtime.router.waitIdle("hob");
-      const events = readFileSync(hob.runtime.store.routerFile("hob"), "utf8")
+      const events = readFileSync(fileOf(hob.runtime.store.routerLog("hob")), "utf8")
         .split("\n")
         .filter(Boolean)
         .map((line) => JSON.parse(line) as { type?: string; customType?: string; content?: string })
@@ -163,7 +163,7 @@ describe("425 卡片作答完整性 · 服务端", () => {
       await restarted.router.recover();
       await waitFor(() => !restarted!.store.card(record.id)?.pendingDelivery, 3000);
       expect(hob.faux.state.callCount).toBe(callsBeforeRestart + 1);
-      const events = readFileSync(restarted.store.routerFile("hob"), "utf8")
+      const events = readFileSync(fileOf(restarted.store.routerLog("hob")), "utf8")
         .split("\n")
         .filter(Boolean)
         .map((line) => JSON.parse(line) as { type?: string; customType?: string; details?: { deliveryId?: string } })
@@ -378,7 +378,7 @@ describe("425 卡片作答完整性 · 服务端", () => {
       expect(locked.result?.values).toEqual({ title: "最终标题", note: "", urgent: true });
       await waitFor(() => hob.faux.state.callCount >= 2);
       await hob.runtime.router.waitIdle("hob");
-      const events = readFileSync(hob.runtime.store.routerFile("hob"), "utf8")
+      const events = readFileSync(fileOf(hob.runtime.store.routerLog("hob")), "utf8")
         .split("\n")
         .filter(Boolean)
         .map((line) => JSON.parse(line) as { type?: string; customType?: string; content?: string })
@@ -421,7 +421,7 @@ describe("425 卡片作答完整性 · 服务端", () => {
       // 下一轮唤起模型：收到方案=二，不出现旧稿，且多行值与字段/卡片边界清晰隔离
       await hob.runtime.router.send("hob", { text: "你先看看我填的草稿" });
       await hob.runtime.router.waitIdle("hob");
-      const userLines = readFileSync(hob.runtime.store.routerFile("hob"), "utf8")
+      const userLines = readFileSync(fileOf(hob.runtime.store.routerLog("hob")), "utf8")
         .split("\n")
         .filter(Boolean)
         .map((line) => JSON.parse(line) as { type?: string; message?: { role?: string; content?: { type: string; text?: string }[] } })
@@ -526,7 +526,7 @@ describe("425 卡片作答完整性 · 服务端", () => {
       expect(hob.runtime.store.cards()).toEqual([]);
       expect(push.mock.calls.some((call) => (call[0] as { body?: string }).body?.includes("等待你的操作"))).toBe(false);
       await waitFor(() => {
-        const raw = readFileSync(hob.runtime.store.routerFile("hob"), "utf8");
+        const raw = readFileSync(fileOf(hob.runtime.store.routerLog("hob")), "utf8");
         return raw.includes("hob.context") && raw.includes("200");
       });
 

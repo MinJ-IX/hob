@@ -360,7 +360,7 @@ export function HomeScene({
   busy = false,
   compact = false,
 }: {
-  assistant?: AssistantSummary;
+  assistant?: Pick<AssistantSummary, "id" | "sprite">;
   hour: number;
   busy?: boolean;
   compact?: boolean;

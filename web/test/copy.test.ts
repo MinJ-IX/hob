@@ -50,7 +50,16 @@ function hits(files: string[], words: string[]): string[] {
   return found;
 }
 
+/** 账号、额度、云桌面、渠道这几块的词条整份都按书面语写，查得更细。 */
+const SPOKEN = /大家|不给|这会儿|用不了|用不到|没法|没成|没能|没收|改不了|看不到|连不上|撤掉|关掉|停掉|删掉|换过去|换回来|填好|加上|谁|(?<!其)他|你|满了|占着|跟着|怎么|多久|一家|接着用|用完了|过一会儿|想要|硬盘|主人/;
+
 describe("界面文字", () => {
+  it("账号、额度和渠道的词条不用口语", () => {
+    const keys = ["server/src/i18n/en/accounts.ts", "server/src/i18n/en/channels.ts", "web/src/i18n/en/accounts.ts"].flatMap((file) => [...readFileSync(join(ROOT, file), "utf8").matchAll(/"((?:[^"\\]|\\.)*)": /g)].map((found) => found[1]!));
+    expect(keys.length).toBeGreaterThan(80);
+    expect(keys.filter((key) => SPOKEN.test(key))).toEqual([]);
+  });
+
   it("前端不再出现口语词", () => {
     expect(hits(sources(WEB_SRC), BANNED)).toEqual([]);
   });

@@ -24,15 +24,16 @@ import type {
   Job,
 } from "../../shared/types.ts";
 import { collectAppSecretsForPublish } from "./app-env.ts";
-import type { AppRecord } from "./apps.ts";
+import { assertCodeHere, type AppRecord } from "./apps.ts";
 import { deliverApprovalAnswer } from "./approval-answer.ts";
 import { parseAppManifest, type AppManifest } from "./app-manifest.ts";
 import { assistantAppDataDir, assistantAppReleasesDir } from "./config.ts";
 import { newId } from "./ids.ts";
 import { placeFields, placeOf } from "./place.ts";
-import { isGitSourceUrl, OFFICIAL_SOURCE } from "./plugin-sources.ts";
+import { isGitSourceUrl, OFFICIAL_FALLBACK_GIT_URL, OFFICIAL_SOURCE } from "./plugin-sources.ts";
 import type { HobRuntime } from "./runtime.ts";
 import { scanPersonalInfoInFiles, scanSecretsInFiles, type SecretHit } from "./secret-scan.ts";
+import { sandboxFor } from "./sandbox/index.ts";
 
 export const MAX_RELEASE_FILE_BYTES = 5 * 1024 * 1024;
 const IGNORED_DIRS = new Set([".git", "node_modules", ".venv", "__pycache__"]);
@@ -103,16 +104,18 @@ export async function startAppPublishJob(
   if (rec.source && !rec.source.modified) {
     throw new Error("原样从市场安装的应用不能直接发布，改过代码或参数后才可以发布。");
   }
+  assertCodeHere(rec);
   const source = runtime.plugins.store.sources.list().find((item) => item.id === options.sourceId);
   if (!source) throw new Error("目标市场来源不存在");
-  if (!isGitSourceUrl(source.url)) throw new Error("只能发布到 Git 仓库类型的市场来源");
+  const gitUrl = source.id === OFFICIAL_SOURCE && !isGitSourceUrl(source.url) ? OFFICIAL_FALLBACK_GIT_URL : source.url;
+  if (!isGitSourceUrl(gitUrl)) throw new Error("只能发布到 Git 仓库类型的市场来源");
   const sourceName = source.id === OFFICIAL_SOURCE ? "Hob 官方" : source.name;
   const cleanNote = typeof options.note === "string" && options.note.trim() ? options.note.trim() : undefined;
   const instruction = publishJobInstruction({
     appName: rec.name,
     appId: rec.id,
     sourceName,
-    sourceUrl: source.url,
+    sourceUrl: gitUrl,
     ...(cleanNote ? { note: cleanNote } : {}),
   });
   return runtime.jobs.start(rec.assistantId, {
@@ -123,7 +126,7 @@ export async function startAppPublishJob(
       appId: rec.id,
       sourceId: source.id,
       sourceName,
-      sourceUrl: source.url,
+      sourceUrl: gitUrl,
       ...(cleanNote ? { notes: cleanNote } : {}),
     },
   });
@@ -465,7 +468,7 @@ function buildPushInstructions(snapshot: ReleaseSnapshot, exportDir: string): st
 /** 密钥扫描：通用规则（secret-scan.ts）加上当前应用已配置的敏感值硬编码检查，命中不回显明文。发布和导出 zip 共用。 */
 export function scanAppReleaseSecrets(
   runtime: HobRuntime,
-  rec: Pick<AppRecord, "id" | "dir" | "config" | "env">,
+  rec: Pick<AppRecord, "id" | "assistantId" | "dir" | "config" | "env">,
   scannable: { relPath: string; absPath: string }[],
 ): SecretHit[] {
   const secretHits = scanSecretsInFiles(scannable);
@@ -513,9 +516,19 @@ export async function submitAppRelease(
     return { ok: false, text: github.message };
   }
 
+  // 服务器版：先由容器把代码整份送出来，检查的、用户确认的、最后导出的都是这一份
+  const sandbox = sandboxFor(runtime.home);
+  let appDir = rec.dir;
+  if (sandbox.kind === "container") {
+    appDir = join(runtime.store.jobDir(jobId), "release-code");
+    rmSync(appDir, { recursive: true, force: true });
+    try { await sandbox.copyOut(rec.dir, appDir, [...IGNORED_DIRS]); }
+    catch (error) { return { ok: false, text: error instanceof Error ? error.message : String(error) }; }
+  }
+
   let manifest: AppManifest;
   try {
-    manifest = validateReleaseManifest(runtime, rec.dir, rec.id, source.id, appPublish.sourceName);
+    manifest = validateReleaseManifest(runtime, appDir, rec.id, source.id, appPublish.sourceName);
   } catch (error) {
     return { ok: false, text: error instanceof Error ? error.message : String(error) };
   }
@@ -523,7 +536,7 @@ export async function submitAppRelease(
   const dataDir = assistantAppDataDir(runtime.home, rec.assistantId, rec.id);
   let collected: CollectReleaseResult;
   try {
-    collected = collectAppReleaseFiles(rec.dir, dataDir);
+    collected = collectAppReleaseFiles(appDir, dataDir);
   } catch (error) {
     return { ok: false, text: error instanceof Error ? error.message : String(error) };
   }
@@ -557,15 +570,16 @@ export async function submitAppRelease(
   const effectiveNotes = notes?.trim() || appPublish.notes;
   const official = source.id === OFFICIAL_SOURCE;
 
+  const sourceUrl = source.id === OFFICIAL_SOURCE && !isGitSourceUrl(source.url) ? OFFICIAL_FALLBACK_GIT_URL : source.url;
   const snapshot: ReleaseSnapshot = {
-    appDir: rec.dir,
+    appDir,
     dataDir,
     appId: manifest.id,
     assistantId: job.assistantId,
     version: manifest.version,
     sourceId: source.id,
     sourceName: appPublish.sourceName,
-    sourceUrl: source.url,
+    sourceUrl,
     official,
     ...(effectiveNotes ? { notes: effectiveNotes } : {}),
     files: collected.files.map((f) => ({ path: f.relPath, size: f.size, sha256: f.sha256 })),

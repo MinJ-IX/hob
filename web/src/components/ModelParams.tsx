@@ -1,6 +1,7 @@
 // 模型参数的编辑：设置 → 服务商（兼容接口）和插件页（供应商插件）共用同一套行，改法一样。
 import { useEffect, useId, useState } from "react";
 import { t } from "../../../shared/i18n.ts";
+import { DEFAULT_CONTEXT, DEFAULT_MAX_TOKENS } from "../../../shared/model-defaults.ts";
 import { thinkingText } from "../../../shared/thinking.ts";
 import type { ModelThinkingView, SettingsFile, ThinkingLevel, ThinkingLevelMapSetting } from "../../../shared/types.ts";
 import { Icon } from "../icons.tsx";
@@ -8,10 +9,6 @@ import { THINKING_ORDER } from "../model-list.ts";
 import { saveThinking } from "../store.ts";
 import { Disclosure } from "./Disclosure.tsx";
 import { Select } from "./Select.tsx";
-
-/** 服务商没给时的默认值，和服务端一致（server/src/providers.ts）。 */
-export const DEFAULT_CONTEXT = 128_000;
-export const DEFAULT_MAX_TOKENS = 8_192;
 
 export interface ModelParams {
   input?: ("text" | "image")[];
@@ -49,8 +46,8 @@ export function ModelParamsEditor({ id, params, busy, onEdit }: { id: string; pa
   };
   return (
     <>
-      <div className="mline"><span>{t("能看图")}</span><button className={`tog${image ? "" : " off"}`} aria-label={t("能看图")} aria-pressed={image} disabled={busy} onClick={() => onEdit({ input: image ? ["text"] : ["text", "image"] })} /></div>
-      <div className="mline"><span>{t("会推理")}</span><button className={`tog${params.reasoning ? "" : " off"}`} aria-label={t("会推理")} aria-pressed={Boolean(params.reasoning)} disabled={busy} onClick={() => onEdit({ reasoning: !params.reasoning })} /></div>
+      <div className="mline"><span>{t("图像输入")}</span><button className={`tog${image ? "" : " off"}`} aria-label={t("图像输入")} aria-pressed={image} disabled={busy} onClick={() => onEdit({ input: image ? ["text"] : ["text", "image"] })} /></div>
+      <div className="mline"><span>{t("推理")}</span><button className={`tog${params.reasoning ? "" : " off"}`} aria-label={t("推理")} aria-pressed={Boolean(params.reasoning)} disabled={busy} onClick={() => onEdit({ reasoning: !params.reasoning })} /></div>
       {number(t("上下文窗口（token）"), "contextWindow", DEFAULT_CONTEXT)}
       {number(t("单次最多输出（token）"), "maxTokens", DEFAULT_MAX_TOKENS)}
     </>

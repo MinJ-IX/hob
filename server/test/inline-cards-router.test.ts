@@ -1,10 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
-import { readFileSync } from "node:fs";
 import type { HobEvent } from "../../shared/types.ts";
 import { parseReply } from "simple-intelligent-ui";
 import { deriveItems } from "../src/router.ts";
 import { Store } from "../src/store.ts";
 import { makeHob, text, waitFor } from "./helpers.ts";
+import { fileOf, readFileSync } from "./stored-files.ts";
 
 const INLINE_FORM = [
   "三家场地都回来了，周六下午都有空档。",
@@ -83,7 +83,7 @@ describe("回复正文里的卡片：服务端", () => {
       await waitFor(() => hob.faux.state.callCount >= 2);
       await hob.runtime.router.waitIdle("hob");
       // 重启后（直接从会话文件重新推导，和刷新页面走的是同一条路）：条目和记录都对得上，卡片仍是已提交
-      const file = hob.runtime.store.routerFile("hob");
+      const file = fileOf(hob.runtime.store.routerLog("hob"));
       const reloaded = deriveItems(readFileSync(file, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line)));
       const reply2 = reloaded.find((item) => item.kind === "assistant" && item.text.includes("四棚这周"));
       expect(reply2?.kind === "assistant" ? reply2.cards : undefined).toEqual([null, record.id]);
@@ -120,7 +120,7 @@ describe("回复正文里的卡片：服务端", () => {
       expect((record.card.body.elements[1] as { icon?: string; value?: string }).icon).toBe("siren");
       // 问题记进会话：只有一次模型调用（没有另开一轮），会话里有一条 hob.context 说明
       expect(hob.faux.state.callCount).toBe(1);
-      const context = (await import("node:fs")).readFileSync(hob.runtime.store.routerFile("hob"), "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line))
+      const context = readFileSync(fileOf(hob.runtime.store.routerLog("hob")), "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line))
         .filter((entry) => entry.type === "custom_message" && entry.customType === "hob.context");
       expect(context).toHaveLength(1);
       expect(context[0].content).toContain("有几处写法可以改对");
@@ -235,7 +235,7 @@ describe("回复正文里的卡片：服务端", () => {
       expect((await answerCard(hob.runtime, record.id, { action: { tag: "button" }, button_text: "这次不去" })).status).toBe(409);
 
       // 6. 按钮提交已经带了所有值，下一轮不再重复附带「修改了以下字段值」
-      const transcript = readFileSync(hob.runtime.store.routerFile("hob"), "utf8");
+      const transcript = readFileSync(fileOf(hob.runtime.store.routerLog("hob")), "utf8");
       expect(transcript).toContain("- 人数：4");
       expect(transcript).toContain("- 帐篷：自带");
       expect(transcript).toContain("- 需要拼车：开");
@@ -280,7 +280,7 @@ describe("回复正文里的卡片：服务端", () => {
       await hob.runtime.router.waitIdle("hob");
       expect(hob.faux.state.callCount).toBe(2);
 
-      const transcript1 = readFileSync(hob.runtime.store.routerFile("hob"), "utf8");
+      const transcript1 = readFileSync(fileOf(hob.runtime.store.routerLog("hob")), "utf8");
       const firstMatches = transcript1.match(/修改了以下字段值/g) ?? [];
       expect(firstMatches).toHaveLength(1);
       expect(transcript1).toContain(`卡片「出发前检查」（${record.id}）`);
@@ -291,7 +291,7 @@ describe("回复正文里的卡片：服务端", () => {
       hob.faux.setResponses([text("好的，还有什么要查？")]);
       await hob.runtime.router.send("hob", { text: "谢谢" });
       await hob.runtime.router.waitIdle("hob");
-      const transcript2 = readFileSync(hob.runtime.store.routerFile("hob"), "utf8");
+      const transcript2 = readFileSync(fileOf(hob.runtime.store.routerLog("hob")), "utf8");
       expect(transcript2.match(/修改了以下字段值/g) ?? []).toHaveLength(1);
 
       // 活卡片始终不定格，之后再改另一个字段：下一轮只报告新改的那个字段
@@ -299,7 +299,7 @@ describe("回复正文里的卡片：服务端", () => {
       hob.faux.setResponses([text("转换插头也收好了。")]);
       await hob.runtime.router.send("hob", { text: "准备差不多了" });
       await hob.runtime.router.waitIdle("hob");
-      const transcript3 = readFileSync(hob.runtime.store.routerFile("hob"), "utf8");
+      const transcript3 = readFileSync(fileOf(hob.runtime.store.routerLog("hob")), "utf8");
       expect(transcript3.match(/修改了以下字段值/g) ?? []).toHaveLength(2);
       const lastChunk = transcript3.slice(transcript3.lastIndexOf("修改了以下字段值"));
       expect(lastChunk).toContain("转换插头（adapter）= 开");
@@ -316,7 +316,7 @@ describe("回复正文里的卡片：服务端", () => {
       hob.faux.setResponses([text("群里清单看到了。")]);
       await hob.runtime.groups.send(grp.id, { text: "进度怎么样" });
       await waitFor(() => hob.runtime.groups.items(grp.id).items.some((item) => item.kind === "assistant" && item.text.includes("群里清单看到了")));
-      const groupSession = readFileSync(hob.runtime.store.groupMemberFile(grp.id, "hob"), "utf8");
+      const groupSession = readFileSync(fileOf(hob.runtime.store.groupMemberLog(grp.id, "hob")), "utf8");
       expect(groupSession).toContain(`卡片「出发前检查」（${groupCard.id}）`);
       expect(groupSession).toContain("护照与签证（passport）= 开");
     } finally {
@@ -387,7 +387,7 @@ describe("回复正文里的卡片：服务端", () => {
       hob.faux.setResponses([text("测试跑完了，也看到你填了 release/2.4。")]);
       await hob.runtime.router.event("hob", "定时检查：测试环境已空闲。");
       await hob.runtime.router.waitIdle("hob");
-      const transcript = readFileSync(hob.runtime.store.routerFile("hob"), "utf8");
+      const transcript = readFileSync(fileOf(hob.runtime.store.routerLog("hob")), "utf8");
       expect(transcript.match(/修改了以下字段值/g) ?? []).toHaveLength(1);
       expect(transcript).toContain("分支名（branch）= release/2.4");
 
@@ -395,7 +395,7 @@ describe("回复正文里的卡片：服务端", () => {
       hob.faux.setResponses([text("知道了。")]);
       await hob.runtime.router.event("hob", "另一个提醒。");
       await hob.runtime.router.waitIdle("hob");
-      const transcript2 = readFileSync(hob.runtime.store.routerFile("hob"), "utf8");
+      const transcript2 = readFileSync(fileOf(hob.runtime.store.routerLog("hob")), "utf8");
       expect(transcript2.match(/修改了以下字段值/g) ?? []).toHaveLength(1);
     } finally {
       hob.close();

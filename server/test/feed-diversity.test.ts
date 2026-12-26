@@ -1,10 +1,11 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CANDIDATE_SUMMARY_CHARS, mergeCandidates, roundRobinCandidates, type FeedCandidate } from "../src/feed-watch.ts";
 import { FeedService } from "../src/feed.ts";
 import { createApp } from "../src/http.ts";
 import { makeHob } from "./helpers.ts";
+import { writeFileSync } from "./stored-files.ts";
 
 const DAY = 86_400_000;
 const start = new Date("2026-12-01T13:00:00Z");

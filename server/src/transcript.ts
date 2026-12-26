@@ -1,6 +1,7 @@
-// 任务过程（transcript）：从任务的 worker.jsonl 推导步骤列表，实时事件和落盘推导共用一套拼装。
-import { existsSync, readFileSync } from "node:fs";
-import { isAbsolute } from "node:path";
+// 任务过程（transcript）：从任务的会话推导步骤列表，实时事件和存下来的会话共用一套拼装。
+import { DESKTOP, HOB_SIDE, parseComputerPlace } from "../../shared/computers.ts";
+import { isAbsolute, posix } from "node:path";
+import type { SessionLog } from "./session-log.ts";
 import { t } from "../../shared/i18n.ts";
 import { memoryRegistry, type MemoryRegistry } from "./memory/registry.ts";
 import { commandSummary } from "../../shared/command.ts";
@@ -69,6 +70,8 @@ export function toolArgs(name: string, raw: Record<string, unknown>, cwd = "", r
   switch (name) {
     case "bash":
       return { command: String(raw.command ?? "") };
+    case "browser":
+      return raw.code ? { code: String(raw.code) } : { command: String(raw.command ?? "") };
     case "desktop_exec":
       return {
         command: String(raw.command ?? ""),
@@ -139,9 +142,64 @@ export function shellWords(command: string): string[] {
   return words;
 }
 
+/**
+ * 按 bash 的引号规则把命令拆成一条条、一个个词：引号外的换行、;、&& 分条，引号里可以换行。
+ * 这里不是 shell：引号外的管道、重定向、命令替换记在 shell 里（也当分隔），由调用的人决定怎么办。
+ */
+export function splitCommands(command: string): { commands: string[][]; shell?: string } {
+  const commands: string[][] = [];
+  let words: string[] = [], word = "", quote = "", started = false, shell: string | undefined;
+  const endWord = () => { if (started) words.push(word); word = ""; started = false; };
+  const endCommand = () => { endWord(); if (words.length) commands.push(words); words = []; };
+  for (let at = 0; at < command.length; at++) {
+    const char = command[at]!, next = command[at + 1];
+    if (char === "\\" && quote !== "'") {
+      // 双引号里只有这几个前面的 \ 是转义，别的原样留着（正则里常见）
+      if (next === "\n") at++;
+      else if (next !== undefined && (!quote || '"\\$`'.includes(next))) { word += next; started = true; at++; }
+      else { word += char; started = true; }
+    } else if (quote) {
+      if (char === quote) quote = "";
+      else word += char;
+    } else if (char === "'" || char === '"') { quote = char; started = true; }
+    else if (char === "\n" || char === ";") endCommand();
+    else if (char === "&" && next === "&") { endCommand(); at++; }
+    else if ("|<>`".includes(char) || (char === "$" && next === "(")) {
+      shell ??= char === "$" ? "$(" : char;
+      endCommand();
+      if (char === "$") at++;
+    } else if (/\s/.test(char)) endWord();
+    else { word += char; started = true; }
+  }
+  if (quote) shell ??= `没有配对的 ${quote}`;
+  endCommand();
+  return { commands, ...(shell ? { shell } : {}) };
+}
+
+/** browser 工具收到的命令，习惯写上的 playwright-cli、npx playwright-cli 去掉。 */
+export function browserCommands(command: string): { commands: string[][]; shell?: string } {
+  const split = splitCommands(command);
+  const commands = split.commands.map((words) => {
+    const start = words[0] === "npx" ? 1 : 0;
+    return /(?:^|\/)playwright-cli$/.test(words[start] ?? "") ? words.slice(start + 1) : words;
+  }).filter((words) => words.length);
+  return { ...split, commands };
+}
+
+/** browser 工具一步的名字：几条命令时挑打开网页的那条，没有就第一条。 */
+export function browserToolLabel(args: Record<string, unknown>): string {
+  if (typeof args.code === "string" && args.code.trim()) return t("浏览器 · 运行脚本");
+  const { commands } = browserCommands(typeof args.command === "string" ? args.command : "");
+  const main = commands.find((words) => words.includes("open") || words.includes("goto")) ?? commands[0];
+  return (main && commandLabel(["playwright-cli", ...main])) || t("浏览器");
+}
+
 /** Recognize the CLI command without guessing at unrelated shell commands. */
 export function browserCommandLabel(command: string): string | undefined {
-  const words = shellWords(commandSummary(command));
+  return commandLabel(shellWords(commandSummary(command)));
+}
+
+function commandLabel(words: string[]): string | undefined {
   if (!words.length || !/(?:^|\/)playwright-cli$/.test(words[0])) return undefined;
   let index = 1;
   while (index < words.length) {
@@ -166,6 +224,7 @@ export function browserCommandLabel(command: string): string | undefined {
     press: "浏览器 · 按键",
     "go-back": "浏览器 · 返回",
     screenshot: "浏览器 · 截图",
+    "run-code": "浏览器 · 运行脚本",
   };
   const label = fixed[action];
   return label ? t(label) : t("浏览器 · {action}", { action });
@@ -230,11 +289,22 @@ export function desktopScreenLabel(args: Record<string, unknown>): string {
       return args.screen_id === "primary" ? t("桌面 · 切回主屏") : t("桌面 · 切换屏幕");
     case "update":
       return t("桌面 · 更新屏幕");
+    case "promote":
+      return t("桌面 · 转为长期屏幕");
     case "close":
       return t("桌面 · 关闭屏幕");
     default:
       return t("桌面 · 屏幕管理");
   }
+}
+
+/** 复制文件的一行说明；to 没写在哪边时（默认位置要看会话）照写那个目录。 */
+export function copyFilesLabel(args: Record<string, unknown>): string {
+  const from = String(args.from ?? ""), to = String(args.to ?? "");
+  const name = oneLine(posix.basename(parseComputerPlace(from)?.path ?? from.replaceAll("\\", "/")), 60);
+  const id = parseComputerPlace(to)?.computer;
+  const place = id === HOB_SIDE ? "Hob" : id === DESKTOP ? t("云桌面") : id ?? to;
+  return name && place ? t("复制 {name} 到 {place}", { name: tick(name), place }) : t("复制文件");
 }
 
 /** 一行中文：「运行 `npm test`」「修改 server/src/jobs.ts」「读取 README.md」。 */
@@ -247,6 +317,7 @@ export function toolTitle(
   const path = String(args.path ?? "");
   switch (name) {
     case "bash": return browserCommandLabel(String(args.command ?? "")) ?? `${t("运行")} ${tick(commandSummary(String(args.command ?? "")))}`;
+    case "browser": return browserToolLabel(args);
     case "read": return `${t("读取")} ${path}${readRange(args)}`;
     case "read_tool_output": return t("查看工具完整输出");
     case "edit": return `${t("修改")} ${path}`;
@@ -257,6 +328,7 @@ export function toolTitle(
     case "report": return t("提交结果");
     case "save_skill": return `${t("保存技能：{title}", { title: oneLine(String(args.title ?? ""), 60) })}`;
     case "ask_user": return `${t("询问用户：{title}", { title: oneLine(String(args.title ?? ""), 60) })}`;
+    case "copy_files": return copyFilesLabel(args);
     case "submit_app_release": return t("提交应用发布确认");
     case "overview": return t("查看最近 {hours} 小时的记录", { hours: Number(args.sinceHours ?? 24) });
     case "generate_image": return t("生成图片：{prompt}", { prompt: oneLine(String(args.prompt ?? ""), 60) });
@@ -343,7 +415,11 @@ export interface ToolStepInput {
 
 /** 一次工具调用 → 一个步骤（还没有结果）。实时事件和落盘推导都用它，页面按 id 合并。 */
 export function toolStep(input: ToolStepInput): JobStep {
-  const args = redactDeep(toolArgs(input.name, input.args, input.cwd ?? "", input.resolvePath));
+  // 在用户电脑上的目录写成「电脑 id:/路径」，和工具里的路径比要去掉前面那截
+  const args = redactDeep(toolArgs(input.name, input.args, parseComputerPlace(input.cwd ?? "")?.path ?? input.cwd ?? "", input.resolvePath));
+  // 还没有结果时先按参数里点名的标（路径前缀优先，和执行时一样）；结果回来以 details 里的为准
+  const named = parseComputerPlace(String(input.args.path ?? ""))?.computer ?? input.args.computer;
+  const computer = typeof named === "string" && named && named !== HOB_SIDE ? { id: named, name: named } : undefined;
   const mcp = mcpToolDisplay(input.name, input.mcpServers);
   const memory = input.memory ?? memoryRegistry;
   const isMemory = !mcp && Boolean(memory.classifyTool(input.name));
@@ -355,6 +431,7 @@ export function toolStep(input: ToolStepInput): JobStep {
     ...(isMemory ? { toolCategory: "memory" as const } : {}),
     title: redactWebhookSecrets(toolTitle(input.name, args, input.mcpServers, memory)),
     args,
+    ...(computer ? { computer } : {}),
     ...(input.running ? { running: true } : {}),
   };
 }
@@ -366,11 +443,13 @@ export function toolStep(input: ToolStepInput): JobStep {
 export function withOutput(
   step: JobStep,
   rawFull: string,
-  options: { limit: number; isError?: boolean; durationMs?: number; save?: (stepId: string, text: string) => string },
+  options: { limit: number; isError?: boolean; durationMs?: number; details?: unknown; save?: (stepId: string, text: string) => string },
 ): JobStep {
   const full = redactWebhookSecrets(rawFull);
   const next: JobStep = { ...step, ...(options.isError ? { isError: true } : {}), ...(options.durationMs ? { durationMs: options.durationMs } : {}) };
   delete next.running;
+  const { id, name } = (options.details as { computer?: Partial<NonNullable<JobStep["computer"]>> } | undefined)?.computer ?? {};
+  if (typeof id === "string" && typeof name === "string") next.computer = { id, name: id === DESKTOP ? t("云桌面") : name };
   if (!full) return next;
   if (full.length <= options.limit) return { ...next, output: full };
   const path = options.save?.(step.id, full);
@@ -427,21 +506,6 @@ export interface TurnDeriveOptions extends DeriveOptions {
   runningModel?: string;
   /** itemId 为 "current" 时：面板正在看的那一轮的开始时间。给这个时间以后开始的第一轮（答完了也停在它上面），不跟到再后来的一轮 */
   since?: string;
-}
-
-/** 读取会话 JSONL 文件里的条目，跳过损坏的半行。 */
-export function readTranscriptEntries(file: string): any[] {
-  if (!existsSync(file)) return [];
-  const entries: any[] = [];
-  for (const line of readFileSync(file, "utf8").split("\n")) {
-    if (!line.trim()) continue;
-    try {
-      entries.push(JSON.parse(line));
-    } catch {
-      continue; // 半行（进程被杀）跳过
-    }
-  }
-  return entries;
 }
 
 /** 从一组会话条目推导过程步骤：说明文字、思考摘要、工具调用（含结果）。 */
@@ -512,6 +576,7 @@ export function deriveStepsFromEntries(entries: readonly any[], options: DeriveO
       steps[index] = withOutput(steps[index], textOfContent(message.content), {
         limit,
         isError: Boolean(message.isError),
+        details: message.details,
         durationMs: typeof message.durationMs === "number" ? message.durationMs : undefined,
         ...(options.save ? { save: options.save } : {}),
       });
@@ -535,9 +600,9 @@ export function deriveStepsFromEntries(entries: readonly any[], options: DeriveO
   return steps;
 }
 
-/** 从任务会话文件推导整个过程：说明文字、思考摘要、工具调用（含结果）。 */
-export function deriveSteps(file: string, options: DeriveOptions = {}): JobStep[] {
-  return deriveStepsFromEntries(readTranscriptEntries(file), options);
+/** 从任务会话推导整个过程：说明文字、思考摘要、工具调用（含结果）。 */
+export function deriveSteps(log: SessionLog, options: DeriveOptions = {}): JobStep[] {
+  return deriveStepsFromEntries(log.lines<any>(), options);
 }
 
 /** 会话的上下文用量归一成 0–100 整数；拿不到（会话没开、模型没报窗口、刚压缩完用量未知）返回 undefined。 */

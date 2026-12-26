@@ -1,10 +1,11 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import { getApiProvider } from "@earendil-works/pi-ai/compat";
 import { describe, expect, it, vi } from "vitest";
 import type { DiscoveredModels, ModelsView, ProvidersView, SettingsFile } from "../../shared/types.ts";
+import { userDb } from "../src/db.ts";
 import type { HobConfig } from "../src/config.ts";
 import { createApp } from "../src/http.ts";
 import { ModelCatalog } from "../src/models.ts";
@@ -25,13 +26,14 @@ import { createRuntime } from "../src/runtime.ts";
 import { writeSecret } from "../src/secrets.ts";
 import { SettingsStore } from "../src/settings.ts";
 import { makeHob } from "./helpers.ts";
+import { readFileSync, rmSync, writeFileSync } from "./stored-files.ts";
 
 const CUSTOM = {
   kind: "custom",
   name: "我的代理",
   api: "openai-completions",
   baseUrl: "http://127.0.0.1:8080/v1/",
-  models: [{ id: "gpt-x", name: "GPT X", input: ["text", "image"], reasoning: true, contextWindow: 64_000 }],
+  models: [{ id: "gpt-x", name: "GPT X", input: ["text", "image"], reasoning: true, contextWindow: 64_000, maxTokens: 16_000 }],
 };
 
 async function signIn(app: ReturnType<typeof createApp>): Promise<string> {
@@ -45,6 +47,23 @@ async function signIn(app: ReturnType<typeof createApp>): Promise<string> {
 }
 
 describe("服务商", () => {
+  it("没填「单次最多输出」：新加的模型查上限、会推理的给宽一点，一直没填过的不动，清空就重新算", async () => {
+    const listed = { zhipuai: { models: { "big-1": { cost: { input: 1, output: 1 }, limit: { context: 200_000, output: 131_072 } }, "small-1": { limit: { context: 32_000, output: 4_096 } } } } };
+    const hob = makeHob({}, { providers: [{ id: "relay", ...CUSTOM, models: [{ id: "old", name: "old", input: ["text"], reasoning: true }, { id: "plain", name: "plain", input: ["text"], reasoning: false }] } as never], fetchImpl: async () => Response.json(listed) });
+    const save = async (models: Record<string, unknown>[]) => {
+      const view = await hob.runtime.providers.put("relay", { ...CUSTOM, models: models.map((model) => ({ name: model.id, input: ["text"], reasoning: false, ...model })) });
+      const [relay] = view.providers;
+      return Object.fromEntries((relay?.kind === "custom" ? relay.models : []).map((model) => [model.id, model.maxTokens]));
+    };
+    try {
+      expect(await save([{ id: "old", reasoning: true }, { id: "plain" }, { id: "vendor/big-1" }, { id: "small-1", reasoning: true }, { id: "unknown", reasoning: true }, { id: "unknown-plain" }, { id: "mine", reasoning: true, maxTokens: 9_000 }]))
+        .toEqual({ old: undefined, plain: undefined, "vendor/big-1": 64_000, "small-1": 4_096, unknown: 32_000, "unknown-plain": undefined, mine: 9_000 });
+      expect(await save([{ id: "plain", reasoning: true }, { id: "mine", reasoning: true }])).toEqual({ plain: 32_000, mine: 32_000 });
+    } finally {
+      hob.close();
+    }
+  });
+
   it("一开始没有服务商，内置服务商目录来自引擎；Key 只报配没配、从不回显", async () => {
     const hob = makeHob();
     try {
@@ -378,7 +397,7 @@ describe("拉模型列表", () => {
           name: "Mistral Custom",
           api: "mistral-conversations",
           baseUrl: "https://mistral.example/v1",
-          models: [{ id: "mistral-large" }],
+          models: [{ id: "mistral-large", maxTokens: 8_000 }],
         }),
       });
       expect(mistralRes.status).toBe(200);
@@ -399,7 +418,7 @@ describe("拉模型列表", () => {
             compat: { supportsDeveloperRole: false },
             headers: { Authorization: "Bearer sk-put-header-secret", "x-tenant": "t1" },
           },
-          models: [{ id: "gw-model" }],
+          models: [{ id: "gw-model", maxTokens: 8_000 }],
         }),
       });
       expect(gwRes.status).toBe(200);
@@ -831,7 +850,7 @@ describe("P0-1 ~ P0-8 二轮补修核心回归", () => {
           baseUrl: "https://iso.example/v1",
           key: "sk-old-key",
           headers: { "x-old-secret": "old-secret-header-value" },
-          models: [{ id: "m1" }],
+          models: [{ id: "m1", maxTokens: 8_000 }],
         }),
       });
 
@@ -1075,12 +1094,7 @@ describe("P0-1 ~ P0-8 二轮补修核心回归", () => {
         const store = new SettingsStore(storeDir);
         const origRev = store.get().revision;
         const origTheme = store.settings.general.theme;
-        // 制造落盘失败：把 settings.json 替换成非空目录使 renameSync 失败
-        rmSync(join(storeDir, "system", "settings.json"), { force: true });
-        writeFileSync(join(storeDir, "system", "settings.json.blocker"), "x");
-        const { mkdirSync } = await import("node:fs");
-        mkdirSync(join(storeDir, "system", "settings.json"), { recursive: true });
-        writeFileSync(join(storeDir, "system", "settings.json", "keep"), "1");
+        vi.spyOn(userDb(storeDir), "write").mockImplementation(() => { throw new Error("磁盘满了"); });
         expect(() => store.patch(origRev, { general: { theme: "dark" } })).toThrow();
         expect(store.get().revision).toBe(origRev);
         expect(store.settings.general.theme).toBe(origTheme);

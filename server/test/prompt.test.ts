@@ -236,8 +236,8 @@ describe("可选能力和事件边界", () => {
         expect(prompt.includes("产出、网页")).toBe(!!(mask & 2));
         expect(prompt.includes("## 记忆")).toBe(!!(mask & 1));
         expect(prompt.includes("用户需要图片，用 generate_image 生成，生成后会显示在对话里。")).toBe(!!(mask & 4));
-        expect(prompt.includes("云桌面是一台独立的 Linux 桌面容器")).toBe(!!(mask & 8));
-        expect(prompt.includes("网页上的事用 playwright-cli 命令操作当前屏幕的浏览器")).toBe(!!(mask & 8));
+        expect(prompt.includes("- desktop：云桌面，一台独立的 Linux")).toBe(!!(mask & 8));
+        expect(prompt.includes("网页上的事用 browser 工具")).toBe(!!(mask & 8));
         expect(prompt).not.toContain("你和任务用的是同一个云桌面浏览器");
         expect(prompt).not.toContain("show_page");
         // 收起的助手（这里是默认带的那几位）照样能接转交，它们的回复也会送回来
@@ -246,7 +246,7 @@ describe("可选能力和事件边界", () => {
       const assistant = hob.runtime.store.assistant("hob")!;
       hob.runtime.store.saveAssistant({ ...assistant, id: "other", primary: false });
       expect(buildSystemPrompt(hob.runtime.store, "hob", { ...base, memory: "off" })).toContain("转交说明是转交方对用户要求的理解，里面引用的用户原话代表用户本人");
-      expect(buildSystemPrompt(hob.runtime.store, "hob", { ...base, memory: "off", desktopEnabled: true })).toContain("网页上的事用 playwright-cli 命令操作当前屏幕的浏览器");
+      expect(buildSystemPrompt(hob.runtime.store, "hob", { ...base, memory: "off", desktopEnabled: true })).toContain("网页上的事用 browser 工具");
     } finally { hob.close(); }
   });
 });
@@ -283,11 +283,11 @@ describe("系统提示词", () => {
       expect(buildWorkerPrompt(hob.runtime.store, job.id, options)).not.toContain("需要登录的网站");
       const prompt = buildWorkerPrompt(hob.runtime.store, job.id, { ...options, desktopEnabled: true, taskSkills: true });
       expect(prompt).toContain("技能是做某一类事的做法。要做的事对得上哪份，先读它的 SKILL.md 再执行，照着做能少走弯路。技能里有写错或过时的地方，按实际情况做对，并在 result 里写明是哪份技能、哪里不对，「Hob」会安排把技能改对。");
-      expect(prompt).toContain("云桌面是一台独立的 Linux 桌面容器");
-      expect(prompt).toContain("网页上的事用 playwright-cli 命令操作当前屏幕的浏览器，浏览器命令直接接着云桌面上当前打开的页面，换页面时再 goto 或 open");
-      expect(prompt).toContain("云桌面是另一台机器，局域网和外网都通，但打不开本机只监听 127.0.0.1 的服务");
+      expect(prompt).toContain("- desktop：云桌面，一台独立的 Linux");
+      expect(prompt).toContain("网页上的事用 browser 工具：网页总是在云桌面你当前的屏幕上打开，和你的命令在哪里执行没有关系；它直接接着当前打开的页面，换页面时再 goto 或 open");
+      expect(prompt).toContain("云桌面打不开别处只监听 127.0.0.1 的服务");
       // 404：会话释放后浏览器命令自动接回当前的页面，助手要知道不用每轮先 open
-      expect(buildSystemPrompt(hob.runtime.store, "hob", { ...options, desktopEnabled: true, credentialsEnabled: true })).toContain("浏览器命令直接接着云桌面上当前打开的页面，换页面时再 goto 或 open");
+      expect(buildSystemPrompt(hob.runtime.store, "hob", { ...options, desktopEnabled: true, credentialsEnabled: true })).toContain("它直接接着当前打开的页面，换页面时再 goto 或 open");
       expect(prompt).toContain("需要登录的网站，用 login 告诉「Hob」要登录哪个网站");
       // 399：登录那一段讲两步验证码的道理（存了密钥、开了代填 Hob 自己填；没存或没开照样出卡、卡上写明原因和开关在哪，开不开由用户定），没开代填的会话不提 save_2fa_secret
       const credentialsPrompt = loginLine(false);
@@ -307,7 +307,7 @@ describe("系统提示词", () => {
       expect(loginLine(true)).toContain("不用抄进回复或别的参数");
       expect(buildSystemPrompt(hob.runtime.store, "hob", { ...options, desktopEnabled: true, credentialsEnabled: true })).toContain(credentialsPrompt);
       // 开了密码管理器，助手照样要知道网页上的事用浏览器命令做
-      expect(buildSystemPrompt(hob.runtime.store, "hob", { ...options, desktopEnabled: true, credentialsEnabled: true })).toContain("网页上的事用 playwright-cli 命令操作当前屏幕的浏览器");
+      expect(buildSystemPrompt(hob.runtime.store, "hob", { ...options, desktopEnabled: true, credentialsEnabled: true })).toContain("网页上的事用 browser 工具");
       expect(buildWorkerPrompt(hob.runtime.store, job.id, { ...options, desktopEnabled: true, credentialsEnabled: true })).toContain(credentialsPrompt);
       expect(buildSystemPrompt(hob.runtime.store, "hob", { ...options, desktopEnabled: true, credentialsEnabled: true, totpSetupEnabled: true })).toContain(loginLine(true));
       expect(buildWorkerPrompt(hob.runtime.store, job.id, { ...options, desktopEnabled: true, credentialsEnabled: true, totpSetupEnabled: true })).toContain(loginLine(true));

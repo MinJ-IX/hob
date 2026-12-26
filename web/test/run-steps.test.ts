@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { JobStep } from "../../shared/types.ts";
-import { barHeight, barsOf, currentRow, fmtClock, fmtStepDur, procRows, rowMs, stepLabel, stepSplit } from "../src/run-steps.ts";
+import { barHeight, barsOf, currentRow, fmtClock, fmtStepDur, procRows, rowMs, stepLabel, stepSplit, usedDesktop } from "../src/run-steps.ts";
 
 const START = "2026-12-01T01:00:00.000Z";
 const at = (sec: number) => new Date(Date.parse(START) + sec * 1000).toISOString();
@@ -175,4 +175,17 @@ describe("过程的行", () => {
     expect(currentRow(thinking)?.id).toBe("k");
     expect(currentRow(procRows([tool("a", 0, { durationMs: 1000 })], START, false))).toBeUndefined();
   });
+});
+
+describe("用过云桌面的步骤", () => {
+  const bash = (command: string, extra: Partial<JobStep> = {}) => tool("a", 0, { name: "bash", args: { command }, ...extra });
+  it.each([
+    ["网页工具", tool("a", 0, { name: "browser", args: { command: "open https://example.com" } }), true],
+    ["在云桌面里执行", bash("ls", { computer: { id: "desktop", name: "云桌面" } }), true],
+    ["以前的工具", tool("a", 0, { name: "desktop_exec" }), true],
+    ["以前的写法", bash("cd /tmp && playwright-cli open https://example.com"), true],
+    ["电脑上自己的浏览器", bash("playwright-cli open https://example.com", { computer: { id: "office", name: "office" } }), false],
+    ["只是提到", bash("ls node_modules/playwright-cli-notes"), false],
+    ["普通步骤", tool("a", 0), false],
+  ])("%s", (_name, step, used) => expect(usedDesktop(step)).toBe(used));
 });

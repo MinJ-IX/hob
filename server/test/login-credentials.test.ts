@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -15,11 +15,13 @@ import {
   queryCredentialCandidates,
   rememberAutoLogin,
   resolveEntryProvider,
+  selectEntryProviders,
   type PageInfo,
 } from "../src/login.ts";
 import { classifyCredentialError, sanitizeCredentialError } from "../src/plugin-host.ts";
 import { URI_MATCH_BASE_DOMAIN, URI_MATCH_EXACT, URI_MATCH_HOST, URI_MATCH_STARTS_WITH } from "../src/uri-match.ts";
 import { makeHob } from "./helpers.ts";
+import { writeFileSync } from "./stored-files.ts";
 
 const FAKE_CRED_FIXTURE = fileURLToPath(new URL("./fixtures/fake-credential-mcp.mjs", import.meta.url));
 const hobs: ReturnType<typeof makeHob>[] = [];
@@ -994,5 +996,35 @@ describe("B+C 组合回归：未配置 / 读取关闭 / 锁定 / 通行密钥无
     if (healthyDecision.kind !== "self") throw new Error("unreachable");
     expect(healthyDecision.detail).toContain("没有保存");
     expect(healthyDecision.detail).not.toContain("已锁定");
+  });
+
+  it("selectEntryProviders 按 显式指定 > general.passwordsSaveTo > 自带 vault 排序，并在设定插件不可用时回退 vault", async () => {
+    const hob = makeHob(); hobs.push(hob);
+    const host = hob.runtime.plugins;
+    host.store.install("vault");
+    installFakeBitwarden(hob, { id: "bitwarden", displayName: "Bitwarden", mode: "ok", logins: [] });
+    await host.start();
+
+    // 默认未设置 passwordsSaveTo：vault 排第一
+    expect(selectEntryProviders(hob.runtime, "hob").map((p) => p.provider)).toEqual(["vault", "bitwarden"]);
+
+    // 设置 general.passwordsSaveTo = "bitwarden"：未显式指定时 bitwarden 排第一
+    const rev1 = hob.runtime.settings.get().revision;
+    hob.runtime.settings.patch(rev1, { general: { passwordsSaveTo: "bitwarden" } });
+    expect(hob.runtime.settings.settings.general.passwordsSaveTo).toBe("bitwarden");
+    expect(selectEntryProviders(hob.runtime, "hob").map((p) => p.provider)).toEqual(["bitwarden", "vault"]);
+
+    // 显式指定优先于 general.passwordsSaveTo
+    expect(selectEntryProviders(hob.runtime, "hob", { preferredProvider: "vault" }).map((p) => p.provider)).toEqual(["vault", "bitwarden"]);
+
+    // general.passwordsSaveTo 指向不可用（已关闭）插件时，回退到自带 vault
+    host.store.patch("bitwarden", { enabled: false });
+    await host.reload("bitwarden");
+    expect(selectEntryProviders(hob.runtime, "hob").map((p) => p.provider)).toEqual(["vault"]);
+
+    // 传空字符串清空 passwordsSaveTo
+    const rev2 = hob.runtime.settings.get().revision;
+    hob.runtime.settings.patch(rev2, { general: { passwordsSaveTo: "" } });
+    expect(hob.runtime.settings.settings.general.passwordsSaveTo).toBeUndefined();
   });
 });

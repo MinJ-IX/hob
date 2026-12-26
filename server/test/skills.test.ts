@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readdirSync, symlinkSync, truncateSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -8,6 +8,7 @@ import { buildSystemPrompt } from "../src/prompt.ts";
 import { saveLoreConnection, testLoreConnection } from "../src/memory/providers/lore.ts";
 import { createApp } from "../src/http.ts";
 import { makeHob } from "./helpers.ts";
+import { existsSync, logAt, readFileSync, rmSync, writeFileSync } from "./stored-files.ts";
 
 describe("技能来源", () => {
   it("只发现通用和 Hob 目录，重名时 Hob 优先", () => {
@@ -59,7 +60,7 @@ describe("技能来源", () => {
       await hob.runtime.pi.discoverLoreSkills();
       expect(hob.runtime.pi.loreSkillPaths).toEqual([loreRoot]);
       const skills = visibleSkills(hob.runtime, "hob", undefined, join(hob.home, "user"));
-      const opened = await hob.runtime.pi.open({ file: join(hob.home, "session.jsonl"), cwd: project, model: "hob-faux/faux-1", thinking: "off", memory: "lore", systemPrompt: () => "测试", tools: ["read"], customTools: [], skills: loadedVisibleSkills(skills) });
+      const opened = await hob.runtime.pi.open({ log: logAt(join(hob.home, "session.jsonl")), cwd: project, model: "hob-faux/faux-1", thinking: "off", memory: "lore", systemPrompt: () => "测试", tools: ["read"], customTools: [], skills: loadedVisibleSkills(skills) });
       const builtinNames = new Set(skills.filter((skill) => skill.source === "builtin").map((skill) => skill.name));
       const loaded = opened.session.resourceLoader.getSkills().skills;
       expect(loaded.map((skill) => skill.name).filter((name) => !builtinNames.has(name)).sort()).toEqual(["commononly", "loreonly", "own", "shared"]);
@@ -70,7 +71,7 @@ describe("技能来源", () => {
       opened.session.dispose();
       const disabled = ["hob:shared", "lore:loreonly"];
       hob.runtime.settings.patch(hob.runtime.settings.get().revision, { skills: { disabled } });
-      const next = await hob.runtime.pi.open({ file: join(hob.home, "session2.jsonl"), cwd: project, model: "hob-faux/faux-1", thinking: "off", memory: "lore", systemPrompt: () => "测试", tools: ["read"], customTools: [], skills: loadedVisibleSkills(visibleSkills(hob.runtime, "hob", undefined, join(hob.home, "user"))), disabledSkills: disabled });
+      const next = await hob.runtime.pi.open({ log: logAt(join(hob.home, "session2.jsonl")), cwd: project, model: "hob-faux/faux-1", thinking: "off", memory: "lore", systemPrompt: () => "测试", tools: ["read"], customTools: [], skills: loadedVisibleSkills(visibleSkills(hob.runtime, "hob", undefined, join(hob.home, "user"))), disabledSkills: disabled });
       const nextSkills = next.session.resourceLoader.getSkills().skills;
       expect(nextSkills.find((skill) => skill.name === "shared")?.description).toBe("Lore 次之");
       expect(nextSkills.some((skill) => skill.name === "loreonly")).toBe(false);

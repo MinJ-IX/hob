@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync } from "node:fs";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { spawn, spawnSync } from "node:child_process";
@@ -16,6 +16,7 @@ import { buildRouterTools } from "../src/router-tools.ts";
 import { hobBuiltinSkillFile } from "../src/skills.ts";
 import { call, makeHob, text, waitFor } from "./helpers.ts";
 import { writeSecret } from "../src/secrets.ts";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "./stored-files.ts";
 
 const homes: string[] = [];
 afterEach(() => { for (const home of homes.splice(0)) rmSync(home, { recursive: true, force: true }); });
@@ -36,7 +37,7 @@ describe("playwright-cli", () => {
     expect(result.outside).toBe(2);
     expect(result.snapshot).not.toContain("[box=");
     expect(filterPlaywrightSnapshot(snapshot, { width: 100, height: 100 }, true).snapshot).toContain("[box=10,10,20,20]");
-    expect(formatPlaywrightSnapshotNotice(result.outside)).toContain("playwright-cli snapshot --full");
+    expect(formatPlaywrightSnapshotNotice(result.outside)).toContain("snapshot --full");
   });
 
   it("run-code 在结束和抛错后恢复原来的动作与导航超时", async () => {
@@ -119,7 +120,7 @@ describe("playwright-cli", () => {
       const send = buildRouterTools(hob.runtime, "hob", undefined, opened[0].cwd).find((tool) => tool.name === "send_file")!;
       expect((await send.execute("send", { path: "notes.txt" })).isError).not.toBe(true);
       expect(hob.runtime.router.items("hob").items.some((item) => item.kind === "file" && item.path === join(opened[0].cwd, "notes.txt"))).toBe(true);
-      expect(readFileSync(hobBuiltinSkillFile("playwright-cli"), "utf8")).toContain("Browser Automation with playwright-cli");
+      expect(readFileSync(hobBuiltinSkillFile("browser"), "utf8")).toContain("用 browser 工具操作网页");
     } finally { hob.close(); }
   });
 
@@ -156,8 +157,8 @@ describe("playwright-cli", () => {
       hob.faux.setResponses([call("report", { outcome: "done", result: "完成" }), text("完成")]);
       await hob.runtime.jobs.start("hob", { title: "测试任务", instruction: "测试" });
       await hob.runtime.jobs.waitIdle();
-      const router = opened.find((item) => item.options.file.endsWith("router.jsonl"))!;
-      const worker = opened.find((item) => item.options.file.endsWith("worker.jsonl"))!;
+      const router = opened.find((item) => item.options.log.path.endsWith("router.jsonl"))!;
+      const worker = opened.find((item) => item.options.log.path.endsWith("worker.jsonl"))!;
       expect(worker.names).toEqual(expect.arrayContaining(["bash", "read", "edit", "write", "desktop_screenshot", "desktop_action"]));
       expect(worker.names.some((name) => name.startsWith("browser_"))).toBe(false);
       const env = (item: typeof router) => item.options.bashSpawnHook({ command: "playwright-cli snapshot", cwd: ".", env: {} }).env;
@@ -498,4 +499,11 @@ describe("playwright-cli", () => {
       await new Promise<void>((resolve) => relay.close(() => resolve()));
     }
   });
+});
+
+// npx 和装进别的项目时，依赖在 Hob 的上一层：写死 ../../node_modules 的话，新版一启动就因为找不到文件退出
+it("does not assume dependencies sit inside Hob's own folder", () => {
+  const src = join(import.meta.dirname, "../src");
+  const fixed = readdirSync(src, { recursive: true, encoding: "utf8" }).filter((file) => file.endsWith(".ts") && readFileSync(join(src, file), "utf8").includes("../node_modules/"));
+  expect(fixed).toEqual([]);
 });

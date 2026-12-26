@@ -4,7 +4,8 @@ description: 自己动手写一份技能、或者改一份技能的正文之前�
 metadata:
   title: 写技能
   sources: server/src/save-skill.ts server/src/sediment.ts server/src/skill-guidance.ts
-  checked: 2026-12-10
+  # 2026-12-22 核过：服务器版先从容器里整份拿出来再存，写法和 save_skill 的参数不变。
+  checked: 2026-12-22
 ---
 
 # 写技能

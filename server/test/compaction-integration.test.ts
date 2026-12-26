@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -16,6 +16,7 @@ import {
   PRUNED_TOOL_PREFIX,
   READ_TOOL_OUTPUT_TOOL_NAME,
 } from "../src/compaction/index.ts";
+import { logAt, rmSync } from "./stored-files.ts";
 
 function makeTempPiHost(options: {
   models?: Array<{
@@ -57,7 +58,7 @@ describe("压缩端到端集成（假模型 + 真实 AgentSession）", () => {
     });
     try {
       const opened = await env.host.open({
-        file: env.file,
+        log: logAt(env.file),
         cwd: env.dir,
         model: "hob-faux/m-8k",
         thinking: "off",
@@ -97,7 +98,7 @@ describe("压缩端到端集成（假模型 + 真实 AgentSession）", () => {
     });
     try {
       const opened = await env.host.open({
-        file: env.file,
+        log: logAt(env.file),
         cwd: env.dir,
         model: "hob-faux/m-64k",
         thinking: "off",
@@ -217,7 +218,7 @@ describe("压缩端到端集成（假模型 + 真实 AgentSession）", () => {
     });
     try {
       const opened = await env.host.open({
-        file: env.file,
+        log: logAt(env.file),
         cwd: env.dir,
         model: "hob-faux/m-64k",
         thinking: "off",
@@ -263,7 +264,7 @@ describe("压缩端到端集成（假模型 + 真实 AgentSession）", () => {
     try {
       const unreadSecret = "UNREAD_TOOL_PAYLOAD_MARKER_9981";
       const opened = await env.host.open({
-        file: env.file,
+        log: logAt(env.file),
         cwd: env.dir,
         model: "hob-faux/m-64k",
         thinking: "off",
@@ -333,7 +334,7 @@ describe("压缩端到端集成（假模型 + 真实 AgentSession）", () => {
     try {
       let callSeq = 0;
       const opened = await env.host.open({
-        file: env.file,
+        log: logAt(env.file),
         cwd: env.dir,
         model: "hob-faux/m-64k",
         thinking: "off",
@@ -373,7 +374,7 @@ describe("压缩端到端集成（假模型 + 真实 AgentSession）", () => {
       opened.session.dispose();
 
       // 重启后重新打开会话文件：投影中仍保留瘦身结果，原始 JSONL 仍保留完整原文
-      const reopened = SessionManager.open(env.file, env.dir, env.dir);
+      const reopened = logAt(env.file).open(env.dir);
       const projectedMessages = buildSessionProjection(reopened.getBranch()).messages;
       const prunedToolMessages = projectedMessages.filter(
         (m) =>
@@ -408,7 +409,7 @@ describe("压缩端到端集成（假模型 + 真实 AgentSession）", () => {
     });
     try {
       const opened = await env.host.open({
-        file: env.file,
+        log: logAt(env.file),
         cwd: env.dir,
         model: "hob-faux/m-64k",
         thinking: "off",
@@ -521,7 +522,7 @@ describe("压缩端到端集成（假模型 + 真实 AgentSession）", () => {
     });
     try {
       const opened = await env.host.open({
-        file: env.file,
+        log: logAt(env.file),
         cwd: env.dir,
         model: "hob-faux/m-256k",
         thinking: "off",

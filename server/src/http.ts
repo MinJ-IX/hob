@@ -1,4 +1,4 @@
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { sanitizeErrorSummary } from "./text.ts";
 import { userError } from "./user-facing.ts";
 import { t } from "../../shared/i18n.ts";
@@ -6,7 +6,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, statSync, write
 import { basename, dirname, extname, join } from "node:path";
 import { findReleaseAsset, readWebVersion } from "./web-release.ts";
 import { Hono, type Context } from "hono";
-import { getCookie, setCookie } from "hono/cookie";
+import { runInUserContext } from "./user-context.ts";
 import { getMimeType } from "hono/utils/mime";
 import { streamSSE } from "hono/streaming";
 import { serveStatic } from "@hono/node-server/serve-static";
@@ -34,6 +34,7 @@ import type {
   UsagePricePatch,
   UsageRange,
 } from "../../shared/types.ts";
+import { CARD_TICKET_PATH, openCardTicket, readCardPage } from "./card-page.ts";
 import { MAX_APP_CARD_ACTION_BODY_BYTES, MAX_CARD_ACTION_BODY_BYTES, MAX_CARD_VALUES_BODY_BYTES } from "./cards.ts";
 import { answerApproval, answerCard, archiveAssistant, retirePluginCards, createFromDraft, dismissDraft, enableAssistantTopics, saveCardValues, updateAssistant } from "./actions.ts";
 import { answerLoginCapture } from "./login-capture.ts";
@@ -44,9 +45,10 @@ import { AppMissingConfigError } from "./app-env.ts";
 import { AppSnapshotMismatchError, cachedAppSnapshotDigest, installMarketApp, rollbackMarketApp, updateMarketApp } from "./app-market.ts";
 import { startAppPublishJob } from "./app-publish.ts";
 import { isGitSourceUrl, OFFICIAL_SOURCE } from "./plugin-sources.ts";
+import { offersPlugin } from "./quota.ts";
 import { appIconTint, isAppIconPreset, isAppIconTint } from "../../shared/app-icons.ts";import { TopicError } from "./assistant-topics.ts";
 import { assistantsUsingFace, spriteForFace } from "./faces.ts";
-import { setPassword, assistantFilesDir } from "./config.ts";
+import { assistantFilesDir } from "./config.ts";
 import { newId } from "./ids.ts";
 import { claudeStatus } from "./claude-status.ts";
 import { NewerBackupVersionError } from "./backup-restore.ts";
@@ -76,7 +78,7 @@ import {
   type DesktopFileUploadResult,
 } from "./desktop-files.ts";
 import { listJobFiles, lookupFile, MAX_TEXT_BYTES, saveUploadBuffer } from "./files.ts";
-import { allowedWorkspaceDirs, CWD_IMMUTABLE, isWorkspaceCwdChanged, PRIMARY_CWD_FORBIDDEN } from "./workspace.ts";
+import { allowedWorkspaceDirs, CWD_IMMUTABLE, isWorkspaceCwdChanged, localCwd, PRIMARY_CWD_FORBIDDEN } from "./workspace.ts";
 import { pluginSeriesIds } from "./avatar-series-registry.ts";
 import type { DesignInput } from "./avatar-design.ts";
 import { exportSeriesPlugin, installPluginZipEntries } from "./avatar-series-plugin.ts";
@@ -93,16 +95,25 @@ import { readZip } from "./zip.ts";
 import { avatarSeriesDirName, canGenerateAvatars, getAvatarSeries } from "../../shared/avatar-series.ts";
 import { thumbnail } from "./thumbs.ts";
 import { pluginToolName } from "./plugin-host.ts";
-import { completePluginOAuth, disconnectPluginOAuth, pendingPluginOAuthId, startPluginOAuth } from "./plugin-oauth.ts";
+import { completePluginOAuth, disconnectPluginOAuth, handBackPluginOAuth, pendingPluginOAuthId, startPluginOAuth } from "./plugin-oauth.ts";
 import type { PluginPatch } from "../../shared/types.ts";
 import { imageConfigured, imageKey } from "./image.ts";
 import { parseSprite } from "../../shared/sprites.ts";
 import { embeddingKey } from "./embedding.ts";
+import { failureReason } from "./failure-reason.ts";
+import { checkDisk, QuotaError, requireOwnKeys } from "./quota.ts";
+import { givenSearch } from "./search.ts";
 import { groupDefaultModelPick, groupModelPick } from "./models.ts";
-import { groupNodeOf, resolveCwd, resolveReplyMode } from "./ownership.ts";
+import { groupNodeOf, nodeOf, resolveCwd, resolveReplyMode } from "./ownership.ts";
+import { CHANNEL_HOOK_PATH } from "./channels/manager.ts";
+import { builtProgram } from "./computers/program.ts";
+import { registerMultiUserRoutes } from "./auth/multi-user.ts";
+import { COMPUTER_PAIR_PATH, registerComputerRoutes } from "./computers/routes.ts";
+import { registerChannelRoutes } from "./channels/routes.ts";
 import { deleteTopicRule, hiddenRules as topicHiddenRules, resetTopicRule, setTopicRule } from "./topic-config.ts";
-import { verifyPassword } from "./password.ts";
-import { forwardedPrefix, requestOrigin } from "./apps.ts";
+import { sessionToken, validCookie } from "./auth/cookie.ts";
+import { isOpenSingleAuthPath, singleAuthRoutes } from "./auth/single.ts";
+import { assertCodeHere, forwardedPrefix, requestOrigin } from "./apps.ts";
 import { webhookError } from "./webhooks.ts";
 import { redactDeep, redactWebhookSecrets } from "../../shared/redact.ts";
 import { replyPlainText } from "simple-intelligent-ui";
@@ -113,6 +124,7 @@ import { readSecrets } from "./secrets.ts";
 import {
   applySettingsPatch,
   deleteDesktopProxyPreset,
+  requireHost,
   SettingsActionError,
   testBackupConnection,
   testDesktopConnection,
@@ -141,45 +153,33 @@ import { deleteSkill } from "./delete-skill.ts";
 import type { SkillImportSource } from "../../shared/skills.ts";
 import { searchHistory } from "./history.ts";
 import { readLoginAuto, removeLoginAuto } from "./login-auto.ts";
+import {
+  deletePassword,
+  exportPasswordsCsv,
+  getPasswordCode,
+  getPasswordSecret,
+  importPasswords,
+  importPasswordsFromPlugin,
+  listPasswords,
+  MAX_IMPORT_ROWS,
+  restorePassword,
+  savePassword,
+} from "./passwords.ts";
 import { credentialUriText, normalizeCredentialUris } from "./uri-match.ts";
 import {
   formatConversationMarkdown,
   itemsToExportMessages,
   safeExportFilename,
 } from "../../shared/export-markdown.ts";
+import { readInside, streamChecked } from "./sandbox/workspace.ts";
+import { sandboxFor } from "./sandbox/index.ts";
 
-export const COOKIE = "hob";
-const THIRTY_DAYS = 30 * 24 * 3600;
 const JOB_STATUSES: JobStatus[] = ["queued", "running", "waiting", "done", "stuck", "failed", "stopped"];
 /** 头像图片的路径：目录名是系列 id 里的「/」换成「__」（插件 id 允许大写、下划线），文件名只认安全字符，不许带路径。 */
 const AVATAR_SERIES_ID = /^[A-Za-z0-9_-]+$/;
 const AVATAR_FILE = /^[A-Za-z0-9-]+\.(?:webp|png|jpe?g)$/
 /** 插件里头像系列的图片：avatars/<系列 id>/<文件>，每段都是安全名字。 */
 const PLUGIN_AVATAR_FILE = /^avatars\/[A-Za-z0-9_-]+\/[A-Za-z0-9-]+\.(?:webp|png|jpe?g)$/
-
-function signature(secret: string, token: string): string {
-  return createHmac("sha256", secret).update(token).digest("hex");
-}
-
-function issueCookie(config: HobRuntime["config"]): string {
-  const token = randomBytes(24).toString("hex");
-  return `${token}.${signature(config.cookieSecret, token)}`;
-}
-
-export function validCookie(config: HobRuntime["config"], value: string | undefined): boolean {
-  if (!value) return false;
-  const dot = value.lastIndexOf(".");
-  if (dot <= 0) return false;
-  const token = value.slice(0, dot);
-  const given = value.slice(dot + 1);
-  const expected = signature(config.cookieSecret, token);
-  if (given.length !== expected.length) return false;
-  try {
-    return timingSafeEqual(Buffer.from(given, "utf8"), Buffer.from(expected, "utf8"));
-  } catch {
-    return false;
-  }
-}
 
 /**
  * 请求的 Origin 不是 Hob 自己的（Host，或反代带的 X-Forwarded-Host）就是跨源。没有 Origin 的（非浏览器请求）不管。
@@ -310,16 +310,74 @@ async function readBoundedMultipartFormData(
   }
 }
 
+/** 插件和市场的图标：地址里没有版本号，一天内用本地的，过了再问。 */
+const ICON_CACHE = "private, max-age=86400, stale-while-revalidate=604800";
+
+/** 网页文件能在浏览器里放多久：文件名带哈希的不会变；网页入口和脚本每次都问；其余的图片、字体放一天。 */
+function webFileCache(path: string, c: Context<any>): void {
+  c.header("cache-control", c.req.path.startsWith("/assets/") ? "public, max-age=31536000, immutable" : /\.(html|js|mjs|webmanifest)$/.test(path) ? "no-cache" : "public, max-age=86400");
+}
+
+/** 网页本身：和登录、和是哪个用户都无关。 */
+export function serveWeb(app: Hono, webDir: string): void {
+  let staticRoot: ReturnType<typeof serveStatic<any>> | undefined;
+  const hasBuiltWeb = async () => {
+    const indexFile = join(webDir, "index.html");
+    if (existsSync(indexFile)) return true;
+    // 首次从真实目录切换成软链接的极短间隙，等一次目录切好
+    if (existsSync(join(dirname(webDir), "web-releases"))) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      return existsSync(indexFile);
+    }
+    return false;
+  };
+  const rootServe = () => (staticRoot ??= serveStatic<any>({ root: webDir, onFound: webFileCache }));
+  // 要接入的电脑来下载连接程序，不用登录：只有这一个固定的文件，里面是公开的源码。每次都来问有没有变，中间的缓存不会给出旧版
+  app.get("/connect.mjs", (c) => {
+    const program = builtProgram(join(webDir, "connect.mjs"));
+    if (!program) return c.text("这台 Hob 还没有构建，没有可以下载的连接程序。请先在 Hob 所在的目录执行 npm run build。\n", 404);
+    const headers = { etag: `"${program.sha256}"`, "cache-control": "no-cache" };
+    if (c.req.header("if-none-match")?.includes(program.sha256)) return c.body(null, 304, headers);
+    return c.body(readFileSync(program.path), 200, { ...headers, "content-type": "text/javascript; charset=utf-8", "x-content-type-options": "nosniff" });
+  });
+  // iOS 添加到主屏幕时还会去根目录要 /apple-touch-icon(-180x180)(-precomposed).png，一律给同一张
+  app.get("/:icon{apple-touch-icon.*\\.png}", async (c, next) => {
+    if (!(await hasBuiltWeb())) return next();
+    return serveStatic({ path: join(webDir, "icons/apple-touch-icon-180.png"), onFound: webFileCache })(c, next);
+  });
+  app.use("*", async (c, next) => {
+    if (!(await hasBuiltWeb())) return next();
+    return rootServe()(c, next);
+  });
+  // 已打开的旧页面按需加载的旧 chunk：当前版本找不到时，从最近保留的 web-releases 目录里找
+  app.get("/assets/*", async (c, next) => {
+    const found = findReleaseAsset(webDir, c.req.path);
+    if (!found) return next();
+    return serveStatic({ path: found, onFound: webFileCache })(c, next);
+  });
+  // 带扩展名的路径找不到就是 404：/favicon.ico、/apple-touch-icon.png 这类请求拿到网页会被当成坏图标
+  app.get("*", async (c, next) => {
+    if (!(await hasBuiltWeb())) return next();
+    return /\.[a-z0-9]+$/i.test(c.req.path) ? c.notFound() : next();
+  });
+  app.get("*", async (c, next) => {
+    if (!(await hasBuiltWeb())) return next();
+    return serveStatic({ path: join(webDir, "index.html"), onFound: webFileCache })(c, next);
+  });
+}
+
 export function createApp(runtime: HobRuntime, options: { webDir?: string; home: string; shutdownSignal?: AbortSignal }): Hono {
-  const { store, bus, router, jobs, routines, config } = runtime;
+  const { store, bus, router, jobs, routines } = runtime;
   const settingsCtx: SettingsAreaContext = { runtime, home: options.home, releaseSessions: () => router.releaseSessions() };
   const settingsErr = (c: Context, error: unknown, fallback = 400) => {
     const status = error instanceof SettingsActionError ? error.status : fallback;
-    return c.json({ error: sanitizeErrorSummary(error, { fallback: "操作失败，请稍后重试。" }) }, status as 400);
+    const code = error instanceof SettingsActionError ? error.code : undefined;
+    return c.json({ error: sanitizeErrorSummary(error, { fallback: "操作失败，请稍后重试。" }), ...(code ? { code } : {}) }, status as 400);
   };
   const app = new Hono();
   // 动态卡片外链图的内存代理缓存：最多 200 张、单图超 2MB 不缓存（在 feed-image-proxy 里判断），重启即清，不写磁盘
   const feedImageCache = new LRUCache<string, { body: Uint8Array; contentType?: string }>(200);
+  app.use("*", (_c, next) => runInUserContext(runtime.context, next));
   app.use("*", async (c, next) => {
     await next();
     if (c.res.status < 400 || !c.res.headers.get("content-type")?.includes("application/json")) return;
@@ -330,13 +388,13 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     c.res = localized;
   });
   // ponytail: 每次取文件都扫一遍 job.json（几十上百个），慢了再缓存
-  const workDirs = () => [...new Set([...store.jobs().flatMap((job) => (job.cwd ? [job.cwd] : [])), ...allowedWorkspaceDirs(store)])];
+  const workDirs = () => [...new Set([...store.jobs().flatMap((job) => (localCwd(job.cwd) ?? [])), ...allowedWorkspaceDirs(store)])];
 
   // 管理接口跟随本次请求的外部地址。固定公网地址与助手工具在同一处处理。
   const webhookBase = (c: Context): string => {
     const origin = requestOrigin(c.req.raw);
     const prefix = forwardedPrefix(c.req.header("x-forwarded-prefix"));
-    return runtime.webhooks.baseUrl(origin ? `${origin.origin}${prefix}` : `http://${config.host}:${config.port}`);
+    return runtime.webhooks.baseUrl(origin ? `${origin.origin}${prefix}` : `http://${runtime.config.host}:${runtime.config.port}`);
   };
   // 发送方给的去重 id：几个常见的头都认；都没带就让引擎自己生成
   const deliveryIdOf = (c: Context): string | undefined =>
@@ -346,7 +404,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     if (!["GET", "HEAD", "OPTIONS"].includes(c.req.method) && crossOrigin(c.req.header("origin"), [c.req.header("x-forwarded-host"), c.req.header("host")])) {
       return c.json({ error: "这个请求来自别的网站，Hob 不接受" }, 403);
     }
-    if (c.req.path === "/api/login") return next();
+    if (isOpenSingleAuthPath(c.req.path)) return next();
     // 仅放行入站 POST /api/webhooks/in/:endpointId（不放行非 POST 及 /rotate、/test 等管理路径）
     if (
       c.req.method === "POST" &&
@@ -354,33 +412,16 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
       c.req.path !== `${WEBHOOK_PATH_PREFIX}/rotate` &&
       c.req.path !== `${WEBHOOK_PATH_PREFIX}/test`
     ) return next();
-    if (!validCookie(config, getCookie(c, COOKIE))) return c.json({ error: "未登录" }, 401);
+    if (c.req.path.startsWith(CARD_TICKET_PATH) || c.req.path.startsWith(CHANNEL_HOOK_PATH)) return next();
+    if (c.req.method === "POST" && c.req.path === COMPUTER_PAIR_PATH) return next();
+    if (!validCookie(runtime.config, sessionToken(c.req.header("cookie"), c.req.header("authorization")))) return handBackPluginOAuth(c.req.raw) ?? c.json({ error: "未登录" }, 401);
     return next();
   });
 
-  app.post("/api/login", async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as { password?: string };
-    if (!verifyPassword(runtime.config.passwordHash, body.password ?? "")) {
-      return c.json({ error: "密码不正确" }, 401);
-    }
-    setCookie(c, COOKIE, issueCookie(config), {
-      httpOnly: true,
-      sameSite: "Lax",
-      path: "/",
-      maxAge: THIRTY_DAYS,
-    });
-    return c.json({ ok: true });
-  });
-
-  app.post("/api/logout", (c) => {
-    setCookie(c, COOKIE, "", { httpOnly: true, sameSite: "Lax", path: "/", maxAge: 0 });
-    return c.json({ ok: true });
-  });
-
-  app.get("/api/me", (c) => c.json({ ok: true }));
+  singleAuthRoutes(app, runtime, options.home);
 
   app.get("/api/bootstrap", (c) => {
-    const version = webDir ? readWebVersion(webDir) : undefined;
+    const version = options.webDir ? readWebVersion(options.webDir) : undefined;
     return c.json({ ...router.bootstrap(), ...(version ? { webVersion: version } : {}) });
   });
 
@@ -459,6 +500,11 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
       "cache-control": "private, max-age=86400",
     });
   });
+  app.get("/api/feed/:id/cover", async (c) => {
+    const cover = await runtime.feed.cover(c.req.param("id"));
+    if (!cover) return c.json({ error: "没有取到这张图片" }, 404);
+    return c.body(new Uint8Array(cover.data), 200, { "x-content-type-options": "nosniff", "content-type": cover.mime, "cache-control": "private, max-age=604800" });
+  });
   // 动态页与右栏「正在关注」：按助手分组列出、取消关注与撤销放回原位
   app.get("/api/feed/watch", (c) => c.json(runtime.feed.watchView()));
   app.delete("/api/feed/watch/:assistantId/:id", (c) => {
@@ -513,7 +559,10 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     }
   });
 
-  app.get("/api/desktop", (c) => c.json({ ...runtime.desktop.view(), ...runtime.desktopScreens.desktopVersionState() }));
+  app.get("/api/desktop", async (c) => {
+    const { managed, ...view } = runtime.desktop.clientView(), state = await runtime.desktop.state();
+    return c.json({ ...view, ...(managed ? { managed: { ...managed, ...state } } : {}), ...runtime.desktopScreens.desktopVersionState() });
+  });
   app.put("/api/desktop", async (c) => {
     if (runtime.desktop.deployed) return c.json({ error: "云桌面由部署配置，不能在此修改。" }, 403);
     const body = await c.req.json().catch(() => ({})) as { revision?: unknown; url?: unknown; enabled?: unknown; token?: unknown; defaultProxyPresetId?: unknown };
@@ -644,7 +693,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
       catalog: runtime.desktopScreens.catalog(),
       agentActivity: desktopAgentSnapshot(runtime),
       users: desktopScreenUsers(runtime),
-      connected: runtime.desktopEvents.connected,
+      connected: runtime.desktopEvents.reachable,
       ...(maxScreens !== undefined ? { maxScreens } : {}),
       ...(capabilities !== undefined ? { capabilities } : {}),
     });
@@ -787,6 +836,30 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
         effectiveTiming: result.effectiveTiming,
         ...(result.restartError ? { restartError: result.restartError } : {}),
       });
+    } catch (error) {
+      return desktopErr(c, error, 502);
+    }
+  });
+  app.post("/api/desktop/screens/:id/promote", async (c) => {
+    const id = c.req.param("id");
+    if (!SCREEN_ID_RE.test(id)) return c.json({ error: "屏幕 id 无效。" }, 400);
+    const parsed = await c.req.json().catch(() => null);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return c.json({ error: "请求体须为 JSON 对象。" }, 400);
+    }
+    const body = parsed as Record<string, unknown>;
+    if (typeof body.name !== "string" || !body.name.trim()) {
+      return c.json({ error: "长期屏幕名称须为 1–40 字。" }, 400);
+    }
+    if (body.purpose !== undefined && body.purpose !== null && typeof body.purpose !== "string") {
+      return c.json({ error: "purpose 须为字符串或 null。" }, 400);
+    }
+    try {
+      const screen = await runtime.desktopScreens.promoteScreen(id, {
+        name: body.name,
+        ...(body.purpose !== undefined ? { purpose: body.purpose as string | null } : {}),
+      });
+      return c.json({ ok: true, screen });
     } catch (error) {
       return desktopErr(c, error, 502);
     }
@@ -1077,6 +1150,11 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
   });
   app.post("/api/desktop/test", async (c) => c.json(await testDesktopConnection(settingsCtx)));
 
+  // 备份目标能填机器上的任意目录，SSH 也从这台机器连出去：几个人共用的服务器由管理员统一备份
+  app.use("/api/backup/*", async (c, next) => {
+    try { requireHost(options.home); } catch (error) { return settingsErr(c, error); }
+    return next();
+  });
   app.get("/api/backup", (c) => c.json(runtime.backup.view()));
   app.put("/api/backup", async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as Partial<BackupSaveBody>;
@@ -1249,19 +1327,23 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
       ...runtime.avatarSeries.list().filter((series) => series.origin?.source === "plugin" && series.origin.pluginId === id).map((series) => ({ id: series.id, name: series.name, errors: [] as string[] })),
       ...runtime.avatarSeries.errorsList().filter((error) => error.source === "plugin" && error.pluginId === id).map((error) => ({ id: error.id, name: error.name ?? error.id, errors: error.errors })),
     ];
+    // 钩子的处理程序不列在工具里，列在「自动运行」里（声明了 alsoTool 的两处都列）
+    const hookOnly = runtime.plugins.hooks.hookOnlyTools(id);
+    const hooks = runtime.plugins.hooks.view(id);
     return {
       ...view,
       credentialRoles,
       ...(supportsPasskeys ? { supportsPasskeys: true } : {}),
       ...(login ? { login } : {}),
       ...(avatarSeries.length ? { avatarSeries } : {}),
+      ...(hooks.length ? { hooks } : {}),
       skills: runtime.plugins.store.skills(id),
       autoLogins: readLoginAuto(options.home).filter((entry) => entry.provider === id),
-      services: services.map(({ login: _login, ...service }) => ({ ...service, tools: service.tools.filter(tool => !appOnly(tool)).map(tool => ({ ...tool, toolName: pluginToolName(id, tool.name), enabled: view.plugin.tools[tool.name]?.enabled !== false })) })),
+      services: services.map(({ login: _login, ...service }) => ({ ...service, tools: service.tools.filter(tool => !appOnly(tool) && !hookOnly.has(`${service.name}/${tool.name}`)).map(tool => ({ ...tool, toolName: pluginToolName(id, tool.name), enabled: view.plugin.tools[tool.name]?.enabled !== false })) })),
       ...(hasDeclaredProviders ? { providers, providerHost: runtime.providerPlugins.hostStatus() } : {}),
     };
   };
-  const pluginError = (error: unknown) => error instanceof Error ? error.message : String(error);
+  const pluginError = failureReason;
   /** 插件装了、卸了、更新了：登记表重读一遍；当前用的系列不在了就退回火苗。 */
   const refreshAvatarSeries = () => {
     runtime.avatarSeries.refresh();
@@ -1276,7 +1358,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     try {
       const icon = runtime.plugins.store.icon(c.req.param("id"), c.req.query("source"));
       if (!icon) return c.notFound();
-      return new Response(new Uint8Array(icon.content), { headers: { "Content-Type": icon.type, "X-Content-Type-Options": "nosniff" } });
+      return new Response(new Uint8Array(icon.content), { headers: { "Content-Type": icon.type, "X-Content-Type-Options": "nosniff", "Cache-Control": ICON_CACHE } });
     } catch { return c.notFound(); }
   });
   app.get("/api/plugins/:id/logins", async c => {
@@ -1307,6 +1389,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
       if (!provider) throw new Error("这个插件没有可用的密码读取工具");
       // 通行密钥的私钥只在 Hob 出示通行密钥时经过内存，界面不看它
       const { passkeys: _passkeys, ...secret } = await runtime.plugins.callCredential(provider, { id: body.id });
+      c.header("cache-control", "no-store");
       return c.json(secret);
     } catch (error) { return c.json({ error: pluginError(error) }, 400); }
   });
@@ -1335,6 +1418,120 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
       await runtime.plugins.callCredential(provider, { id: c.req.param("loginId") });
       return c.json({ ok: true });
     } catch (error) { return c.json({ error: pluginError(error) }, 400); }
+  });
+
+  // 设置 → 密码（自带密码库）：直接读写数据库中的 system/passwords.json
+  const parsePasswordInput = (raw: unknown, allowId: boolean): { id?: string; name: string; uris: string[]; username: string; password: string; folder?: string; totp?: string; notes?: string } => {
+    const body = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : null;
+    if (!body || typeof body.name !== "string" || !Array.isArray(body.uris) || body.uris.some((uri) => typeof uri !== "string") || typeof body.username !== "string" || typeof body.password !== "string") {
+      throw new Error("登录信息格式无效");
+    }
+    if (allowId && body.id !== undefined && typeof body.id !== "string") throw new Error("登录 id 无效");
+    if (body.folder !== undefined && typeof body.folder !== "string") throw new Error("文件夹无效");
+    if (body.totp !== undefined && typeof body.totp !== "string") throw new Error("两步验证密钥无效");
+    if (body.notes !== undefined && typeof body.notes !== "string") throw new Error("备注无效");
+    return {
+      ...(allowId && typeof body.id === "string" && body.id ? { id: body.id } : {}),
+      name: body.name,
+      uris: body.uris as string[],
+      username: body.username,
+      password: body.password,
+      ...(body.folder !== undefined ? { folder: body.folder } : {}),
+      ...(body.totp !== undefined ? { totp: body.totp } : {}),
+      ...(body.notes !== undefined ? { notes: body.notes } : {}),
+    };
+  };
+
+  app.get("/api/passwords", async (c) => {
+    try {
+      return c.json(await listPasswords(options.home));
+    } catch (error) {
+      return c.json({ error: pluginError(error) }, 400);
+    }
+  });
+  app.get("/api/passwords/export", async (c) => {
+    try {
+      const csv = await exportPasswordsCsv(options.home);
+      return new Response(csv, {
+        headers: {
+          "Content-Type": "text/csv; charset=utf-8",
+          "Content-Disposition": 'attachment; filename="hob-passwords.csv"',
+          "Cache-Control": "no-store",
+        },
+      });
+    } catch (error) {
+      return c.json({ error: pluginError(error) }, 400);
+    }
+  });
+  app.post("/api/passwords", async (c) => {
+    try {
+      const input = parsePasswordInput(await c.req.json().catch(() => null), true);
+      const saved = await savePassword(options.home, input);
+      return c.json({ id: saved.id });
+    } catch (error) {
+      return c.json({ error: pluginError(error) }, 400);
+    }
+  });
+  app.post("/api/passwords/import", async (c) => {
+    try {
+      const body = await c.req.json().catch(() => null) as { rows?: unknown } | null;
+      if (!body || !Array.isArray(body.rows)) throw new Error("导入数据格式无效");
+      if (body.rows.length > MAX_IMPORT_ROWS) throw new Error(`一次最多导入 ${MAX_IMPORT_ROWS} 条登录`);
+      const rows = body.rows.map((row, index) => {
+        try {
+          return parsePasswordInput(row, false);
+        } catch (err) {
+          throw new Error(`第 ${index + 1} 条：${err instanceof Error ? err.message : "格式无效"}`);
+        }
+      });
+      return c.json(await importPasswords(options.home, rows));
+    } catch (error) {
+      return c.json({ error: pluginError(error) }, 400);
+    }
+  });
+  app.post("/api/passwords/import/:pluginId", async (c) => {
+    try {
+      const pluginId = c.req.param("pluginId");
+      const result = await importPasswordsFromPlugin(options.home, runtime.plugins, pluginId);
+      return c.json(result);
+    } catch (error) {
+      return c.json({ error: pluginError(error) }, 400);
+    }
+  });
+  app.post("/api/passwords/:id/secret", async (c) => {
+    try {
+      const secret = await getPasswordSecret(options.home, c.req.param("id"));
+      c.header("cache-control", "no-store");
+      return c.json(secret);
+    } catch (error) {
+      return c.json({ error: pluginError(error) }, 400);
+    }
+  });
+  app.post("/api/passwords/:id/code", async (c) => {
+    try {
+      const code = await getPasswordCode(options.home, c.req.param("id"));
+      c.header("cache-control", "no-store");
+      return c.json(code);
+    } catch (error) {
+      return c.json({ error: pluginError(error) }, 400);
+    }
+  });
+  app.delete("/api/passwords/:id", async (c) => {
+    try {
+      const forever = c.req.query("forever") === "1" || c.req.query("forever") === "true";
+      await deletePassword(options.home, c.req.param("id"), { forever });
+      return c.json({ ok: true });
+    } catch (error) {
+      return c.json({ error: pluginError(error) }, 400);
+    }
+  });
+  app.post("/api/passwords/:id/restore", async (c) => {
+    try {
+      await restorePassword(options.home, c.req.param("id"));
+      return c.json({ ok: true });
+    } catch (error) {
+      return c.json({ error: pluginError(error) }, 400);
+    }
   });
   app.get("/api/plugins/catalog", async (c) => {
     try {
@@ -1374,7 +1571,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
           ...(source.error ? { error: userError(source.error) } : {}),
           refreshing: store.sources.isRefreshing(source.id),
         })),
-        plugins: store.catalog().map(({ path: _path, ...p }) => ({ ...p, ...(p.error ? { error: userError(p.error) } : {}), installed: installed.some(item => item.id === p.id && item.source === p.source) })),
+        plugins: store.catalog().filter(p => p.error || offersPlugin(options.home, p.manifest)).map(({ path: _path, ...p }) => ({ ...p, ...(p.error ? { error: userError(p.error) } : {}), installed: installed.some(item => item.id === p.id && item.source === p.source) })),
         apps,
       });
     } catch (error) { return c.json({ error: pluginError(error) }, 500); }
@@ -1387,6 +1584,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
         headers: {
           "Content-Type": icon.type,
           "X-Content-Type-Options": "nosniff",
+          "Cache-Control": ICON_CACHE,
           "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
         },
       });
@@ -1397,6 +1595,8 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
   app.post("/api/plugins/sources", async c => {
     const body = await c.req.json().catch(() => null) as { url?: unknown } | null;
     try {
+      // 几个人共用的服务器上，插件从哪里来由管理员定
+      requireHost(options.home);
       if (typeof body?.url !== "string") throw new Error("插件源地址无效");
       return c.json(await runtime.plugins.store.sources.add(body.url));
     } catch (error) { return c.json({ error: pluginError(error) }, 400); }
@@ -1443,7 +1643,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     let staged: string | undefined;
     try {
       const body = await c.req.json().catch(() => ({})) as { source?: string };
-      staged = runtime.plugins.store.prepareProviderDirectory(id, false, body.source);
+      staged = await runtime.plugins.store.prepareProviderDirectory(id, false, body.source);
       await runtime.providerPlugins.installPluginProviders(id, staged);
       runtime.plugins.store.install(id, false, false, body.source, staged);
       refreshAvatarSeries();
@@ -1482,7 +1682,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     const id = c.req.param("id");
     let staged: string | undefined;
     try {
-      staged = runtime.plugins.store.prepareProviderDirectory(id, true);
+      staged = await runtime.plugins.store.prepareProviderDirectory(id, true);
       await runtime.providerPlugins.installPluginProviders(id, staged);
       const before = runtime.plugins.store.list().find(plugin => plugin.id === id)?.version;
       if (runtime.plugins.store.install(id, true, false, undefined, staged).version !== before) retirePluginCards(runtime, id);
@@ -1857,6 +2057,17 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     }
   });
 
+  // 管理员没让用自己的 Key 的：这几处只能看。填了也不会生效（SettingsStore.get），在这里拦下是为了说清楚原因
+  for (const path of ["/api/providers/*", "/api/search/*", "/api/image/*", "/api/knowledge/embedding/*"]) app.use(path, async (c, next) => {
+    if (c.req.method !== "GET") try { requireOwnKeys(options.home); } catch (error) { return c.json({ error: (error as Error).message, code: "forbidden.own_keys" }, 403); }
+    return next();
+  });
+  // 把记忆接到别处的服务（下面这些子路径都是）：几个人共用的服务器由管理员定。只在本地记忆和关闭之间换不受限
+  app.use("/api/memory/*", async (c, next) => {
+    if (c.req.method !== "GET" && c.req.path !== "/api/memory") try { requireHost(options.home); } catch (error) { return settingsErr(c, error); }
+    return next();
+  });
+
   // 设置 → 服务商：列表（Key 只报配没配）、引擎自带的服务商目录、整份设置
   app.get("/api/providers/claude-status", async (c) => c.json(await claudeStatus(runtime.home, runtime.settings.settings.claude?.executable || undefined)));
   app.get("/api/claude", async (c) => {
@@ -1987,7 +2198,8 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     releaseSessions: () => router.releaseSessions(),
   });
 
-  app.get("/api/search", (c) => {
+  app.get("/api/search", async (c) => {
+    const provided = givenSearch(options.home);
     const keys = readSecrets(options.home);
     const modelProviders = runtime.settings.settings.providers;
     return c.json({
@@ -1995,6 +2207,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
         p.name === "openai"
           ? { ...p, ...inspectOpenAISearchStatus(p, modelProviders, keys) }
           : { ...p, keyConfigured: Boolean(keys[`search:${p.name}`]) }),
+      ...(provided ? { given: (await provided.today?.()) ?? {} } : {}),
     });
   });
 
@@ -2134,7 +2347,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     const face = runtime.faces.face(id);
     if (!face) return c.json({ error: t("没有这个头像。") }, 404);
     const users = assistantsUsingFace(store.assistants(), id);
-    if (users.length) return c.json({ error: t("还有 {n} 个助手在用这个头像，先给它们换一个再删。", { n: users.length }) }, 400);
+    if (users.length) return c.json({ error: t("仍有 {n} 个助手使用此头像，请先更换再删除。", { n: users.length }) }, 400);
     runtime.avatars.removeForFace(id);
     runtime.faces.remove(id);
     runtime.bus.emit({ type: "faces", faces: [...runtime.faces.list()] });
@@ -2220,6 +2433,20 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     return c.json(runtime.push.view());
   });
 
+  // iOS 应用的实时活动：挂在已订阅的那台设备上
+  app.put("/api/push/live", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { endpoint?: unknown; start?: unknown; update?: unknown };
+    if (typeof body.endpoint !== "string" || !body.endpoint) return c.json({ error: "缺 endpoint" }, 400);
+    const valid = (v: unknown): v is string | null | undefined => v === undefined || v === null || (typeof v === "string" && v !== "");
+    if (!valid(body.start) || !valid(body.update)) return c.json({ error: "start、update 要是地址或 null" }, 400);
+    try {
+      if (!runtime.push.registerLive(body.endpoint, { start: body.start, update: body.update })) return c.json({ error: "这台设备尚未订阅推送" }, 404);
+    } catch (error) {
+      return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+    }
+    return c.json({ ok: true });
+  });
+
   app.post("/api/push/test", async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as { endpoint?: unknown };
     const endpoint = typeof body.endpoint === "string" && body.endpoint ? body.endpoint : undefined;
@@ -2235,17 +2462,6 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     if (typeof body.clientId !== "string" || !body.clientId) return c.json({ error: "缺 clientId" }, 400);
     const target = body.target === undefined ? undefined : typeof body.target === "string" ? body.target : null;
     runtime.push.setVisibility(body.clientId, body.visible === true, target);
-    return c.json({ ok: true });
-  });
-
-  app.post("/api/password", async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as { old?: string; new?: string };
-    if (!verifyPassword(runtime.config.passwordHash, body.old ?? "")) {
-      return c.json({ error: "旧密码不正确" }, 403);
-    }
-    const next = (body.new ?? "").trim();
-    if (next.length < 4) return c.json({ error: "新密码至少 4 位" }, 400);
-    runtime.config = setPassword(options.home, runtime.config, next);
     return c.json({ ok: true });
   });
 
@@ -2433,6 +2649,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     const text = (body.text ?? "").trim();
     // 和 Telegram 一样，只发图片 / 文件不写字也行
     if (!text && !body.files?.length) return c.json({ error: "消息内容为空" }, 400);
+    runtime.channels.onWeb({ kind: "assistant", assistantId: id });
     const item = await router.send(id, {
       text,
       ...(body.quote ? { quote: body.quote } : {}),
@@ -2464,6 +2681,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
 
   app.post("/api/assistants/:id/read", (c) => {
     router.read(c.req.param("id"));
+    runtime.channels.outbox.seenOnWeb({ kind: "assistant", assistantId: c.req.param("id") });
     return c.json({ ok: true });
   });
 
@@ -2530,7 +2748,12 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
       files?: unknown;
     };
     try {
-      const result = await runtime.assistantTopics.create(c.req.param("id"), body);
+      const aid = c.req.param("id");
+      const result = await runtime.assistantTopics.create(aid, {
+        ...body,
+        via: undefined,
+        beforeSend: (topicId) => runtime.channels.onWeb({ kind: "assistantTopic", assistantId: aid, topicId }),
+      });
       return c.json(result, 201);
     } catch (error) {
       return topicErr(c, error);
@@ -2610,6 +2833,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
       if (quote !== undefined && (typeof quote?.itemId !== "string" || typeof quote?.text !== "string")) {
         return c.json({ error: "引用的消息无效：要 itemId 和 text" }, 400);
       }
+      runtime.channels.onWeb({ kind: "assistantTopic", assistantId: id, topicId: tid });
       const item = await router.send(
         id,
         {
@@ -2631,6 +2855,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     try {
       runtime.assistantTopics.requireTopic(id, tid);
       router.read(id, { topicId: tid });
+      runtime.channels.outbox.seenOnWeb({ kind: "assistantTopic", assistantId: id, topicId: tid });
       return c.json({ ok: true });
     } catch (error) {
       return topicErr(c, error);
@@ -2816,6 +3041,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
   app.post("/api/groups", async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
     try {
+      await runtime.computers.checkCwd(body?.cwd);
       return c.json(runtime.groups.create(body), 201);
     } catch (error) {
       return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
@@ -2965,6 +3191,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     if (!store.group(id)) return c.json({ error: "群不存在" }, 404);
     const body = (await c.req.json().catch(() => ({}))) as { title?: unknown; cwd?: unknown };
     try {
+      await runtime.computers.checkCwd(body.cwd);
       return c.json(runtime.groups.createTopic(id, body.title, "user", body.cwd !== undefined ? { cwd: body.cwd } : undefined), 201);
     } catch (error) {
       return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
@@ -3045,6 +3272,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     const quote = body.quote as { itemId?: unknown; text?: unknown } | undefined;
     if (quote !== undefined && (typeof quote?.itemId !== "string" || typeof quote?.text !== "string")) return c.json({ error: "引用的消息无效：要 itemId 和 text" }, 400);
     try {
+      runtime.channels.onWeb(groupNodeOf(group));
       const item = await runtime.groups.send(id, {
         text,
         ...(quote ? { quote: { itemId: quote.itemId as string, text: quote.text as string } } : {}),
@@ -3060,6 +3288,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     const id = c.req.param("id");
     if (!store.group(id)) return c.json({ error: "群不存在" }, 404);
     runtime.groups.read(id);
+    runtime.channels.outbox.seenOnWeb(nodeOf("", { groupId: id }, runtime.store));
     return c.json({ ok: true });
   });
 
@@ -3093,6 +3322,8 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     const body = (await c.req.json().catch(() => ({}))) as AnswerApprovalBody;
     // 多问题卡只带 answers（没写补充说明）也算答了；登录卡的「我自己登录」单独一个标记
     if (body.key === undefined && body.text === undefined && body.candidateId === undefined && body.folder === undefined && !body.self && !body.answers?.length) return c.json({ error: "缺答案：key、text、answers 至少给一个" }, 400);
+    const approval = runtime.store.approval(c.req.param("id"));
+    if (approval) runtime.channels.onWeb(nodeOf(approval.assistantId, approval, runtime.store));
     const result = await answerApproval(runtime, c.req.param("id"), {
       ...(body.key !== undefined ? { key: body.key } : {}),
       ...(body.candidateId !== undefined ? { candidateId: body.candidateId } : {}),
@@ -3120,8 +3351,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     return c.json(result.body as Record<string, unknown>, result.status as 200);
   });
 
-  app.post("/api/cards/:id", async (c) => {
-    const cardId = c.req.param("id");
+  const postCard = async (c: Context, cardId: string) => {
     const existing = store.card(cardId);
     const maxBodyBytes = existing?.appInstall || existing?.appEnv
       ? MAX_APP_CARD_ACTION_BODY_BYTES
@@ -3146,9 +3376,9 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     }
     const result = await answerCard(runtime, cardId, body);
     return c.json(result.body as Record<string, unknown>, result.status as 200);
-  });
+  };
 
-  app.patch("/api/cards/:id/values", async (c) => {
+  const patchCard = async (c: Context, cardId: string) => {
     const contentLength = Number(c.req.header("content-length") ?? "");
     if (Number.isFinite(contentLength) && contentLength > MAX_CARD_VALUES_BODY_BYTES) {
       return c.json({ error: `卡片存值请求不能超过 ${MAX_CARD_VALUES_BODY_BYTES} 字节` }, 413);
@@ -3167,9 +3397,33 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     } catch {
       return c.json({ error: "卡片存值请求不是有效的 JSON" }, 400);
     }
-    const result = saveCardValues(runtime, c.req.param("id"), body);
+    const result = saveCardValues(runtime, cardId, body);
     return c.json(result.body as Record<string, unknown>, result.status as 200);
+  };
+
+  app.post("/api/cards/:id", (c) => {
+    const card = runtime.store.card(c.req.param("id"));
+    if (card) runtime.channels.onWeb(nodeOf(card.owner.assistantId, card, runtime.store));
+    return postCard(c, c.req.param("id"));
   });
+  app.patch("/api/cards/:id/values", (c) => patchCard(c, c.req.param("id")));
+
+  // 单张卡的网页（/card.html）：登录了按 id 或消息位置取；聊天软件里的链接带票，票只管那一张
+  app.get("/api/cards", (c) => {
+    const page = readCardPage(runtime, new URL(c.req.url).searchParams);
+    return page ? c.json(page) : c.json({ error: t("卡片不存在") }, 404);
+  });
+  const ticketed = (act: (c: Context, cardId: string) => Promise<Response>) => async (c: Context) => {
+    const page = openCardTicket(runtime, c.req.param("ticket") ?? "");
+    if (!page) return c.json({ error: t("链接已过期，请返回聊天重新打开。") }, 410);
+    return page.record ? act(c, page.record.id) : c.json({ error: t("卡片不存在") }, 404);
+  };
+  app.get(`${CARD_TICKET_PATH}:ticket`, (c) => {
+    const page = openCardTicket(runtime, c.req.param("ticket"));
+    return page ? c.json(page) : c.json({ error: t("链接已过期，请返回聊天重新打开。") }, 410);
+  });
+  app.post(`${CARD_TICKET_PATH}:ticket`, ticketed(postCard));
+  app.patch(`${CARD_TICKET_PATH}:ticket`, ticketed(patchCard));
 
   app.post("/api/drafts/:id/create", async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as { topics?: unknown };
@@ -3393,6 +3647,25 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     }
   });
 
+  registerChannelRoutes(app, runtime);
+  registerComputerRoutes(app, runtime);
+
+  // 远程访问（Tailscale serve / funnel）：多用户服务器上由管理员在启动配置里定死，不开放此接口
+  app.get("/api/remote-access", async (c) => {
+    if (runtime.config.multiUser) return c.json({ error: t("多用户模式不支持远程访问设置。") }, 404);
+    return c.json(await runtime.tailscale.view());
+  });
+  app.put("/api/remote-access", async (c) => {
+    if (runtime.config.multiUser) return c.json({ error: t("多用户模式不支持远程访问设置。") }, 404);
+    const body = (await c.req.json().catch(() => null)) as { mode?: unknown } | null;
+    const mode = body?.mode;
+    if (mode !== "off" && mode !== "serve" && mode !== "funnel") {
+      return c.json({ error: t("远程访问模式无效，请填 off、serve 或 funnel。") }, 400);
+    }
+    return c.json(await runtime.tailscale.setMode(mode));
+  });
+  registerMultiUserRoutes(app, runtime);
+
   app.post("/api/routines/:id/run", async (c) => {
     try {
       const result = await routines.runNow(c.req.param("id"));
@@ -3549,6 +3822,8 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     const body = await c.req.parseBody({ all: true });
     const saved: { path: string; name: string }[] = [];
     const values = Object.values(body).flatMap((value) => (Array.isArray(value) ? value : [value]));
+    try { checkDisk(options.home, values.reduce((sum, value) => sum + (value instanceof File ? value.size : 0), 0)); }
+    catch (error) { if (error instanceof QuotaError) return c.json({ error: error.message, code: error.code, limit: error.limit }, 402); throw error; }
     for (const value of values) {
       if (!(value instanceof File)) continue;
       saved.push(saveUploadBuffer(uploads, value.name, Buffer.from(await value.arrayBuffer())));
@@ -3582,9 +3857,8 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
       if (thumb) return c.body(new Uint8Array(thumb.data), 200, { ...nosniff, "content-type": thumb.mime, "cache-control": "private, max-age=604800" });
     }
     // 文本只拉 1 MB：预览面板对超大文件只显示前 1 MB，剩下的走下载
-    const whole = readFileSync(info.path);
-    const body = info.text && c.req.query("truncate") === "1" ? whole.subarray(0, MAX_TEXT_BYTES) : whole;
-    return c.body(new Uint8Array(body), 200, headers);
+    const { size, body } = streamChecked(info.path, info.text && c.req.query("truncate") === "1" ? MAX_TEXT_BYTES : undefined);
+    return c.body(body, 200, { ...headers, "content-length": String(size) });
   });
 
   // 预览面板要的元数据：大小、修改时间、类型、是不是文本
@@ -3612,7 +3886,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     const job = store.job(c.req.param("id"));
     if (!job) return c.json({ error: "任务不存在" }, 404);
     try {
-      return c.json(listJobFiles(job.cwd ?? store.workDirPath(job.id, job.assistantId), c.req.query("path")));
+      return c.json(listJobFiles(options.home, localCwd(job.cwd) ?? store.workDirPath(job.id, job.assistantId), c.req.query("path")));
     } catch (error) {
       return c.json({ error: error instanceof Error ? error.message : "无法读取工作目录" }, 400);
     }
@@ -3713,7 +3987,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     if (!rec) return c.json({ error: "应用不存在" }, 404);
     const file = runtime.apps.iconFile(rec);
     if (!file) return c.json({ error: "这个应用没有图片图标" }, 404, { "cache-control": "no-store" });
-    return c.body(readFileSync(file), 200, {
+    return c.body(new Uint8Array(readInside(options.home, file)), 200, {
       "content-type": getMimeType(file) ?? "application/octet-stream",
       "cache-control": "private, max-age=31536000, immutable",
       "x-content-type-options": "nosniff",
@@ -3811,15 +4085,20 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     }
   });
   // 把一个应用导出成可以发给别人、对方导入就能用的 zip（密钥扫描命中会拦下并写清原因）
-  app.get("/api/apps/:id/export", (c) => {
+  app.get("/api/apps/:id/export", async (c) => {
     const rec = appOrNotFound(c);
     if (!rec) return c.json({ error: "应用不存在" }, 404);
+    // 服务器版：先由容器把代码整份送出来，查的和打包的是同一份
+    const sandbox = sandboxFor(options.home);
+    const copy = join(options.home, "cache", `export-${randomUUID()}`);
     try {
-      const { filename, zip } = exportAppZip(runtime, rec.id);
+      assertCodeHere(rec);
+      if (sandbox.kind === "container") await sandbox.copyOut(rec.dir, copy, [".git", "node_modules", ".venv", "__pycache__"]);
+      const { filename, zip } = exportAppZip(runtime, sandbox.kind === "container" ? { ...rec, dir: copy, ...(rec.command ? { command: rec.command.replaceAll(rec.dir, copy) } : {}) } : rec);
       return new Response(zip as unknown as BodyInit, { status: 200, headers: { "content-type": "application/zip", "content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(filename)}` } });
     } catch (error) {
       return c.json({ error: userError(error instanceof Error ? error.message : String(error)) }, 400);
-    }
+    } finally { rmSync(copy, { recursive: true, force: true }); }
   });
   // 确认安装本地上传的应用：核对暂存快照后走市场安装的同一条路径
   app.post("/api/apps/install-local", async (c) => {
@@ -3886,6 +4165,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     // 页面在连接上带自己的 clientId：连接断了就把这台设备的可见性清掉
     const clientId = c.req.query("clientId") ?? "";
     const shutdownSignal = options.shutdownSignal;
+    const token = sessionToken(c.req.header("cookie"), c.req.header("authorization"));
     return streamSSE(c, async (stream) => {
       if (shutdownSignal?.aborted) return;
       await stream.write(": ok\n\n");
@@ -3894,6 +4174,8 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
         void stream.writeSSE({ data: JSON.stringify(redactDeep(event)) }).catch(() => undefined);
       });
       const heartbeat = setInterval(() => {
+        // 改过密码以后，别的设备已经连着的也要断开
+        if (!validCookie(runtime.config, token)) return void stream.close();
         void stream.write(": ping\n\n").catch(() => undefined);
       }, 25_000);
       heartbeat.unref?.();
@@ -3919,45 +4201,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     });
   });
 
-  const webDir = options.webDir;
-  if (webDir) {
-    let staticRoot: ReturnType<typeof serveStatic> | undefined;
-    const hasBuiltWeb = async () => {
-      const indexFile = join(webDir, "index.html");
-      if (existsSync(indexFile)) return true;
-      // 首次从真实目录切换成软链接的极短间隙，等一次目录切好
-      if (existsSync(join(dirname(webDir), "web-releases"))) {
-        await new Promise((resolve) => setTimeout(resolve, 10));
-        return existsSync(indexFile);
-      }
-      return false;
-    };
-    const rootServe = () => (staticRoot ??= serveStatic({ root: webDir }));
-    // iOS 添加到主屏幕时还会去根目录要 /apple-touch-icon(-180x180)(-precomposed).png，一律给同一张
-    app.get("/:icon{apple-touch-icon.*\\.png}", async (c, next) => {
-      if (!(await hasBuiltWeb())) return next();
-      return serveStatic({ path: join(webDir, "icons/apple-touch-icon-180.png") })(c, next);
-    });
-    app.use("*", async (c, next) => {
-      if (!(await hasBuiltWeb())) return next();
-      return rootServe()(c, next);
-    });
-    // 已打开的旧页面按需加载的旧 chunk：当前版本找不到时，从最近保留的 web-releases 目录里找
-    app.get("/assets/*", async (c, next) => {
-      const found = findReleaseAsset(webDir, c.req.path);
-      if (!found) return next();
-      return serveStatic({ path: found })(c, next);
-    });
-    // 带扩展名的路径找不到就是 404：/favicon.ico、/apple-touch-icon.png 这类请求拿到网页会被当成坏图标
-    app.get("*", async (c, next) => {
-      if (!(await hasBuiltWeb())) return next();
-      return /\.[a-z0-9]+$/i.test(c.req.path) ? c.notFound() : next();
-    });
-    app.get("*", async (c, next) => {
-      if (!(await hasBuiltWeb())) return next();
-      return serveStatic({ path: join(webDir, "index.html") })(c, next);
-    });
-  }
+  if (options.webDir) serveWeb(app, options.webDir);
   app.get("/", (c) => c.text("Hob 服务端正在运行。前端尚未构建：请执行 npm run build。"));
 
   return app;

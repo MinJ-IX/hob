@@ -1,9 +1,16 @@
-import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { statSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { dbFile, userDb } from "../src/db.ts";
 import { seedBuiltinVault } from "../src/dev-team.ts";
 import { createApp } from "../src/http.ts";
+import { getCredentialSecret, listPasswords } from "../src/passwords.ts";
+import { parsePasswordCsv } from "../../web/src/components/password-utils.ts";
+import { sandboxFor, stopSandbox } from "../src/sandbox/index.ts";
+import { hostEnv } from "../src/user-context.ts";
 import { makeHob } from "./helpers.ts";
+import { existsSync, readFileSync, writeFileSync } from "./stored-files.ts";
 
 const hobs: ReturnType<typeof makeHob>[] = [];
 afterEach(async () => {
@@ -33,13 +40,16 @@ describe("built-in encrypted password vault", () => {
     expect(JSON.stringify(listed)).not.toContain(password);
     expect(listed.logins).toMatchObject([{ name: "Example 论坛", username: "person@example.test", folder: "论坛", hasPassword: true }]);
     expect(await host.callCredential(secret!, { id: saved.id })).toEqual({ username: "person@example.test", password });
-    const vaultPath = join(hob.home, "plugin-data/vault/vault.json");
-    expect(existsSync(vaultPath)).toBe(true);
-    expect(readFileSync(vaultPath, "utf8")).not.toContain(password);
-    expect(statSync(vaultPath).mode & 0o777).toBe(0o600);
-    expect(statSync(join(hob.home, "plugin-data/vault/vault.key")).mode & 0o777).toBe(0o600);
+    userDb(hob.home).sync();
+    expect(existsSync(join(hob.home, "plugin-data/vault"))).toBe(false);
+    expect(existsSync(join(hob.home, "plugin-data/vault/vault.json"))).toBe(false);
+    expect(existsSync(join(hob.home, "plugin-data/vault/vault.key"))).toBe(false);
+    expect(readFileSync(dbFile(hob.home)).includes(Buffer.from(password))).toBe(false);
+    expect(statSync(join(hob.home, "system/master-key")).mode & 0o777).toBe(0o600);
     await host.callCredential(remove!, { id: saved.id });
     expect((await host.callCredential(list!, {})).logins).toEqual([]);
+    // 经 MCP / 旧接口删除时放入最近删除，而不是立刻抹掉
+    expect((await listPasswords(hob.home)).deleted).toMatchObject([{ id: saved.id }]);
   });
 
   it("keeps notes in the entry, hands them to secret, and never to list", async () => {
@@ -110,7 +120,9 @@ describe("built-in encrypted password vault", () => {
     const listed = await host.callCredential(list, {});
     expect(listed.logins).toMatchObject([{ id: saved.id, hasPassword: true, hasPasskey: true, rpIds: ["passkey.example.test"] }]);
     expect(JSON.stringify(listed)).not.toContain(first.keyValue);
-    expect(readFileSync(join(hob.home, "plugin-data/vault/vault.json"), "utf8")).not.toContain(first.keyValue);
+    userDb(hob.home).sync();
+    expect(readFileSync(dbFile(hob.home)).includes(Buffer.from(first.keyValue))).toBe(false);
+    expect(existsSync(join(hob.home, "plugin-data/vault"))).toBe(false);
 
     // 不给 passkeys 保留原来的；新加一把；同一把只改 counter（别的字段保留）
     await host.callCredential(save, { ...base, id: saved.id, password: "vault-password", notes: "工作号" });
@@ -223,6 +235,8 @@ describe("built-in encrypted password vault", () => {
 
     const removed = await app.request(`/api/plugins/vault/logins/${id}?service=vault`, { method: "DELETE", headers });
     expect(removed.status).toBe(200);
+    // 旧接口删除后进入最近删除
+    expect((await listPasswords(hob.home)).deleted).toMatchObject([{ id }]);
   });
 
   it("normalizes saved URLs to site root and updates existing same-site same-username login instead of duplicating", async () => {
@@ -347,5 +361,255 @@ describe("built-in encrypted password vault", () => {
     writeFileSync(docPath, JSON.stringify(doc));
     seedBuiltinVault(store);
     expect(store.get("vault")).toMatchObject({ version: shipped, enabled: false });
+  });
+
+  it("only runs builtin-source vault in-process; a custom plugin named vault still uses subprocess", async () => {
+    const hob = makeHob(); hobs.push(hob);
+    const host = hob.runtime.plugins;
+    const fakeVault = join(hob.home, "fake-vault.json");
+    writeFileSync(fakeVault, JSON.stringify({
+      folders: [],
+      items: [{ id: "ext-1", type: 1, name: "External Vault Item", login: { username: "ext@example.com", password: "ext-password", uris: [{ uri: "https://ext.example.com" }] } }],
+    }));
+    host.store.addCustom("vault", {
+      command: process.execPath,
+      args: [join(import.meta.dirname, "fixtures", "credentials-fixture.mjs")],
+      env: { HOB_FAKE_VAULT: fakeVault },
+    });
+    expect(host.store.get("vault").source).toBe("custom");
+    await host.start();
+    const list = host.credentialProvidersForPlugin("vault", "list")[0]!;
+    const listed = await host.callCredential(list, {});
+    expect(listed.logins).toMatchObject([{ id: "ext-1", name: "External Vault Item", username: "ext@example.com" }]);
+    // 绝不读写 Hob 自带密码库
+    expect((await listPasswords(hob.home)).logins).toEqual([]);
+  });
+
+  it("runs builtin vault in-process in container mode without waking the user sandbox or sleeping idle", async () => {
+    const prevSocket = hostEnv.HOB_SANDBOX_SOCKET;
+    // 指向不存在的沙箱套接字：只要试图唤醒容器就会直接失败
+    hostEnv.HOB_SANDBOX_SOCKET = join(tmpdir(), "hob-nonexistent-sandbox-520a.sock");
+    const hob = makeHob(); hobs.push(hob);
+    try {
+      const host = hob.runtime.plugins;
+      host.store.install("vault");
+      await host.start();
+      const sandbox = sandboxFor(hob.home);
+      expect(sandbox.kind).toBe("container");
+      expect(sandbox.running).toBe(false);
+
+      const save = host.credentialProvidersForPlugin("vault", "save")[0]!;
+      const list = host.credentialProvidersForPlugin("vault", "list")[0]!;
+      const secret = host.credentialProvidersForPlugin("vault", "secret")[0]!;
+      const saved = await host.callCredential(save, { name: "Container Site", uris: ["https://box.example.com"], username: "box@example.com", password: "box-password" });
+      expect((await host.callCredential(list, {})).logins).toMatchObject([{ id: saved.id, name: "Container Site" }]);
+      expect(await host.callCredential(secret, { id: saved.id })).toEqual({ username: "box@example.com", password: "box-password" });
+
+      // 沙箱全程没被启动，plugin-data/vault 里没有密码文件，状态保持 connected（不闲置休眠）
+      expect(sandbox.running).toBe(false);
+      expect(existsSync(join(hob.home, "plugin-data/vault"))).toBe(false);
+      expect(host.states("vault")[0]?.status).toBe("connected");
+    } finally {
+      await stopSandbox(hob.home);
+      if (prevSocket === undefined) delete hostEnv.HOB_SANDBOX_SOCKET;
+      else hostEnv.HOB_SANDBOX_SOCKET = prevSocket;
+    }
+  });
+
+  it("serves /api/passwords CRUD, history, TOTP code, soft delete/restore, CSV import/export, and no-store headers", async () => {
+    const hob = makeHob(); hobs.push(hob);
+    const app = createApp(hob.runtime, { home: hob.home });
+    const login = await app.request("/api/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ password: "test" }) });
+    const headers = { cookie: login.headers.get("set-cookie")!.split(";")[0]!, "content-type": "application/json" };
+
+    // 新增两条（含多网址、totp、备注）
+    const r1 = await app.request("/api/passwords", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        name: "Zeta Portal",
+        uris: ["https://zeta.example.com/login", "https://alt.zeta.example.com"],
+        username: "zeta@example.com",
+        password: "pw-v1",
+        folder: "工作",
+        totp: "JBSWY3DPEHPK3PXP",
+        notes: "备注一",
+      }),
+    });
+    expect(r1.status).toBe(200);
+    const id1 = (await r1.json()).id as string;
+
+    const r2 = await app.request("/api/passwords", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        name: "Alpha Site",
+        uris: ["https://alpha.example.com"],
+        username: "alpha@example.com",
+        password: "alpha-password",
+      }),
+    });
+    expect(r2.status).toBe(200);
+    const id2 = (await r2.json()).id as string;
+
+    // 列表按名称排序且不含明文敏感字段
+    const listedRes = await app.request("/api/passwords", { headers });
+    expect(listedRes.status).toBe(200);
+    const listed = await listedRes.json();
+    expect(listed.logins.map((l: { name: string }) => l.name)).toEqual(["Alpha Site", "Zeta Portal"]);
+    expect(listed.logins[1].uris).toEqual(["https://zeta.example.com/login", "https://alt.zeta.example.com"]);
+    expect(listed.folders).toEqual(["工作"]);
+    expect(JSON.stringify(listed)).not.toContain("pw-v1");
+    expect(JSON.stringify(listed)).not.toContain("JBSWY3DPEHPK3PXP");
+    expect(JSON.stringify(listed)).not.toContain("备注一");
+
+    // 改密码记历史
+    const editRes = await app.request("/api/passwords", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        id: id1,
+        name: "Zeta Portal",
+        uris: ["https://zeta.example.com/login", "https://alt.zeta.example.com"],
+        username: "zeta@example.com",
+        password: "pw-v2",
+      }),
+    });
+    expect(editRes.status).toBe(200);
+
+    const secretRes = await app.request(`/api/passwords/${id1}/secret`, { method: "POST", headers });
+    expect(secretRes.status).toBe(200);
+    expect(secretRes.headers.get("cache-control")).toBe("no-store");
+    const secret = await secretRes.json();
+    expect(secret).toMatchObject({ username: "zeta@example.com", password: "pw-v2", totp: "JBSWY3DPEHPK3PXP", notes: "备注一" });
+    expect(secret.history).toHaveLength(1);
+    expect(secret.history[0].password).toBe("pw-v1");
+
+    // 验证码接口（有密钥成功并带 no-store，无密钥回 400）
+    const codeRes = await app.request(`/api/passwords/${id1}/code`, { method: "POST", headers });
+    expect(codeRes.status).toBe(200);
+    expect(codeRes.headers.get("cache-control")).toBe("no-store");
+    expect(await codeRes.json()).toMatchObject({ code: expect.stringMatching(/^\d{6}$/), period: 30, expiresAt: expect.any(String) });
+
+    const noTotpRes = await app.request(`/api/passwords/${id2}/code`, { method: "POST", headers });
+    expect(noTotpRes.status).toBe(400);
+    expect((await noTotpRes.json()).error).toContain("两步验证密钥");
+
+    // 软删除 → 恢复 → 再次软删除 → 再次删除彻底删掉
+    expect((await app.request(`/api/passwords/${id2}`, { method: "DELETE", headers })).status).toBe(200);
+    expect((await (await app.request("/api/passwords", { headers })).json()).deleted).toMatchObject([{ id: id2 }]);
+    expect((await app.request(`/api/passwords/${id2}/restore`, { method: "POST", headers })).status).toBe(200);
+    expect((await (await app.request("/api/passwords", { headers })).json()).deleted).toEqual([]);
+    expect((await app.request(`/api/passwords/${id2}?forever=1`, { method: "DELETE", headers })).status).toBe(200);
+    const afterForever = await (await app.request("/api/passwords", { headers })).json();
+    expect(afterForever.logins.map((l: { id: string }) => l.id)).toEqual([id1]);
+    expect(afterForever.deleted).toEqual([]);
+
+    // CSV 导出（带 no-store，多网址逗号连接）并导回新实例一致
+    const exportRes = await app.request("/api/passwords/export", { headers });
+    expect(exportRes.status).toBe(200);
+    expect(exportRes.headers.get("cache-control")).toBe("no-store");
+    const csvText = await exportRes.text();
+    expect(csvText.split("\n")[0]).toBe("folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp");
+    expect(csvText).toContain("https://zeta.example.com/login,https://alt.zeta.example.com");
+
+    const parsedRows = parsePasswordCsv(csvText).rows;
+    const dupImport = await app.request("/api/passwords/import", { method: "POST", headers, body: JSON.stringify({ rows: parsedRows }) });
+    expect(dupImport.status).toBe(200);
+    expect(await dupImport.json()).toEqual({ added: 0, skipped: 1 });
+
+    // 超 5000 条限制拒绝
+    const tooMany = Array.from({ length: 5001 }, (_, i) => ({ name: `n${i}`, uris: [], username: "u", password: "p" }));
+    expect((await app.request("/api/passwords/import", { method: "POST", headers, body: JSON.stringify({ rows: tooMany }) })).status).toBe(400);
+  });
+
+  it("imports an entire external credential plugin on the server without deleting source entries", async () => {
+    const hob = makeHob(); hobs.push(hob);
+    const host = hob.runtime.plugins;
+    const passkey = {
+      credentialId: "cGFzc2tleS1idw==",
+      rpId: "keys.example.org",
+      userHandle: "dXNlcg==",
+      keyValue: "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg",
+      counter: 5,
+      discoverable: true,
+      userName: "lee@example.org",
+    };
+    const fakeBwPath = join(hob.home, "fake-bw.json");
+    writeFileSync(fakeBwPath, JSON.stringify({
+      folders: [{ id: "bw-f1", name: "外部文件夹" }],
+      items: [
+        {
+          id: "bw-1",
+          type: 1,
+          name: "Keys Org",
+          folderId: "bw-f1",
+          login: {
+            username: "lee@example.org",
+            password: "bw-secret-password",
+            uris: [{ uri: "https://keys.example.org" }, { uri: "https://id.keys.example.org/login" }],
+            totp: "JBSWY3DPEHPK3PXP",
+            notes: "从 Bitwarden 搬来的备注",
+            fido2Credentials: [passkey],
+          },
+        },
+        {
+          id: "bw-2",
+          type: 1,
+          name: "Plain Org",
+          login: {
+            username: "plain@example.org",
+            password: "bw-plain-password",
+            uris: [{ uri: "https://plain.example.org" }],
+          },
+        },
+      ],
+    }));
+    host.store.addCustom("bitwarden", {
+      command: process.execPath,
+      args: [join(import.meta.dirname, "fixtures", "credentials-fixture.mjs")],
+      env: { HOB_FAKE_VAULT: fakeBwPath },
+    });
+    await host.start();
+
+    const app = createApp(hob.runtime, { home: hob.home });
+    const login = await app.request("/api/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ password: "test" }) });
+    const headers = { cookie: login.headers.get("set-cookie")!.split(";")[0]!, "content-type": "application/json" };
+
+    // 不能从 vault 自己导入
+    expect((await app.request("/api/passwords/import/vault", { method: "POST", headers })).status).toBe(400);
+
+    const migrated = await app.request("/api/passwords/import/bitwarden", { method: "POST", headers });
+    expect(migrated.status).toBe(200);
+    expect(await migrated.json()).toEqual({ added: 2, skipped: 0 });
+
+    // 再搬一次全部跳过
+    const second = await app.request("/api/passwords/import/bitwarden", { method: "POST", headers });
+    expect(second.status).toBe(200);
+    expect(await second.json()).toEqual({ added: 0, skipped: 2 });
+
+    // 网址、备注、两步验证密钥、通行密钥全部搬进自带密码库
+    const view = await listPasswords(hob.home);
+    const keysEntry = view.logins.find((l) => l.name === "Keys Org")!;
+    expect(keysEntry).toMatchObject({
+      folder: "外部文件夹",
+      username: "lee@example.org",
+      uris: ["https://keys.example.org", "https://id.keys.example.org/login"],
+      hasPassword: true,
+      hasTotp: true,
+      hasPasskey: true,
+      rpIds: ["keys.example.org"],
+    });
+    expect(await getCredentialSecret(hob.home, keysEntry.id)).toEqual({
+      username: "lee@example.org",
+      password: "bw-secret-password",
+      totp: "JBSWY3DPEHPK3PXP",
+      notes: "从 Bitwarden 搬来的备注",
+      passkeys: [passkey],
+    });
+
+    // 源插件里的记录没有被删除
+    const bwData = JSON.parse(readFileSync(fakeBwPath, "utf8")) as { items: unknown[] };
+    expect(bwData.items).toHaveLength(2);
   });
 });

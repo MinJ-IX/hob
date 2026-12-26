@@ -1,8 +1,22 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { SharedLoginStore, changedCookies, mergeCookies, pageMatchesCookieSite, pushCookiesToBrowsers, refreshAllowed, removedCookies, sharedLoginPaths } from "../../desktop/desktopd/shared-login.mjs";
+import {
+  SharedLoginStore,
+  changedCookies,
+  filterSyncableCookies,
+  isNonSyncableCookie,
+  isSyncableCookie,
+  mergeCookies,
+  pageMatchesCookieSite,
+  pushCookiesToBrowsers,
+  queuePendingCookiePush,
+  refreshAllowed,
+  removedCookies,
+  resolveDeferredPush,
+  sharedLoginPaths,
+} from "../../desktop/desktopd/shared-login.mjs";
 
 const homes: string[] = [];
 afterEach(() => { for (const home of homes.splice(0)) rmSync(home, { recursive: true, force: true }); });
@@ -119,5 +133,81 @@ describe("共享浏览器登录态", () => {
       expect.objectContaining({ name: "session", value: "b", domain: "b.example" }),
     ]));
     expect(mergeCookies([cookie("session", "old")], [cookie("session", "new")])).toEqual([expect.objectContaining({ value: "new" })]);
+  });
+
+  it("过滤反爬与 WAF 风控 Cookie（含大小写与前缀）并保持普通 Cookie 同步", async () => {
+    const home = mkdtempSync(join(tmpdir(), "hob-shared-login-")); homes.push(home);
+    const store = new SharedLoginStore(home);
+    const blocked = [
+      "cf_clearance",
+      "CF_CLEARANCE",
+      "__cf_bm",
+      "__cfruid",
+      "_cfuvid",
+      "__cfwaitingroom",
+      "__cflb",
+      "_abck",
+      "bm_sz",
+      "bm_sv",
+      "bm_mi",
+      "ak_bmsc",
+      "_px",
+      "_px2",
+      "_px3",
+      "_pxde",
+      "_pxvid",
+      "_pxhd",
+      "pxcts",
+      "datadome",
+      "aws-waf-token",
+      "reese84",
+      "cf_chl_1",
+      "__cf_chl_tk",
+      "incap_ses_1",
+      "visid_incap_1",
+      "nlbi_1",
+    ];
+    for (const name of blocked) {
+      expect(isNonSyncableCookie(cookie(name, "x", "x.example"))).toBe(true);
+      expect(isSyncableCookie(cookie(name, "x", "x.example"))).toBe(false);
+    }
+    expect(isSyncableCookie(cookie("sid", "ok", "x.example"))).toBe(true);
+    expect(isSyncableCookie(cookie("cf_user_pref", "ok", "x.example"))).toBe(true);
+    expect(filterSyncableCookies([cookie("cf_clearance", "b", "x.example"), cookie("sid", "ok", "x.example")])).toEqual([
+      expect.objectContaining({ name: "sid", value: "ok" }),
+    ]);
+
+    // 旧 cookies.json 中残留的风控 Cookie 读取时剥离，下次写入时清除
+    mkdirSync(store.paths.dir, { recursive: true });
+    writeFileSync(
+      store.paths.cookies,
+      JSON.stringify({
+        version: 1,
+        cookies: [cookie("sid", "S1", "x.example"), cookie("cf_clearance", "stale", "x.example"), cookie("incap_ses_7", "stale", "x.example")],
+      }),
+    );
+    expect(store.snapshot()).toEqual([expect.objectContaining({ name: "sid", value: "S1" })]);
+    await store.syncProfile("a", [cookie("datadome", "new-bot", "x.example"), cookie("pref", "1", "x.example")]);
+    expect(JSON.parse(readFileSync(store.paths.cookies, "utf8")).cookies.map((c: { name: string }) => c.name)).toEqual(["sid", "pref"]);
+  });
+
+  it("待推入队列合并增删最终态并避免覆盖忙碌期本地变更", () => {
+    const first = queuePendingCookiePush(
+      null,
+      [cookie("temp", "1", "x.example"), cookie("sid", "remote", "x.example")],
+      [{ name: "readded", domain: "x.example", path: "/" }],
+    );
+    const second = queuePendingCookiePush(
+      first,
+      [cookie("readded", "2", "x.example"), cookie("keep", "remote-keep", "x.example")],
+      [{ name: "temp", domain: "x.example", path: "/" }],
+    );
+    const resolved = resolveDeferredPush(second, [cookie("sid", "local", "x.example")], []);
+    expect(resolved.cookies.map((c: { name: string; value: string }) => `${c.name}=${c.value}`)).toEqual([
+      "readded=2",
+      "keep=remote-keep",
+    ]);
+    expect(resolved.removed.map((c: { name: string }) => c.name)).toEqual(["temp"]);
+    expect([...resolved.sites]).toEqual(["x.example"]);
   });
 });

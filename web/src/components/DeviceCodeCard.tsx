@@ -156,8 +156,8 @@ export function DeviceCodeLoginCard({
           <Icon name="spin" size={15} className="spin" />
           <span>
             {minsLeft !== null && minsLeft > 0
-              ? t("{text} · 约 {mins} 分钟后过期", { text: t("等你在网页上确认…"), mins: minsLeft })
-              : t("等你在网页上确认…")}
+              ? t("{text} · 约 {mins} 分钟后过期", { text: t("等待在网页中确认…"), mins: minsLeft })
+              : t("等待在网页中确认…")}
           </span>
         </div>
       )}

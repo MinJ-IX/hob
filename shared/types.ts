@@ -7,6 +7,7 @@ import type { AvatarSeries, GeneratedAvatarCharacter } from "./avatar-series.ts"
 import type { AvatarRole } from "./avatar-roles.ts";
 import type { AppIconPresetName, AppIconTint } from "./app-icons.ts";
 import type { Face } from "./faces.ts";
+import type { PluginHookView } from "./plugin-hooks.ts";
 export type { Face };
 export type {
   AppCardOutcome,
@@ -365,6 +366,8 @@ export interface PluginView {
   providerHost?: ProviderHostStatusView;
   /** 插件声明的头像系列：每个一份，合格时 errors 为空 */
   avatarSeries?: PluginAvatarSeriesView[];
+  /** 插件声明的钩子（「自动运行」）：每条什么时候运行、能做什么、最近一次失败的原因 */
+  hooks?: PluginHookView[];
 }
 export interface PluginAvatarSeriesView { id: string; name: string; errors: string[] }
 export interface PluginsView { plugins: PluginView[]; migrationErrors: string[]; providerHost?: ProviderHostStatusView }
@@ -490,6 +493,23 @@ export interface PluginLoginView {
 }
 export interface PluginLoginsView { service: string; logins: PluginLoginView[]; folders: string[] }
 
+/** 「密码」页（自带密码库）里的一条。列表不带密码、两步验证密钥和备注。 */
+export interface PasswordView extends PluginLoginView {
+  createdAt?: Iso;
+  updatedAt?: Iso;
+  /** 在「最近删除」里：什么时候删的；满 30 天真的删掉 */
+  deletedAt?: Iso;
+}
+export interface PasswordsView { logins: PasswordView[]; deleted: PasswordView[]; folders: string[] }
+/** 打开一条时才取。history 是换下来的旧密码，新的在前。通行密钥的私钥不给界面。 */
+export interface PasswordSecret { username: string; password: string; totp?: string; notes?: string; history: { password: string; replacedAt: Iso }[] }
+/** 当前的两步验证码，到 expiresAt 为止有效；period 是一轮多少秒 */
+export interface PasswordCode { code: string; period: number; expiresAt: Iso }
+/** 保存：有 id 是改，没有是新加。uris 是整份网址；totp、notes、folder 不给就保留原来的，给空字符串是清掉。 */
+export interface PasswordInput { id?: string; name: string; uris: string[]; username: string; password: string; folder?: string; totp?: string; notes?: string }
+/** 导入：已经有的跳过，怎么算已经有见 shared/passwords.ts */
+export interface PasswordImportResult { added: number; skipped: number }
+
 /**
  * 凭据协议里的一条通行密钥（字段名对齐 Bitwarden 登录条目的 fido2Credentials，方便外部插件直接映射）：
  * credentialId、userHandle 是 base64，keyValue 是 PKCS#8 的 ECDSA P-256 私钥（base64），counter 是签名计数（每次验证加一，存回密码管理器），
@@ -541,6 +561,9 @@ export interface ModelInfo {
   contextWindow: number; // 上下文窗口（token）
   maxTokens: number; // 单次最多输出
   cost: { input: number; output: number }; // 每百万 token 的价格，货币由服务商决定
+  /** 服务方给共用模型写的用途；用户自己填过的优先（shared/model-note.ts） */
+  note?: string;
+  scores?: ModelScores;
 }
 
 /** 模型 + 思考档。 */
@@ -585,10 +608,13 @@ export interface ModelSettings {
   compaction?: CompactionMode;
   /** 每个模型的自定义思考档，键是模型 ref（"服务商/模型"）；没存就用 Hob 的默认规则 */
   thinking?: Record<string, ThinkingLevelMapSetting>;
+  /** 放进过可用模型的共用模型：后来新加的才自动放进来，用户自己移除的不再放回去 */
+  sharedSeen?: string[];
 }
 
 /** 设置 → 生图：关闭 / OpenAI 兼容接口。 */
-export type ImageSettings = { source: "off" } | { source: "openai"; baseUrl: string; model: string; size?: string };
+/** given：管理员提供的，自己没配时就是它；只读出来，不存盘 */
+export type ImageSettings = { source: "off" } | { source: "given" } | { source: "openai"; baseUrl: string; model: string; size?: string };
 
 /** GET /api/image：生图接口的 Key 配没配（Key 永不回显）。 */
 export interface ImageKeyView {
@@ -736,6 +762,8 @@ export interface ProvidersView {
   providers: ProviderView[];
   /** 来自插件的模型服务商（不在 settings.providers 中编辑） */
   pluginProviders?: PluginProviderSummary[];
+  /** 服务方提供的那一家，普通用户才有：只读，没有地址和 Key，模型在 models["hob-shared"]，一个都没有就是暂不可用 */
+  given?: { name: string };
   builtin: { id: string; name: string; supportsApiKey?: boolean; supportsOAuth?: boolean }[];
   settings: SettingsFile;
   /** 每个已配置服务商的模型和思考档，键是服务商 id；服务商详情里列模型、编辑思考档 */
@@ -1038,6 +1066,7 @@ export interface AssistantSummary extends Assistant {
   activity?: RouterActivity | null;
   todos?: TodoItem[]; // 这个助手单聊里的待办，按做的先后
   suggestions?: string[]; // 最近一轮生成的推荐提问，落在 system/suggestions.json，重启后读回来
+  channel?: ChannelSummaryBadge; // 绑了线路或跟随线路时显示平台图标
 }
 
 /**
@@ -1066,6 +1095,7 @@ export interface AssistantTopicSummary extends AssistantTopic {
   activity?: RouterActivity | null;
   todos?: TodoItem[];
   suggestions?: string[]; // 同 AssistantSummary.suggestions
+  channel?: ChannelSummaryBadge; // 绑了线路或跟随线路时显示平台图标
 }
 
 /**
@@ -1093,7 +1123,9 @@ export interface Group {
   createdAt: Iso;
   parentId?: string; // 有它的是话题：所属的群
   createdBy?: string; // 话题：谁开的，"user" 或成员 assistantId
-  pinnedAt?: Iso; // 话题：置顶时间；关闭时清掉
+  pinnedAt?: Iso; // 置顶时间；话题关闭时清掉
+  /** 群在置顶区里的位置：和助手的 pinOrder 用同一条数轴，混在一起排 */
+  pinOrder?: number;
   closedAt?: Iso; // 话题：关了的时间；关了不能再发消息，能重新打开
   closeNote?: string; // 话题：关的时候写的结论或原因
   handover?: TopicHandover; // 主助手交来的话题：谁交的，关的时候要送回给它的结论
@@ -1186,6 +1218,7 @@ export interface GroupSummary extends Group {
   todos?: TodoItem[]; // 这个会话（综合、话题）的待办，按做的先后
   suggestions?: string[]; // 同 AssistantSummary.suggestions
   activity?: Record<string, RouterActivity>; // 正在说话的成员现在在做什么：页面刚打开时用，之后跟 group-activity 事件
+  channel?: ChannelSummaryBadge; // 绑了线路或跟随线路时显示平台图标
 }
 
 /**
@@ -1223,12 +1256,14 @@ export interface RoutineRun {
 export interface RoutineCheck {
   script: string; // 到点先跑的 bash 脚本：没有输出就跳过这一次
   then: "notify" | "job"; // 有输出时：notify 把输出作为提醒发到对话；job 带着输出开始任务
+  computer?: string; // 在用户的哪台电脑上运行，填电脑的 id；没有就在 Hob 这边
 }
 
 export interface RoutineChecks {
   total: number; // 检查了几次
   hits: number; // 触发了几次
   failing?: string; // 最近一次失败的原因，下次成功就清掉
+  away?: string; // 上次到执行时间时所在的电脑离线、没有检查：给用户看的说明，下次检查了就清掉
   lastAt?: Iso; // 上次检查的时间
   history?: { at: Iso; outcome: "quiet" | "hit" | "failed"; tools: string[]; delivered?: boolean }[]; // 每次检查的工具调用
 }
@@ -1317,6 +1352,8 @@ export interface JobStep {
   text?: string;
   /** tool：工具名（bash / read / edit / write / grep / find / ls / report / ask_user） */
   name?: string;
+  /** tool：在哪台电脑上执行的；id 为 desktop 是云桌面。在 Hob 这边执行的没有 */
+  computer?: { id: string; name: string };
   /** tool：语义分类（由后端记忆注册表等填充，避免前端硬编码工具名前缀正则） */
   toolCategory?: "memory";
   /** tool：一行中文，如 跑 `npm test` / 改 server/src/jobs.ts */
@@ -1942,6 +1979,8 @@ export type Item = (
 ) & {
   /** 这条开启新的一组，前端在它上面拉开间距：事件触发的新一轮回复，或任务直接发进对话的图片、提问卡 */
   lead?: true;
+  /** 从 IM 渠道发来的用户消息，或已发到 IM 渠道的条目（存平台 id，如 "telegram"）。 */
+  via?: string;
 };
 
 export type ConversationRef = { kind: "assistant" | "group" | "topic" | "feed"; id: string };
@@ -1951,7 +1990,7 @@ export interface FeedLink {
   site: string;
   title: string;
   url: string;
-  /** 网页声明的分享图（og:image）；没有就是没有 */
+  /** 网页声明的分享图（og:image），没有就是没有。给界面的是 Hob 代取的地址（`api/feed/<id>/cover`），取不到时 404 */
   image?: string;
 }
 
@@ -2076,8 +2115,10 @@ export interface AppSummary {
   last?: AppLogLine;
   /** 对外地址（带网页的）；算不出来时没有，原因写在 unavailable 里 */
   url?: string;
-  /** 地址打不开或算不出来的原因：应用端口被占用、没配 apps.url 却在反代后面等，界面和 start_app 的返回都照这句说 */
+  /** 地址打不开或算不出来的原因：应用端口被占用、没配 apps.url 却在反代后面、所在的电脑离线等，界面照这句说 */
   unavailable?: string;
+  /** 程序在用户的哪台电脑上运行；没有就是在 Hob 这边 */
+  computer?: { name: string; online: boolean };
   /** 今天打开了几次页面（带网页的应用才有）；没有访问时不带，免得每次推送都带一堆 0 */
   visitsToday?: number;
   /** 列表和卡片上的图标：设过的 > 应用自带的（index.html、manifest、favicon）> 通用的「应用」预设 */
@@ -2376,6 +2417,8 @@ export interface BackgroundSettings {
 
 /** 设置 → 通用。 */
 export interface GeneralSettings {
+  /** 装了别的密码管理器时，新登录默认存到哪个插件；不写是自带的密码库 */
+  passwordsSaveTo?: string;
   /** 头像带不带彩色圆底；旧设置缺省为带。 */
   avatarBackground?: boolean;
   /** 当前启用的头像系列 id；缺省为 "flame"（火苗系列）。 */
@@ -2431,6 +2474,8 @@ export type StorageCategoryKey =
   | "settings"
   | "assistantWork"
   | "jobWork"
+  /** 服务器给他开的云桌面 */
+  | "desktop"
   | "cache"
   | "backups"
   | "other";
@@ -2583,7 +2628,8 @@ export interface Settings {
   image: ImageSettings;
   search: SearchSettings;
   /** 云桌面令牌与出口代理凭据保存在 secrets.json，不包含在设置中。 */
-  desktop?: { url: string; enabled: boolean; proxyPresets?: DesktopProxyPreset[]; defaultProxyPresetId?: string };
+  /** off：服务器给每个人开云桌面时，他自己关掉了 */
+  desktop?: { url: string; enabled: boolean; off?: boolean; proxyPresets?: DesktopProxyPreset[]; defaultProxyPresetId?: string };
   claude?: ClaudeCodeSettings;
   /** 停用的技能，键为来源和技能名。 */
   skills?: { disabled: string[] };
@@ -2597,10 +2643,34 @@ export interface Settings {
   usage?: UsageSettings;
   /** 定期备份：计划、加密、目标与保留策略（口令和密钥存在 secrets.json） */
   backup?: BackupSettings;
+  /** 远程访问：通过 Tailscale serve / funnel 暴露 Hob（没有就是关闭） */
+  tailscale?: "serve" | "funnel";
+}
+
+export type RemoteAccessMode = "off" | "serve" | "funnel";
+
+export interface RemoteAccessProblem {
+  text: string;
+  link?: string;
+  command?: string;
+}
+
+/** 设置 → 远程访问 */
+export interface RemoteAccessView {
+  /** missing 没找到 Tailscale；container 在容器里，够不着主机上的；offline 没登录或没连上 */
+  state: "ready" | "missing" | "container" | "offline";
+  mode: RemoteAccessMode;
+  /** 开着时 Hob 的地址 */
+  url?: string;
+  /** 上一次没有开成的原因和解决办法 */
+  problem?: RemoteAccessProblem;
+  /** 容器里：要在主机上运行的命令 */
+  hostCommands?: string[];
 }
 
 /** 设置 → 知识库：向量模型，照图像生成的做法（兼容接口的地址 + 模型，Key 单独存）。 */
-export type EmbeddingSettings = { source: "off" } | { source: "openai"; baseUrl: string; model: string };
+/** given：管理员提供的，model 只用来认出换没换过，不是模型名 */
+export type EmbeddingSettings = { source: "off" } | { source: "given"; model: string } | { source: "openai"; baseUrl: string; model: string };
 
 /** GET /api/knowledge/embedding：Key 配没配（永不回显）。 */
 export interface EmbeddingKeyView {
@@ -2655,6 +2725,8 @@ export interface DesktopView {
   url: string;
   enabled: boolean;
   deployed: boolean;
+  /** 服务器给每个人开的云桌面，不用填地址和令牌。allowed 是管理员让不让他用；后面几项只有设置页那个接口给 */
+  managed?: { allowed: boolean; open?: boolean; starting?: boolean; used?: number; max?: number; /** 上次为什么被停 */ reason?: string };
   tokenConfigured: boolean;
   /** 最近一次健康检查读到的 desktopd 版本；未连接或旧镜像缺字段时省略。 */
   version?: string;
@@ -2934,6 +3006,8 @@ export interface HomeSuggestion {
 export const HOME_SUGGESTIONS_MAX = 4;
 
 export interface Bootstrap {
+  /** 已有线路时才加载对话面板里的渠道选择。 */
+  hasChannels?: true;
   assistants: AssistantSummary[];
   assistantTopics: AssistantTopicSummary[];
   jobs: Job[]; // 在跑的 + 最近 24 小时结束的
@@ -3002,6 +3076,8 @@ export type HobEvent =
   | { type: "routine"; routine: Routine }
   | { type: "routine_removed"; id: string }
   | { type: "webhooks" } // 入站 Webhook 或投递记录变了（设置页重拉）
+  | { type: "computers" } // 接入的电脑变了：增减、改名、谁能用、上线离线（设置页重拉）
+  | { type: "channels" } // IM 渠道线路、状态或绑定变了（设置页重拉）
   | { type: "profile"; assistantId: string } // rules/memories/worklog 变了，前端重拉 profile
   | { type: "knowledge" } // 知识库有变化，打开着的知识库页面重拉
   | { type: "skills"; assistantId: string } // 这个助手的技能有变化，打开着的技能列表重拉
@@ -3022,6 +3098,8 @@ export interface SendMessageBody {
   text: string;
   quote?: { itemId: string; text: string };
   files?: string[]; // /api/uploads 返回的路径
+  /** 服务端内部用：消息来源平台 id（HTTP 接口不接收此字段）。 */
+  via?: string;
 }
 
 /** POST /api/assistants/:id/compact 和 /api/assistants/:id/topics/:tid/compact 的结果 */
@@ -3253,3 +3331,128 @@ export interface BackupRestoreBody {
   confirmNewerVersion?: boolean;
 }
 
+/* ---------------- IM 渠道 ---------------- */
+
+/** 归属树上的对话节点引用（前后端与持久化共用）。 */
+export type OwnerNodeRef =
+  | { kind: "assistant"; assistantId: string }
+  | { kind: "assistantTopic"; assistantId: string; topicId: string }
+  | { kind: "group"; groupId: string }
+  | { kind: "groupTopic"; topicId: string };
+
+export interface ChannelConfigFieldView {
+  key: string;
+  title: string;
+  description?: string;
+  sensitive?: boolean;
+  required?: boolean;
+}
+
+export interface ChannelPlatformView {
+  id: string;
+  name: string;
+  config: ChannelConfigFieldView[];
+  /** 要填的东西怎么弄到（Markdown） */
+  setup?: string;
+  /** 要扫码或验证码登录才能加线路；没有必填项的先给登录，另有一个入口自己填 */
+  hasLogin?: true;
+  /** 有话题串：Hob 的话题在平台上各有一个串 */
+  threads?: true;
+  /** 插件带了图标：api/plugins/<id>/icon */
+  icon?: true;
+}
+
+export interface ChannelStatusView {
+  state: "connecting" | "online" | "error" | "disabled";
+  /** 出错原因 */
+  detail?: string;
+  /** 要提醒用户的，例如平台上有个开关没开 */
+  notes?: string[];
+}
+
+export interface ChannelLineView {
+  id: string;
+  platform: string;
+  /** 用户自己起的名字，没起就显示机器人名 */
+  name?: string;
+  config: Record<string, string>;
+  /** 各敏感配置项是否已填写（永不返回原文）。 */
+  secrets: Record<string, boolean>;
+  botName?: string;
+  owner?: { userId: string; name?: string; chatId: string };
+  /** url：点开就直接配对的网址，平台有这种办法时才有；qrSvg 是同一个网址的二维码 */
+  pairing?: { code: string; expiresAt: Iso; url?: string; qrSvg?: string };
+  node?: OwnerNodeRef;
+  createdAt: Iso;
+  disabled?: boolean;
+  threads?: true;
+  /** 要在平台后台填的网址；空串是平台需要但 Hob 还没有能从外面打开的地址 */
+  webhook?: string;
+  /** 还有几条没发出去；连着却发不出去时，waitingFor 是平台说的原因 */
+  waiting?: number;
+  waitingFor?: string;
+  status: ChannelStatusView;
+}
+
+export interface ChannelSummaryBadge {
+  platform: string;
+  lineId: string;
+  follow?: true;
+}
+
+export interface ChannelTakeoverTopic {
+  node: OwnerNodeRef;
+  topicId: string;
+  name: string;
+  lineId: string;
+  platform: string;
+  botName?: string;
+}
+
+export interface ChannelsView {
+  /** 用户填的 Hob 网址 */
+  publicUrl?: string;
+  /** 网址由服务器的管理员定，用户改不了（多用户） */
+  fixedUrl?: true;
+  /** 现在实际用的：没填时是上次打开 Hob 的地址；都没有就没有 */
+  baseUrl?: string;
+  platforms: ChannelPlatformView[];
+  lines: ChannelLineView[];
+}
+
+export type ChannelTestResult =
+  | { ok: true; botName: string; notes?: string[] }
+  | { ok: false; error: string };
+
+export interface ChannelLoginStepView {
+  kind: "qr" | "code" | "done" | "error";
+  qrSvg?: string;
+  message?: string;
+  needsInput?: { key: string; label: string };
+  botName?: string;
+}
+
+/** 对话里的接入卡：填凭据或扫码 → 配对 → 接好以后卡自己完成。填的凭据直接交给服务端，这里没有。 */
+export interface ChannelSetup {
+  kind: "channel";
+  platform: string;
+  /** 平台名，插件卸掉以后也显示得出来 */
+  platformName: string;
+  /** 接到谁：助手或群 */
+  node: OwnerNodeRef;
+  /** 接好时一个对话都没接上就是空的 */
+  nodeName: string;
+  /** 建好的线路。有了它还没完成，就是在等配对，或者还没连上 */
+  line?: string;
+  /** 接好时的机器人名 */
+  botName?: string;
+  /** removed：还没接好，线路就在设置里被删了 */
+  outcome?: "joined" | "cancelled" | "replaced" | "removed";
+}
+
+export interface ChannelLoginResult {
+  sessionId: string;
+  step: ChannelLoginStepView;
+  /** 登好了才有 */
+  line?: ChannelLineView;
+}

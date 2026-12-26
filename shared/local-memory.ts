@@ -1,4 +1,5 @@
 import { t } from "./i18n.ts";
+import { staff } from "./service.ts";
 
 export const LOCAL_MEMORY_STREAM_MAX_BYTES = 64 * 1024 * 1024;
 /** 与 Kioku 迁入原有上限一致，按 UTF-16 码元计数。 */
@@ -28,7 +29,7 @@ export function localMemoryIssueText(code?: LocalMemoryIssue): string {
     case "memory_too_large":
       return t("MEMORY.md 超过 {limit} MiB，无法导入。请先备份，再拆分文件并刷新。", { limit });
     case "backup_too_large":
-      return t("旧版记忆备份超过 {limit} MiB，无法核对导入历史。请保留原备份，联系管理员。", { limit });
+      return t("旧版记忆备份超过 {limit} MiB，无法核对导入历史。请保留原备份，联系{admin}。", { limit, admin: staff() });
     case "memory_read_failed":
       return t("无法完整读取 MEMORY.md。请检查文件和读取权限后刷新。");
     case "marker_read_failed":

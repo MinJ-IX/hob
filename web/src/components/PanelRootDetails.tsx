@@ -20,7 +20,7 @@ import { fmtBytes, fmtDuration, fmtElapsed, fmtWhen } from "../util.ts";
 
 function LoadingRow() { return <div className="sidebar-loading" role="status"><DelayedText text={t("正在读取…")} /></div>; }
 
-export function PanelRootDetails({ groupId, topicId, part, desktopRow, modelsRow, replyModeRow, exportable = false }: { groupId?: string; topicId?: string; part?: "info" | "tabs"; desktopRow?: ReactNode; modelsRow?: ReactNode; replyModeRow?: ReactNode; exportable?: boolean } = {}) {
+export function PanelRootDetails({ groupId, topicId, part, desktopRow, modelsRow, channelRow, replyModeRow, exportable = false }: { groupId?: string; topicId?: string; part?: "info" | "tabs"; desktopRow?: ReactNode; modelsRow?: ReactNode; channelRow?: ReactNode; replyModeRow?: ReactNode; exportable?: boolean } = {}) {
   const s = useApp();
   const aid = groupId ?? panelAssistant(s.panelStack, s.sel);
   const currentGroup = groupId ? s.groups.find((item) => item.id === groupId) : undefined;
@@ -115,6 +115,7 @@ export function PanelRootDetails({ groupId, topicId, part, desktopRow, modelsRow
       {!groupId && !isAssistantTopic ? <button onClick={() => openSidebarPage("knowledge")}><Icon name="archive" size={15} /><span>{t("知识库")}</span><small>{collectionsError ? t("加载失败") : collectionsLoading ? <DelayedText text={t("正在加载…")} /> : values.knowledge}</small><b>›</b></button> : null}
       <button onClick={() => openSidebarPage(isTopic || isAssistantTopic ? "topicRules" : "rules", groupId, topicId)}><Icon name="rule" size={15} /><span>{t("规则")}</span><small>{groupId && groupProfile?.error ? t("加载失败") : groupId && !groupProfile?.value ? <DelayedText text={t("正在加载…")} /> : isAssistantTopic && topicConfig?.error ? t("加载失败") : isAssistantTopic && !topicConfig?.value ? <DelayedText text={t("正在加载…")} /> : values.rules}</small><b>›</b></button>
       {modelsRow}
+      {channelRow}
       {replyModeRow}
       {exportable ? (
         <button
@@ -143,7 +144,7 @@ export function PanelRootDetails({ groupId, topicId, part, desktopRow, modelsRow
         <EmptyState
           size="compact"
           icon={tab === "jobs" ? "tasks" : "folder"}
-          title={tab === "jobs" ? t("还没有任务") : t("还没有产出文件")}
+          title={tab === "jobs" ? t("暂无任务") : t("暂无产出文件")}
           action={tab === "jobs" ? { label: t("去对话分派"), onClick: focusComposer } : { label: t("去知识库"), onClick: openKnowledge }}
         />
       ) : null}

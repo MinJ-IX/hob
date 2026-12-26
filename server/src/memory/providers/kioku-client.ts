@@ -23,6 +23,7 @@ import type {
 } from "../../../../shared/types.ts";
 import { kiokuDir } from "../../config.ts";
 import { isDirectoryPath, isFileEntry } from "../../fs-scan.ts";
+import { inContainers } from "../../sandbox/workspace.ts";
 import {
   clip,
   clipWithEllipsis,
@@ -1151,6 +1152,8 @@ export function projectOfAsync(cwd: string): Promise<{ dirName?: string; repoNam
   const project: { dirName?: string; repoName?: string } = {};
   const dirName = basename(normalized);
   if (dirName) project.dirName = clip(stripControl(dirName), KIOKU_MAX_NAME);
+  // 服务器版里仓库的配置是用户的程序写的，不在 Hob 这边打开它
+  if (inContainers()) return Promise.resolve(project);
   const task = new Promise<{ dirName?: string; repoName?: string }>((resolve) => {
     execFile(
       "git",

@@ -4,7 +4,6 @@ import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { setLocale } from "../../shared/i18n.ts";
 import type { DesktopScreen } from "../../shared/types.ts";
-import { desktopScreensPath } from "../src/config.ts";
 import {
   DESKTOP_LOCALE_CAPABILITY,
   DESKTOP_PROXY_CAPABILITY,
@@ -14,6 +13,7 @@ import {
   DesktopScreenManager,
   MULTI_SCREEN_CAPABILITIES,
 } from "../src/desktop-screens.ts";
+import { dbFile } from "../src/db.ts";
 import { createApp } from "../src/http.ts";
 import "../src/i18n/en/index.ts";
 import { writeSecret } from "../src/secrets.ts";
@@ -103,7 +103,7 @@ async function startFakeKeepDesktopd(options: FakeKeepDesktopdOptions = {}) {
 
     if (req.method === "GET" && url.pathname === "/api/health") {
       return sendJson(res, 200, {
-        version: "1.33.0",
+        version: "2.0.0",
         display: { width: 1280, height: 800 },
         maxScreens,
         ...(capabilities !== null ? { capabilities } : {}),
@@ -275,7 +275,7 @@ describe("极简保持运行：Hob HTTP 代理、持久化、满屏让位保护�
         expect(okRes.status).toBe(200);
         expect(await okRes.json()).toEqual({ screenId: sid, keepRunning: true });
       }
-      expect(statSync(desktopScreensPath(hob.home)).mode & 0o777).toBe(0o600);
+      expect(statSync(dbFile(hob.home)).mode & 0o777).toBe(0o600);
 
       const screensRes = await app.request("/api/desktop/screens", { headers: { cookie } });
       const view = await screensRes.json() as { catalog: Array<{ id: string; keepRunning?: boolean }>; capabilities?: string[] };

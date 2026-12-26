@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { Assistant, Job, UsageView } from "../../shared/types.ts";
@@ -8,6 +8,7 @@ import { writeSecret } from "../src/secrets.ts";
 import { UsageService } from "../src/usage.ts";
 import { UsagePrices } from "../src/usage-prices.ts";
 import { makeHob, text, waitFor, type TestHob } from "./helpers.ts";
+import { appendFileSync, existsSync, rmSync, writeFileSync } from "./stored-files.ts";
 
 const PRICES = {
   anthropic: { id: "anthropic", models: { "claude-sonnet-4-5": { id: "claude-sonnet-4-5", cost: { input: 3, output: 15, cache_read: 0.3, cache_write: 3.75 } } } },

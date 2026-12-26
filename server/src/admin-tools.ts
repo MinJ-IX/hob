@@ -16,7 +16,7 @@ import type { AssistantPatch } from "./actions.ts";
 import { createFromDraft, updateAssistant, validateAssistantDraft } from "./actions.ts";
 import { avatarAssignLine, type AvatarAssignResult } from "./avatar-auto.ts";
 import { listAssistantSkills } from "./assistant-skills.ts";
-import { cronToChinese } from "./cron-text.ts";
+import { cronToChinese } from "../../shared/cron-text.ts";
 import { newId } from "./ids.ts";
 import { isValidTopicId } from "./place.ts";
 import { groupNodeOf, resolveCwd, resolveReplyMode } from "./ownership.ts";
@@ -411,6 +411,8 @@ export function buildAdminTools(runtime: HobRuntime, assistantId: string, place?
         }
         const routinesInput: { name: string; instruction: string; schedule: string }[] = params.routines ?? [];
         // 先校验（名字重复、定时表达式、工作目录），不过就不存草稿、不落卡，也不多建自定义头像
+        try { await runtime.computers.checkCwd(params.cwd, assistantId); }
+        catch (error) { return fail(error instanceof Error ? error.message : String(error)); }
         const validated = validateAssistantDraft(runtime, {
           name: String(params.name ?? ""),
           routines: routinesInput,
@@ -563,6 +565,7 @@ export function buildAdminTools(runtime: HobRuntime, assistantId: string, place?
       }),
       execute: async (_id, params: any) => {
         try {
+          await runtime.computers.checkCwd(params.cwd, assistantId);
           const group = runtime.groups.create({
             name: params.name,
             purpose: params.purpose,
@@ -668,6 +671,7 @@ export function buildAdminTools(runtime: HobRuntime, assistantId: string, place?
           const here = group.parentId ? group.parentId : (current?.parentId ?? current?.id);
           if (here === group.id && group.ownerId === assistantId) return fail("在这个群创建话题用 open_topic，它会把你的交接说明放进话题。");
           try {
+            await runtime.computers.checkCwd(params.cwd, assistantId);
             const topic = runtime.groups.createTopic(group.id, title, assistantId, params.cwd !== undefined ? { cwd: params.cwd } : undefined);
             await announce({ conversation: t("已在{group}创建了话题「{topic}」", { group: group.name, topic: topic.name }), group: { gid: group.id, text: t("{assistant}创建了话题「{topic}」", { assistant: nameOf(assistantId), topic: topic.name }) } });
             return ok(t("已创建话题「{name}」（{id}）。", { name: topic.name, id: topic.id }));

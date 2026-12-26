@@ -5,6 +5,7 @@
 // 前端怎么拿：bootstrap 带一份、有变化发事件，模块级整份换（和选角结果一个做法）。
 import { FACE_ID, PROPS, PROP_IDS, validateCustomProp, type ColorId, type PropId, type PropOverlay } from "./sprites.ts";
 import type { CustomProp } from "./types.ts";
+import { userState } from "./user-state.ts";
 
 export interface Face {
   /** 预设：PROPS 的键；自定义：f- 加 6 位小写字母数字 */
@@ -29,25 +30,23 @@ export const PRESET_FACES: readonly Face[] = PROP_IDS.map((id) => {
   return { id, name: prop.label, preset: true, ...(prop.emblem ? { emblem: prop.emblem } : {}), flame: id };
 });
 
-let custom: readonly Face[] = [];
-
 /** 自己做的头像（服务端从 HOB_HOME/avatars/faces 读出来；前端从 bootstrap 和事件里拿）。改了就换整份。 */
 export function setCustomFaces(list: readonly Face[]): void {
-  custom = list.filter((face) => !face.preset);
+  userState().faces = list.filter((face) => !face.preset);
 }
 
 export function customFaces(): readonly Face[] {
-  return custom;
+  return userState().faces;
 }
 
 /** 全部头像：预设的在前，自己做的按做出来的先后排在后面。 */
 export function allFaces(): Face[] {
-  return [...PRESET_FACES, ...custom];
+  return [...PRESET_FACES, ...customFaces()];
 }
 
 export function faceById(id: string | undefined): Face | undefined {
   if (!id) return undefined;
-  return PRESET_FACES.find((face) => face.id === id) ?? custom.find((face) => face.id === id);
+  return PRESET_FACES.find((face) => face.id === id) ?? customFaces().find((face) => face.id === id);
 }
 
 /** 工具说明里「预设的有 …」：主助手的 hob 不算可挑的。 */
@@ -57,7 +56,7 @@ export function presetFaceList(): string {
 
 /** 工具说明里「自定义的有 …」：还没有就是「暂无」。 */
 export function customFaceList(): string {
-  return custom.map((face) => `${face.id} ${face.name}`).join("，") || "暂无";
+  return customFaces().map((face) => `${face.id} ${face.name}`).join("，") || "暂无";
 }
 
 /** 头像 id 的形状对不对（预设的键、f-…，或旧数据里还留着的 custom）。内容坏没坏由 faceById 判断。 */

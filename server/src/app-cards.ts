@@ -27,6 +27,7 @@ import {
   formatConfigEnvValue,
   isEmptyConfigValue,
   loadAppConfigSchema,
+  manifestDir,
   normalizeAndValidateFieldValue,
   publicFieldView,
   redactSecrets,
@@ -69,7 +70,7 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function nextCardVersion(record: Pick<CardRecord, "version">): number {
+export function nextCardVersion(record: Pick<CardRecord, "version">): number {
   return (typeof record.version === "number" && Number.isFinite(record.version) && record.version >= 1 ? Math.floor(record.version) : 0) + 1;
 }
 
@@ -843,7 +844,7 @@ export function updateAppEnvTool(runtime: HobRuntime, assistantId: string): Tool
         if (params?.setEnv !== undefined && !isPlainObject(params.setEnv)) return fail("setEnv 必须是字符串键值对象。");
         if (params?.unsetEnv !== undefined && !Array.isArray(params.unsetEnv)) return fail("unsetEnv 必须是字符串数组。");
 
-        const { schema, schemaError } = loadAppConfigSchema(rec.dir);
+        const { schema, schemaError } = loadAppConfigSchema(manifestDir(runtime.home, rec));
         const secrets = readSecrets(runtime.home);
         const changedKeys: string[] = [];
 
@@ -995,7 +996,7 @@ export function requestAppSecretsTool(
   return {
     name: "request_app_secrets",
     label: "请求填写应用敏感配置",
-    description: "在对话中发起应用敏感环境变量安全填写卡，让用户直接把密钥、令牌、密码等敏感项加密写入本机 secrets.json，助手看不到明文。也可同时带上缺失的非敏感必填项一次性补齐。不要传任何值，也不要让用户在聊天中发密钥。",
+    description: "在对话中发起应用敏感环境变量安全填写卡，让用户直接把密钥、令牌、密码等敏感项填好加密保存在本机，助手看不到明文。也可同时带上缺失的非敏感必填项一次性补齐。不要传任何值，也不要让用户在聊天中发密钥。",
     parameters: Type.Object({
       app: Type.String({ description: "应用 id" }),
       fields: Type.Optional(Type.Array(Type.String(), {
@@ -1029,7 +1030,7 @@ export function requestAppSecretsTool(
         }
 
         const view = runtime.apps.configView(rec);
-        const { schema, schemaError } = loadAppConfigSchema(rec.dir);
+        const { schema, schemaError } = loadAppConfigSchema(manifestDir(runtime.home, rec));
         const secrets = readSecrets(runtime.home);
 
         const reqFieldKeys: string[] = Array.isArray(params?.fields)
@@ -1242,7 +1243,7 @@ export async function answerAppEnvCard(
     const liveRunning = rec.running;
     const startAfterSave = !liveRunning && form.startAfterSave === true;
 
-    const { schema } = loadAppConfigSchema(rec.dir);
+    const { schema } = loadAppConfigSchema(manifestDir(runtime.home, rec));
     const secrets = readSecrets(runtime.home);
     const fieldErrors: Record<string, string> = {};
     const submittedSecrets: string[] = [];

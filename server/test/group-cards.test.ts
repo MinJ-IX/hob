@@ -1,6 +1,6 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -11,6 +11,7 @@ import { lookupFile } from "../src/files.ts";
 import { buildWorkerPrompt, buildSystemPrompt } from "../src/prompt.ts";
 import { writeSecret } from "../src/secrets.ts";
 import { call, makeHob, text, waitFor, type TestHob } from "./helpers.ts";
+import { fileOf, readFileSync, rmSync, writeFileSync } from "./stored-files.ts";
 
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==", "base64");
 
@@ -160,14 +161,14 @@ describe("群里的卡片和结果回流", () => {
       expect(job.instruction).toBe("查一下 /tmp/x 里有几个文件");
 
       // 结果进了它的群会话，它说的话写在时间线上；回复里 @ 了 Hob，接着轮到 Hob
-      expect(userTexts(hob.runtime.store.groupMemberFile(group.id, "ops")).at(-1)).toContain("[hob-event] 「服务器」的任务「数文件」");
+      expect(userTexts(fileOf(hob.runtime.store.groupMemberLog(group.id, "ops"))).at(-1)).toContain("[hob-event] 「服务器」的任务「数文件」");
       expect(assistantItems(hob, group.id).map((item) => item.speaker)).toEqual(["ops", "ops", "hob"]);
       expect(assistantItems(hob, group.id)[0]!.text).toBe("已安排。");
       expect(assistantItems(hob, group.id)[1]!.text).toContain("查完了：3 个文件。");
 
       // 单聊里没有这张卡，也没有这次的结果
       expect(hob.runtime.router.items("ops").items.some((item) => item.kind === "job")).toBe(false);
-      expect(userTexts(hob.runtime.store.routerFile("ops"))).toEqual([]);
+      expect(userTexts(fileOf(hob.runtime.store.routerLog("ops")))).toEqual([]);
       expect(hob.runtime.router.items("hob").items.some((item) => item.kind === "job")).toBe(false);
     } finally {
       hob.close();
@@ -190,7 +191,7 @@ describe("群里的卡片和结果回流", () => {
 
       expect((await answerApproval(hob.runtime, approval.id, { key: "A" })).status).toBe(200);
       await settled(hob, group.id, 1);
-      expect(userTexts(hob.runtime.store.groupMemberFile(group.id, "ops")).at(-1)).toContain("用户选择了 A：重启");
+      expect(userTexts(fileOf(hob.runtime.store.groupMemberLog(group.id, "ops"))).at(-1)).toContain("用户选择了 A：重启");
       expect(assistantItems(hob, group.id)[0]!.text).toBe("好，等你定");
     } finally {
       hob.close();
@@ -306,7 +307,7 @@ describe("群里的卡片和结果回流", () => {
 
       expect(hob.runtime.store.job(job.id)).toMatchObject({ status: "done", groupId: group.id });
       // 卡片在归档前就进了群；结果回不到群里，落回单聊
-      expect(readFileSync(hob.runtime.store.routerFile("ops"), "utf8")).toContain("[hob-event] 「服务器」的任务「清理旧快照」");
+      expect(readFileSync(fileOf(hob.runtime.store.routerLog("ops")), "utf8")).toContain("[hob-event] 「服务器」的任务「清理旧快照」");
       expect(hob.runtime.router.items("ops").items.filter((item) => item.kind === "assistant").map((item) => item.text)).toEqual(["清掉了 3 个旧快照"]);
     } finally {
       hob.close();
@@ -324,7 +325,7 @@ describe("群里的卡片和结果回流", () => {
       hob.faux.setResponses([text("收到")]);
       await hob.runtime.router.event("ops", "结果回来了", undefined, { groupId: group.id });
       await hob.runtime.router.waitIdle("ops");
-      expect(readFileSync(hob.runtime.store.routerFile("ops"), "utf8")).toContain("[hob-event] 结果回来了");
+      expect(readFileSync(fileOf(hob.runtime.store.routerLog("ops")), "utf8")).toContain("[hob-event] 结果回来了");
       expect(groupItems(hob, group.id).some((item) => item.kind === "note" && item.text === "给用户的一句话")).toBe(false);
     } finally {
       hob.close();

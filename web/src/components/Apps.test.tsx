@@ -84,7 +84,7 @@ describe("应用", () => {
 
   it("地址算不出来的写「地址打不开」，不放网址", () => {
     const html = renderToStaticMarkup(<Apps narrow={false} />);
-    expect(html).toContain("地址打不开");
+    expect(html).toContain("地址无法打开");
     expect(html).not.toContain("stock.apps");
   });
 
@@ -92,7 +92,7 @@ describe("应用", () => {
     state.openAppId = "daka";
     state.appLog = [{ at: ago(5), text: "GET / 200" }, { at: ago(1), text: "boom", err: true }];
     const html = renderToStaticMarkup(<Apps narrow={false} />);
-    expect(html).toContain("谁能打开");
+    expect(html).toContain("访问权限");
     expect(html).toContain('src="https://apps.example.com/daka/"');
     expect(html).toContain("allow-same-origin");
     expect(html).toContain("运行了 3 天");
@@ -105,8 +105,8 @@ describe("应用", () => {
     const html = renderToStaticMarkup(<Apps narrow={false} />);
     expect(html).not.toContain("<iframe");
     expect(html).toContain("应用端口 30149 没对外开放。");
-    expect(html).toContain("地址打不开");
-    expect(html).toContain("去设置里看怎么配");
+    expect(html).toContain("地址无法打开");
+    expect(html).toContain("在设置中查看配置方法");
   });
 
   it("探测不通时，地址好的应用也换成「地址打不开」", () => {
@@ -132,16 +132,16 @@ describe("应用", () => {
     state.appLog = [];
     const html = renderToStaticMarkup(<Apps narrow />);
     expect(html).not.toContain("<iframe");
-    expect(html).not.toContain("谁能打开");
+    expect(html).not.toContain("访问权限");
     expect(html).toContain("出错");
-    expect(html).toContain("还没有输出。");
+    expect(html).toContain("暂无输出。");
   });
 
   it("对话里的卡片：带网页的有预览和地址，后台的写最近一行输出，删掉的说已删除", () => {
     state.apps = [...apps, { ...apps[2]!, id: "w2", last: { at: ago(1), text: "订单 #2141 ¥128" } }];
     expect(renderToStaticMarkup(<AppCard appId="daka" fresh={false} itemId="i1" />)).toContain("appcard-shot");
     expect(renderToStaticMarkup(<AppCard appId="w2" fresh={false} itemId="i2" />)).toContain("订单 #2141 ¥128");
-    expect(renderToStaticMarkup(<AppCard appId="stock" fresh={false} itemId="i4" />)).toContain("地址打不开");
+    expect(renderToStaticMarkup(<AppCard appId="stock" fresh={false} itemId="i4" />)).toContain("地址无法打开");
     expect(renderToStaticMarkup(<AppCard appId="gone" fresh={false} itemId="i3" />)).toContain("应用已删除");
   });
 
@@ -218,7 +218,7 @@ describe("应用", () => {
     expect(html).toMatch(/--seg-index:1/);
     expect(html).toContain("访问密钥");
     expect(html).toContain("复制带密钥的链接");
-    expect(html).toContain("换一个密钥");
+    expect(html).toContain("更换访问密钥");
     expect(html).toContain("•".repeat(20));
     expect(html).not.toContain("k2Jf9QxLmZ8wY3vR7tN1bC4dE6gH0pSa");
   });
@@ -308,8 +308,8 @@ describe("应用", () => {
     );
     expect(htmlWithCustom).toContain("tester/hob-plugins");
     expect(htmlWithCustom).toContain("app-publish-source-sub\">Hob 官方");
-    expect(htmlWithCustom).toContain("直接推到这个仓库");
-    expect(htmlWithCustom).not.toContain("还没有你自己的可写来源");
+    expect(htmlWithCustom).toContain("直接推送到此仓库");
+    expect(htmlWithCustom).not.toContain("暂无可写的自有来源");
   });
 
   it("发布确认卡渲染应用、版本、来源、文件清单、排除项、个人信息提醒和发布/取消按钮", () => {

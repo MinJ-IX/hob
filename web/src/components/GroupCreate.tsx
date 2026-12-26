@@ -1,6 +1,8 @@
 // 左上「+」的菜单（新建助手 / 建群）和建群对话框。
 import { Select } from "./Select.tsx";
+import { canHost } from "../account.ts";
 import { DialogShell } from "./DialogShell.tsx";
+import { CwdInput } from "./ComputersSettings.tsx";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { AssistantSummary, Group } from "../../../shared/types.ts";
@@ -241,10 +243,10 @@ export function NewGroupDialog({ onClose }: { onClose: () => void }) {
           <span>{t("职责")}</span>
           <input value={purpose} placeholder={t("一句话，如「NAS 和服务器上的存储和备份」")} onChange={(event) => updateGroupCreate({ purpose: event.target.value, confirmDiscard: false })} />
         </label>
-        <label className="gcreate-field">
+        {canHost(s.me) || s.computers?.length ? <div className="gcreate-field">
           <span>{t("工作目录（可选）")}</span>
-          <input value={cwd} placeholder={t("如 /workspace/app，创建后不可修改")} onChange={(event) => updateGroupCreate({ cwd: event.target.value, confirmDiscard: false })} />
-        </label>
+          <CwdInput label={t("工作目录（可选）")} host={canHost(s.me)} value={cwd} onChange={(next) => updateGroupCreate({ cwd: next, confirmDiscard: false })} />
+        </div> : null}
         <div ref={membersWrapRef}>
           <div className="gcreate-label" id="gcreate-members-label">{t("成员")}</div>
           {fieldErrors.members ? <div id="gcreate-members-error" className="gcreate-error" role="alert">{fieldErrors.members}</div> : null}

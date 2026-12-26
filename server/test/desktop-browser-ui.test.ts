@@ -209,8 +209,9 @@ describe("desktop-browser-ui CDP parsing, monitor, and approvals", () => {
     expect(fedcmHint).not.toContain("不要绕过用户确认");
 
     expect(detectPlaywrightOutputNativeUiHints("Error: net::ERR_INVALID_AUTH_CREDENTIALS")).toContain("request_http_auth");
+    expect(detectPlaywrightOutputNativeUiHints('page.waitForEvent: Timeout 3000ms exceeded while waiting for event "download"')).toContain("downloads/");
     expect(detectPlaywrightOutputNativeUiHints("Intercepted by Page.setInterceptFileChooserDialog()")).toContain("showOpenFilePicker");
-    expect(detectPlaywrightOutputNativeUiHints("ENOENT: stat '/tmp/hob-eval-432/sample.txt'")).toContain("desktop_files");
+    expect(detectPlaywrightOutputNativeUiHints("ENOENT: stat '/tmp/hob-eval-432/sample.txt'")).toContain("browser 工具");
   });
 
   it("formats inspect snapshot text clearly", () => {

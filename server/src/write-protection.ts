@@ -1,7 +1,8 @@
 import { constants, lstatSync, readlinkSync } from "node:fs";
 import { access, mkdir, readFile, writeFile } from "node:fs/promises";
-import { isAbsolute, relative, resolve, sep } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { createEditToolDefinition, createWriteToolDefinition } from "@earendil-works/pi-coding-agent";
+import { inContainers } from "./sandbox/workspace.ts";
 
 /** 写进数据目录被挡下时的报错：说清能写到哪儿。别的助手的工作目录也在数据目录里，读得到、写不了，模型常被交代去那儿放东西。 */
 const blocked = (roots: string[]) => `这是 Hob 自己的数据，不能直接改。你能写的目录：${[...new Set(roots.map((root) => resolve(root)))].join("、")}。别的助手的工作目录可以读，不能写：要放脚本或改文件，放到你能写的目录里。用户发来的文件复制到你的工作目录再改；技能在你的工作目录写好，用 save_skill 存；助手和群的资料用对应的工具。`;
@@ -27,6 +28,12 @@ function canonical(path: string, depth = 0): string {
 }
 
 export function writablePath(home: string, roots: string[], requested: string): string {
+  if (inContainers()) {
+    // 真正挡住的是容器的只读挂载，写也由容器里的程序写；这里只看路径，是为了说清楚能写到哪儿
+    const path = resolve(requested);
+    if (inside(resolve(home), path) && ![...roots, join(home, "workspace")].some((root) => inside(resolve(root), path))) throw new Error(blocked(roots));
+    return path;
+  }
   const path = resolve(requested), actual = canonical(path), homePath = resolve(home), actualHome = canonical(homePath);
   if (inside(homePath, path) || inside(actualHome, actual)) {
     const allowed = roots.some((root) => {

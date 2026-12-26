@@ -1,6 +1,6 @@
 # 二开说明（MinJ-IX fork）
 
-本仓库是 [FFatTiger/hob](https://github.com/FFatTiger/hob) 的 fork，基线 v1.33.0。
+本仓库是 [FFatTiger/hob](https://github.com/FFatTiger/hob) 的 fork，基线 v2.0.0。
 上游代码保持原样，本 fork 的改动都在 `main`。
 
 ## 新增功能

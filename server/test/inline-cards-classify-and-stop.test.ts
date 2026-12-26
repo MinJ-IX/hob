@@ -1,9 +1,9 @@
-import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { parseReply, classifyCard, cardHasActionButtons, cardIsInteractive, cardIsLive, cardIsQuickChoice, cardNeedsRecord } from "simple-intelligent-ui";
 import { deriveItems } from "../src/router.ts";
 import { makeHob, text, waitFor } from "./helpers.ts";
+import { fileOf, readFileSync, writeFileSync } from "./stored-files.ts";
 
 const HALF_FORM = '<card title="位置"><choice name="x" options="东|西"/><inp';
 
@@ -33,10 +33,10 @@ describe("426-1: 写到一半或损坏的交互卡不能变成可交的卡", () 
 
         // 原因记进下一轮的写法反馈
         await waitFor(() => {
-          const lines = readFileSync(hob.runtime.store.routerFile("hob"), "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
+          const lines = readFileSync(fileOf(hob.runtime.store.routerLog("hob")), "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
           return lines.some((entry) => entry.type === "custom_message" && entry.customType === "hob.context");
         });
-        const contexts = readFileSync(hob.runtime.store.routerFile("hob"), "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line))
+        const contexts = readFileSync(fileOf(hob.runtime.store.routerLog("hob")), "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line))
           .filter((entry) => entry.type === "custom_message" && entry.customType === "hob.context");
         expect(contexts.at(-1)?.content, stopReason).toContain("只读");
       } finally {
@@ -198,7 +198,7 @@ describe("426-1: 写到一半或损坏的交互卡不能变成可交的卡", () 
             const dmParsed = dmReply && dmReply.kind === "assistant" ? parseReply(dmReply.text) : { segments: [] };
             expect(dmParsed.segments.length, `cut=${cut} stop=${stopReason}`).toBe(settled.segments.length);
             expect((dmReply?.kind === "assistant" ? dmReply.cards ?? [] : []).filter(Boolean), `dm cut=${cut} stop=${stopReason}`).toEqual([]);
-            const rawEntries = readFileSync(hob.runtime.store.routerFile("hob"), "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
+            const rawEntries = readFileSync(fileOf(hob.runtime.store.routerLog("hob")), "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
             const reloaded = deriveItems(rawEntries.filter((entry) => entry.type !== "session")).find((item) => item.kind === "assistant");
             expect(reloaded?.kind === "assistant" ? parseReply(reloaded.text).segments.length : 0, `reload cut=${cut} stop=${stopReason}`).toBe(settled.segments.length);
             expect((reloaded?.kind === "assistant" ? reloaded.cards ?? [] : []).filter(Boolean), `reload cards cut=${cut} stop=${stopReason}`).toEqual([]);
@@ -351,8 +351,7 @@ describe("426-3: 大小写统一入口与记录来源核对", () => {
       expect(saved.source?.itemId).toBe(beforeReply.id);
 
       // 模拟写 hob.item.update 前进程退出：删掉会话文件里的 hob.item.update，重新读页面
-      const { writeFileSync } = await import("node:fs");
-      const file = hob.runtime.store.routerFile("hob");
+      const file = fileOf(hob.runtime.store.routerLog("hob"));
       const stripped = readFileSync(file, "utf8")
         .split("\n")
         .filter((line) => line && !line.includes("hob.item.update"))
@@ -411,7 +410,7 @@ describe("426-4: 写完等用户的卡，这一轮就停", () => {
       // 时间线上没有误报工具执行失败
       expect(page.items.some((item) => item.kind === "note" && item.text.includes("执行失败"))).toBe(false);
       // 会话文件里每个 toolCall 都有对应的 toolResult，写明正在等用户回应卡片、未执行
-      const entries = readFileSync(hob.runtime.store.routerFile("hob"), "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
+      const entries = readFileSync(fileOf(hob.runtime.store.routerLog("hob")), "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
       const toolResults = entries.filter((entry) => entry.type === "message" && entry.message?.role === "toolResult");
       expect(toolResults).toHaveLength(2);
       for (const tr of toolResults) {

@@ -12,7 +12,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { Cron } from "croner";
 import {
   CLEANUP_BACKUP_DAYS,
@@ -30,9 +30,15 @@ import type {
   StorageStats,
 } from "../../shared/types.ts";
 import { normalizePosix, storageCategoryForHomePath } from "./backup-scope.ts";
-import { archiveAssistantsDir, assistantAppsPath, systemDir } from "./config.ts";
-import { listSubdirs } from "./fs-scan.ts";
+import { systemDir } from "./config.ts";
+import { existingDb, userDb } from "./db.ts";
+import { desktopBytes } from "./sandbox/desktop-link.ts";
+import { clearInSandbox } from "./sandbox/index.ts";
+import { DESKTOP_DIR, SANDBOX_TMP, WRITABLE_DIRS } from "./sandbox/wire.ts";
+import { inContainers, sandboxSocket, workDirTarget } from "./sandbox/workspace.ts";
 import { isCurrentLayout } from "./layout.ts";
+import { VAULT_BACKUP_PREFIX } from "./passwords.ts";
+import { JSON_BACKUP_PREFIX } from "./storage-files.ts";
 import type { Bus } from "./bus.ts";
 import type { SettingsStore } from "./settings.ts";
 import type { Store } from "./store.ts";
@@ -42,10 +48,9 @@ const DAY_MS = 86_400_000;
 const GB_BYTES = 1024 * 1024 * 1024;
 const STARTUP_DELAY_MS = 5 * 60_000;
 const HOURLY_CRON = "0 * * * *";
-const BACKUP_PREFIX = "backup-v1-";
+const BACKUP_PREFIXES = ["backup-v1-", JSON_BACKUP_PREFIX];
 const BACKUP_MARKER = ".hob-backup.json";
 const STATE_FILE = "storage-stats.json";
-const YIELD_EVERY = 128;
 
 export interface DiskStats {
   totalBytes: number;
@@ -83,6 +88,12 @@ function yieldLoop(): Promise<void> {
   return new Promise((resolvePromise) => setImmediate(resolvePromise));
 }
 
+/** 翻很多文件时每一步都 await 它：占着主线程超过 20 毫秒就让一让。按时间不按个数：盘上没有缓存时，翻一个目录就可能要几十毫秒。 */
+function pacer(): () => Promise<void> | undefined {
+  let since = performance.now();
+  return () => performance.now() - since < 20 ? undefined : yieldLoop().then(() => { since = performance.now(); });
+}
+
 export function defaultDiskStats(target: string): DiskStats {
   let probe = resolve(target);
   while (!existsSync(probe)) {
@@ -111,7 +122,7 @@ function isSameOrInside(parent: string, child: string): boolean {
 }
 
 /** 递归统计路径体积和最新修改时间；严格使用 lstatSync，不跟随符号链接。 */
-async function measureEntry(target: string): Promise<EntryMeasure> {
+export async function measureEntry(target: string): Promise<EntryMeasure> {
   let rootStat;
   try {
     rootStat = lstatSync(target);
@@ -124,10 +135,10 @@ async function measureEntry(target: string): Promise<EntryMeasure> {
 
   let bytes = 0;
   let latestMtimeMs = rootStat.mtimeMs;
-  let visited = 0;
-  const stack = [target];
+  const stack = [target], pace = pacer();
 
   while (stack.length) {
+    await pace();
     const dir = stack.pop()!;
     let entries;
     try {
@@ -149,8 +160,7 @@ async function measureEntry(target: string): Promise<EntryMeasure> {
       } else {
         stack.push(full);
       }
-      visited += 1;
-      if (visited % YIELD_EVERY === 0) await yieldLoop();
+      await pace();
     }
   }
   return { bytes, latestMtimeMs };
@@ -197,6 +207,11 @@ function verifyJobWorkPath(realHome: string, workPath: string, jobId: string): s
     st = lstatSync(workPath);
   } catch {
     return undefined;
+  }
+  if (inContainers() && st.isSymbolicLink()) {
+    // 服务器版的工作目录在 workspace/ 下，原位置是 Hob 建的链接
+    const target = workDirTarget(realHome, workPath);
+    return target && basename(target).includes(`~jobs~${jobId}~work`) && lstatSync(target, { throwIfNoEntry: false })?.isDirectory() ? target : undefined;
   }
   if (st.isSymbolicLink() || !st.isDirectory()) return undefined;
   const realWork = safeRealpath(workPath);
@@ -260,8 +275,9 @@ function preservedTargetsInWork(job: Job, realWork: string): {
 }
 
 /** 清理单个任务工作目录：保留交付文件，其余删掉。 */
-async function cleanWorkDirectory(realWork: string, job: Job): Promise<number> {
+async function cleanWorkDirectory(home: string, realWork: string, job: Job): Promise<number> {
   const { exactPaths, ancestorDirs } = preservedTargetsInWork(job, realWork);
+  if (inContainers()) return clearInSandbox(home, realWork, exactPaths);
   if (!exactPaths.size) {
     return safeRemoveTree(realWork);
   }
@@ -324,45 +340,12 @@ async function cleanWorkDirectory(realWork: string, job: Job): Promise<number> {
   return freed;
 }
 
-/** 读所有助手 apps.json 中登记的应用目录。 */
+/** 所有助手（归档了的也算）登记过的应用目录。 */
 function readRegisteredAppDirs(home: string): string[] {
-  const dirs: string[] = [];
-  const roots = [join(home, "assistants")];
-  const archived = archiveAssistantsDir(home);
-  try {
-    for (const folder of listSubdirs(archived)) {
-      const file = join(archived, folder, "apps.json");
-      if (existsSync(file)) addAppDirsFromFile(file, dirs);
-    }
-  } catch {
-    // ignore
-  }
-  for (const root of roots) {
-    try {
-      for (const id of listSubdirs(root)) {
-        addAppDirsFromFile(assistantAppsPath(home, id), dirs);
-      }
-    } catch {
-      // ignore
-    }
-  }
-  return dirs;
-}
-
-function addAppDirsFromFile(file: string, out: string[]): void {
-  if (!existsSync(file)) return;
-  try {
-    const list = JSON.parse(readFileSync(file, "utf8")) as unknown;
-    if (!Array.isArray(list)) return;
-    for (const item of list) {
-      if (item && typeof item === "object" && typeof (item as { dir?: unknown }).dir === "string") {
-        const raw = (item as { dir: string }).dir.trim();
-        if (raw) out.push(raw);
-      }
-    }
-  } catch {
-    // ignore malformed apps.json
-  }
+  return userDb(home).items<{ dir?: unknown } | null>("apps.json").flatMap(({ item }) => {
+    const dir = typeof item?.dir === "string" ? item.dir.trim() : "";
+    return dir ? [dir] : [];
+  });
 }
 
 function writeJsonAtomic(path: string, value: unknown): void {
@@ -387,6 +370,7 @@ const EXPECTED_STORAGE_KEYS: readonly StorageCategoryKey[] = [
   "settings",
   "assistantWork",
   "jobWork",
+  "desktop",
   "cache",
   "backups",
   "other",
@@ -723,7 +707,7 @@ export class CleanupService {
       // 扫描和删除之间会让出事件循环：任务可能刚被接着做或被钉住，删之前按最新记录再判断一次
       const fresh = this.options.store.job(entry.job.id);
       if (!fresh || !ENDED_STATUSES.has(fresh.status) || this.options.isJobActive?.(fresh.id) || fresh.keepWork || fresh.workCleaned) return;
-      const freed = await cleanWorkDirectory(entry.realWork, fresh);
+      const freed = await cleanWorkDirectory(this.home, entry.realWork, fresh);
       cleanedIds.add(entry.job.id);
       cleanedItems.push({ jobId: entry.job.id, bytes: freed, reason });
       bytesFreed += freed;
@@ -770,6 +754,11 @@ export class CleanupService {
     }
 
     return { items: cleanedItems, bytesFreed };
+  }
+
+  /** 服务器版里挂进容器的那几个：目录要留着（正挂着），里面的由容器删 */
+  private removeCache(name: string, path: string): Promise<number> {
+    return inContainers() && [...WRITABLE_DIRS, SANDBOX_TMP].includes(`cache/${name}`) ? clearInSandbox(this.home, path) : safeRemoveTree(path);
   }
 
   private async cleanCache(realHome: string, nowMs: number): Promise<{ removed: number; bytesFreed: number }> {
@@ -821,7 +810,7 @@ export class CleanupService {
     for (const item of items) {
       if (item.busy) continue;
       if (nowMs - item.latestMtimeMs >= ageCutoffMs) {
-        const freed = await safeRemoveTree(item.path);
+        const freed = await this.removeCache(item.name, item.path);
         deleted.add(item.name);
         removed += 1;
         bytesFreed += freed;
@@ -837,7 +826,7 @@ export class CleanupService {
 
       for (const item of remaining) {
         if (totalBytes <= CLEANUP_CACHE_MAX_BYTES) break;
-        const freed = await safeRemoveTree(item.path);
+        const freed = await this.removeCache(item.name, item.path);
         removed += 1;
         bytesFreed += freed;
         totalBytes = Math.max(0, totalBytes - item.bytes);
@@ -852,49 +841,55 @@ export class CleanupService {
     // 迁移没完成时一份都不删（layout.ts 会沿用完整备份恢复）
     if (!isCurrentLayout(this.home)) return { removed: 0, bytesFreed: 0 };
 
-    let entries;
-    try {
-      entries = readdirSync(realHome, { withFileTypes: true });
-    } catch {
-      return { removed: 0, bytesFreed: 0 };
-    }
-
     const cutoffMs = CLEANUP_BACKUP_DAYS * DAY_MS;
     let removed = 0;
     let bytesFreed = 0;
 
-    for (const entry of entries) {
-      if (entry.isSymbolicLink() || !entry.isDirectory()) continue;
-      if (!entry.name.startsWith(BACKUP_PREFIX)) continue;
+    const scanTargets: Array<{ baseDir: string; prefixes: readonly string[] }> = [
+      { baseDir: realHome, prefixes: BACKUP_PREFIXES },
+      { baseDir: join(realHome, "system"), prefixes: [VAULT_BACKUP_PREFIX] },
+    ];
 
-      const dir = join(realHome, entry.name);
-      const realDir = safeRealpath(dir);
-      if (!realDir || realDir !== dir) continue;
-
-      const markerPath = join(realDir, BACKUP_MARKER);
-      let markerStat;
+    for (const { baseDir, prefixes } of scanTargets) {
+      let entries;
       try {
-        markerStat = lstatSync(markerPath);
+        entries = readdirSync(baseDir, { withFileTypes: true });
       } catch {
         continue;
       }
-      if (markerStat.isSymbolicLink() || !markerStat.isFile()) continue;
+      for (const entry of entries) {
+        if (entry.isSymbolicLink() || !entry.isDirectory()) continue;
+        if (!prefixes.some((prefix) => entry.name.startsWith(prefix))) continue;
 
-      let createdAt: unknown;
-      try {
-        const parsed = JSON.parse(readFileSync(markerPath, "utf8")) as { createdAt?: unknown };
-        createdAt = parsed?.createdAt;
-      } catch {
-        continue;
+        const dir = join(baseDir, entry.name);
+        const realDir = safeRealpath(dir);
+        if (!realDir || realDir !== dir) continue;
+
+        const markerPath = join(realDir, BACKUP_MARKER);
+        let markerStat;
+        try {
+          markerStat = lstatSync(markerPath);
+        } catch {
+          continue;
+        }
+        if (markerStat.isSymbolicLink() || !markerStat.isFile()) continue;
+
+        let createdAt: unknown;
+        try {
+          const parsed = JSON.parse(readFileSync(markerPath, "utf8")) as { createdAt?: unknown };
+          createdAt = parsed?.createdAt;
+        } catch {
+          continue;
+        }
+        if (typeof createdAt !== "string") continue;
+        const createdMs = Date.parse(createdAt);
+        if (!Number.isFinite(createdMs) || nowMs - createdMs < cutoffMs) continue;
+
+        const freed = await safeRemoveTree(realDir);
+        removed += 1;
+        bytesFreed += freed;
+        await yieldLoop();
       }
-      if (typeof createdAt !== "string") continue;
-      const createdMs = Date.parse(createdAt);
-      if (!Number.isFinite(createdMs) || nowMs - createdMs < cutoffMs) continue;
-
-      const freed = await safeRemoveTree(realDir);
-      removed += 1;
-      bytesFreed += freed;
-      await yieldLoop();
     }
 
     return { removed, bytesFreed };
@@ -911,16 +906,25 @@ export class CleanupService {
       settings: 0,
       assistantWork: 0,
       jobWork: 0,
+      desktop: 0,
       cache: 0,
       backups: 0,
       other: 0,
     };
 
+    // 数据库里的按内容归到各类，剩下的（索引、还没回收的空间）算其他
+    let databaseBytes = 0;
+    for await (const { path, bytes } of existingDb(this.home)?.sizes() ?? []) {
+      totals[storageCategoryForHomePath(path)] += bytes;
+      databaseBytes -= bytes;
+    }
+
     const realHome = safeRealpath(resolve(this.home)) ?? resolve(this.home);
     const stack: Array<{ dir: string; relDir: string }> = [{ dir: realHome, relDir: "" }];
-    let visited = 0;
+    const pace = pacer();
 
     while (stack.length) {
+      await pace();
       const current = stack.pop()!;
       let entries;
       try {
@@ -931,6 +935,8 @@ export class CleanupService {
       for (const entry of entries) {
         const full = join(current.dir, entry.name);
         const relPosix = current.relDir ? `${current.relDir}/${normalizePosix(entry.name)}` : normalizePosix(entry.name);
+        // 服务器版别的用户的目录，不算这个用户的；云桌面的下面单独量，里面有 Hob 读不了的
+        if (relPosix === "users" || relPosix === DESKTOP_DIR) continue;
         let st;
         try {
           st = lstatSync(full);
@@ -938,15 +944,20 @@ export class CleanupService {
           continue;
         }
         if (st.isSymbolicLink() || !st.isDirectory()) {
-          const cat = storageCategoryForHomePath(relPosix);
-          totals[cat] += st.size;
+          if (relPosix.startsWith("system/hob.db")) databaseBytes += st.size;
+          else totals[storageCategoryForHomePath(relPosix)] += st.size;
         } else {
           stack.push({ dir: full, relDir: relPosix });
         }
-        visited += 1;
-        if (visited % YIELD_EVERY === 0) await yieldLoop();
+        await pace();
       }
     }
+
+    totals.other += Math.max(0, databaseBytes);
+    totals.desktop = await desktopBytes(sandboxSocket(), realHome).catch((error: unknown) => {
+      console.error("没能量出云桌面占了多少空间，先用上次的：", error instanceof Error ? error.message : String(error));
+      return this.cachedStats?.categories.find(({ key }) => key === "desktop")?.bytes ?? 0;
+    });
 
     // 外部应用目录合计（去掉已落入 HOB_HOME 的目录避免与 app-code 等重复统计，并去重嵌套目录）
     const appRoots = this.protectedAppDirs()
@@ -977,6 +988,7 @@ export class CleanupService {
       { key: "settings", bytes: totals.settings, autoClean: false },
       { key: "assistantWork", bytes: totals.assistantWork, autoClean: false },
       { key: "jobWork", bytes: totals.jobWork, autoClean: true },
+      { key: "desktop", bytes: totals.desktop, autoClean: false },
       { key: "cache", bytes: totals.cache, autoClean: true },
       { key: "backups", bytes: totals.backups, autoClean: true },
       { key: "other", bytes: totals.other, autoClean: false },

@@ -8,13 +8,22 @@ metadata:
   # 2026-12-16 核过：844c24c5 仅在 app-market.ts 缓存市场目录快照摘要，不影响写应用规范。
   # 2026-12-18 核过：应用 zip 导出、上传预览、确认安装与清单脱敏
   # 2026-12-21 核过：应用访问审批会使同会话的旧路由审批过期，应用操作说明不变。
-  checked: 2026-12-21
+  # 2026-12-22 核过：apps-tools.ts 的访问确认卡改走统一的出卡入口，用户刚发来新消息时先不出卡；写应用的规范不变。
+  # 2026-12-22 核过：应用记录和密钥改存数据库，应用自己的数据目录 HOB_APP_DATA 和写法不变。
+  # 2026-12-22 核过：应用和安装命令改从执行接口起进程，服务器版在用户自己的容器里跑；端口、数据目录、环境变量和写法不变。
+  # 2026-12-22 核过：几个人共用一台服务器时，同时运行的应用可以有上限，到了启动会报错说明；写法不变。
+  # 2026-12-22 核过：应用里调用工具时，插件的钩子也会先过一遍，拦下的照普通工具报错返回；写法不变。
+  # 2026-12-22 核过：script-tools.ts 只改了工具服务没起来时下次再试，tools 的用法不变。
+  # 2026-12-24 核过：app-cards.ts 只把算卡片版本号的函数给别的卡共用，应用的写法不变。
+  # 2026-12-25 核过：app-publish.ts 只改了官方源是静态市场时发布仍指向 GitHub 仓库地址，应用的写法和发布流程不变。
+  # 2026-12-25 核过：apps.ts 补了经 Tailscale 打开 Hob 时独立端口应用走 8443 的地址解析，应用的写法和工具不变。
+  checked: 2026-12-25 17:05
   sources: server/src/apps-tools.ts server/src/apps.ts server/src/app-env.ts server/src/app-cards.ts server/src/search-market-apps.ts server/src/app-market.ts server/src/app-zip.ts server/src/app-publish.ts server/src/app-manifest.ts server/src/secret-scan.ts server/src/zip.ts server/src/app-icon.ts shared/app-icons.ts server/src/script-tools.ts
 ---
 
 # 做应用
 
-应用是 Hob 在本机一直替用户跑着的程序（提供网页或本机后台服务）；需要在云桌面容器的 X11 屏幕内持续运行的非浏览器 GUI 软件由 `desktop_app` 托管，与这里区分。这里写 Hob 应用要照着什么来、怎么启动和确认、谁能打开、图标怎么做。
+应用是 Hob 一直替用户跑着的程序（提供网页或后台服务），跑在 Hob 这边，也可以跑在用户接进来的电脑上；需要在云桌面容器的 X11 屏幕内持续运行的非浏览器 GUI 软件由 `desktop_app` 托管，与这里区分。这里写 Hob 应用要照着什么来、怎么启动和确认、谁能打开、图标怎么做。
 
 ## 程序怎么写
 
@@ -47,9 +56,20 @@ metadata:
 - `tools.$notify({ text: 文字 })` 把一句话发到对话提醒用户；`tools.$handoff({ text: 文字 })` 把这件事交给你处理，程序自己定不了的事用它。
 - 别的语言写的程序，向环境变量 HOB_TOOLS_URL 发 POST 调用同一批工具，包括 $notify 和 $handoff：请求头 `Authorization: Bearer $HOB_TOOLS_TOKEN`，JSON 请求体 `{ name, args }`，返回 `{ value }`；出错时状态码不是 2xx，返回 `{ error }`。
 
+## 放在用户的电脑上跑
+
+用户接进了自己的电脑时，应用可以放在那台上：start_app 的 dir 写成「电脑 id:/绝对路径」，command 就在那台电脑上执行，网页照样从 Hob 给的地址打开。程序要用那台电脑上的文件、装好的软件，或者只有那台连得到的网络（比如家里的设备），就放过去；用不到这些的放在 Hob 这边，电脑关着也照常运行。
+
+- 程序的写法不变：端口读 PORT，数据写 HOB_APP_DATA，tools 照常能用。那边的数据目录在 `~/.hob-connect/data/` 下面，show_app 会写出完整路径。
+- 一定要有 command：Hob 读不到那边的静态文件。只有静态网页的，在那边起一个网页服务，或者把文件复制到 Hob 这边。
+- 环境变量是那台电脑登录以后的那一套，加上应用自己的配置；Hob 设置里的代理不带过去。
+- 电脑离线时应用停着，不算出错，连上以后自动再起；autostart 为 false 的要手动启动。
+- 先用命令和文件工具在那台电脑上把程序写好、试跑通，再用 start_app 启动。没有现成项目的，在用户的家目录里新建一个文件夹放代码，把位置告诉他；`~/.hob-connect` 是连接程序自己的目录，代码不放在那里。
+- 导出成 zip 和发布到市场要读整份代码：先用 copy_files 复制到 Hob 这边，从那一份启动。
+
 ## 启动、确认、修改
 
-- 用 start_app 启动。启动以后用 show_app 看它的状态和最近的输出；带网页的，请求一次它的页面和接口，看返回对不对；会定时干活的，等它干完一轮，看结果是不是你要的。确认它真的在照预期干活，再告诉用户。
+- 用 start_app 启动。启动以后用 show_app 看它的状态和最近的输出；带网页的，请求一次它的页面和接口，看返回对不对；云桌面开着时，start_app 和 show_app 还会给一个带登录的地址，用云桌面的浏览器打开就看得到页面实际的样子；会定时干活的，等它干完一轮，看结果是不是你要的。确认它真的在照预期干活，再告诉用户。
 - 改了代码或参数，start_app 传 app 填它的 id 重启。
 - 如果 `app.json` 里有 `required: true` 的配置项还没填，`start_app` 会把应用登记为已停止并返回缺项键名。这时非敏感项可用 `update_app_env` 协助填写，敏感项用 `request_app_secrets` 发安全配置卡请用户填写，或引导用户在应用页「环境变量」里补齐后点启动，不要让用户在对话里发密钥。
 - autostart 默认是 Hob 重启后自动拉起来；用户只是偶尔打开用一下的，填 false。

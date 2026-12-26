@@ -7,7 +7,7 @@ import { readGroupDefaultModel } from "../../../shared/group-models.ts";
 import type { AssistantSummary, AssistantTopicSummary, GroupSummary, ModelInfo, ModelPick, ModelSettings, TopicConfigView } from "../../../shared/types.ts";
 import { Icon } from "../icons.tsx";
 import { BrandIcon, brandForRef } from "../brand-icons.tsx";
-import { fitThinking, rosterOptions } from "../model-list.ts";
+import { fitThinking, modelName, rosterOptions, usableRoster } from "../model-list.ts";
 import {
   assistantSessionKey,
   loadAssistantTopicConfig,
@@ -43,7 +43,7 @@ export function composerModelHelper(params: {
   const { g, a, topic, parentGroup, topicConfig, models, settings } = params;
   const isGroupTopic = Boolean(g?.parentId);
   const isAssistantTopic = Boolean(!g && a && topic);
-  const nameOf = (ref: string) => models?.find((model) => model.ref === ref)?.name ?? ref;
+  const nameOf = (ref: string) => modelName(ref, models ?? undefined);
   const own = (role: Role): ModelPick | undefined => {
     if (role === "default") {
       if (isGroupTopic) return g!.overrides !== undefined ? readGroupDefaultModel(g!.overrides.models) : readGroupDefaultModel(g!.models);
@@ -185,7 +185,7 @@ export function ComposerPlus({
     if (a && topic && !g) void loadAssistantTopicConfig(a.id, topic.id);
   }, [a?.id, topic?.id, g?.id]);
   const settings = s.settings.settings.models;
-  const roster = settings.roster.filter((entry) => models?.some((model) => model.ref === entry.ref));
+  const roster = usableRoster(settings.roster, models ?? undefined);
   const switchable = Boolean(models && roster.length > 1 && (g || a));
 
   const parentGroup = isGroupTopic ? s.groups.find((item) => item.id === g!.parentId) : undefined;
@@ -239,7 +239,7 @@ export function ComposerPlus({
           </> : <>
             <button role="menuitem" className="pm-back" onClick={() => setPage("main")}><span className="pm-ic"><Icon name="left" size={19} /></span><span>{roles.find(([role]) => role === page)![2]}</span></button>
             {/* 模型多了只滚列表，返回那行留在顶上 */}
-            <div className="pm-list">{[{ value: "", label: follow(page) }, ...rosterOptions(roster, own(page)?.ref, nameOf)].map((option) => (
+            <div className="pm-list">{[{ value: "", label: follow(page) }, ...rosterOptions(roster, own(page)?.ref, models ?? undefined)].map((option) => (
               <button key={option.value || "follow"} role="menuitemradio" aria-checked={option.value === (own(page)?.ref ?? "")} onClick={() => void choose(page, option.value)}>
                 <BrandIcon size={28} brand={brandForRef(option.value || inheritedRef(page), models ?? [], s.settings.settings.providers)} />
                 <span>{option.label}</span>

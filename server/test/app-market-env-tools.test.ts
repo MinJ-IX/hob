@@ -1,12 +1,13 @@
 // 市场应用搜索/安装确认卡（search_market_apps / install_market_app）与
 // 应用环境变量工具三件套（show_app_env / update_app_env / request_app_secrets）全链路安全与功能测试。
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { appConfigSecretKey, appCustomEnvSecretKey } from "../src/app-env.ts";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "./stored-files.ts";
 import { answerAppEnvCard, answerAppInstallCard } from "../src/app-cards.ts";
 import { installMarketApp } from "../src/app-market.ts";
 import { appScriptTools, appTools } from "../src/apps-tools.ts";

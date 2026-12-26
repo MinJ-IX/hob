@@ -12,11 +12,13 @@ import { SetNavHead } from "./SettingsParts.tsx";
 import { isPreviewImage } from "../image-group.ts";
 import { Icon, type IconName } from "../icons.tsx";
 import { readStoredKnowledgeView, storeKnowledgeView, type KnowledgeView } from "../knowledge-view.ts";
+import { canUseOwnKeys } from "../account.ts";
 import {
   closeKnowledge, createKnowledgeCollection, deleteKnowledgeCollection, deleteKnowledgeEntry,
   fileUrl, jumpToItem, loadKnowledge, openFilePreview, openJob, patchKnowledgeEntry,
   photoUrl, renameKnowledgeCollection, setKnowledgeFilter, uploadKnowledge, useApp, type State,
   patchAssistant, reindexKnowledge, openSettings, setSection, setNotice,
+  getState,
 } from "../store.ts";
 import { fmtBytes, fmtWhen } from "../util.ts";
 import { FilePreviewOverlay } from "./FilePreview.tsx";
@@ -294,7 +296,7 @@ export function EntryRow({ entry, collections, assistants, selected, category, v
   const group = knowledgeGroup(entry.kind);
   const assistant = assistants.find((item) => item.id === entry.source?.assistantId);
   const source = entry.source;
-  const index = entry.index?.state === "queued" || entry.index?.state === "indexing" ? t("正在建索引…") : entry.index?.state === "failed" ? t("未能建索引：{error}", { error: entry.index.error || t("未知原因") }) : entry.index?.state === "unsupported" ? t("这类文件还不能建索引") : "";
+  const index = entry.index?.state === "queued" || entry.index?.state === "indexing" ? t("正在建索引…") : entry.index?.state === "failed" ? t("未能建索引：{error}", { error: entry.index.error || t("未知原因") }) : entry.index?.state === "unsupported" ? t("此类文件暂不支持建立索引") : "";
   const meta = [entry.origin === "upload" ? t("上传") : assistant?.name, fmtWhen(entry.updatedAt), fmtBytes(entry.size), entry.versions?.length ? t("第 {n} 版", { n: entry.versions.length + 1 }) : "", index].filter(Boolean).join(" · ");
   const compactMeta = [fmtWhen(entry.updatedAt), fmtBytes(entry.size)].filter(Boolean).join(" · ");
   const tags = entry.collections
@@ -444,11 +446,11 @@ export function EntryList({ knowledge, assistants, previewPath, upload, onUpload
         filtered ? (
           <FilterEmpty onReset={() => (onResetFilters ? onResetFilters() : setKnowledgeFilter({ q: "", kind: "", assistantId: "" }))} />
         ) : knowledge.category === "output" ? (
-          <EmptyState icon="doc" title={t("还没有助手产出")} action={{ label: t("去对话看看"), onClick: closeKnowledge }} />
+          <EmptyState icon="doc" title={t("暂无助手产出")} action={{ label: t("去对话看看"), onClick: closeKnowledge }} />
         ) : knowledge.category === "chat" ? (
-          <EmptyState icon="doc" title={t("还没有对话上传的文件")} action={{ label: t("去对话看看"), onClick: closeKnowledge }} />
+          <EmptyState icon="doc" title={t("暂无对话上传的文件")} action={{ label: t("去对话看看"), onClick: closeKnowledge }} />
         ) : (
-          <EmptyState icon="archive" title={t("还没有资料")} action={{ label: t("上传文件"), onClick: onUploadClick }} />
+          <EmptyState icon="archive" title={t("暂无资料")} action={{ label: t("上传文件"), onClick: onUploadClick }} />
         )
       ) : null}
       {knowledge.entries.length ? (
@@ -482,7 +484,7 @@ export function CollectionStatus({ collection, collections, assistants, embeddin
   return <div className="knowledge-status">
     <div>{bound.length ? t("供 {assistants} 使用", { assistants: bound.map((a) => a.name).join(t("、")) }) : <strong>{t("尚未有助手使用此知识库")}</strong>} · <button onClick={(e) => menu.toggle(collection.id, e.currentTarget)}>{bound.length ? t("修改") : t("选择助手")}</button></div>
     {menu.menu && createPortal(<div className="amenu knowledge-popup" ref={menu.box}><AssistantChoices collectionId={collection.id} collections={collections} assistants={assistants} busy={busy} setBusy={setBusy} /></div>, document.body)}
-    <div>{t("已建索引 {indexed}/{total}", { indexed: collection.indexed ?? 0, total: collection.count - (collection.unsupported ?? 0) })}{(collection.failed ?? 0) > 0 ? <> · {t("{n} 个失败", { n: collection.failed ?? 0 })} · <IndexRetry id={collection.id} busy={busy} setBusy={setBusy} /></> : null}{!embedding ? <> · {t("仅按关键词搜索")} · <button onClick={() => { openSettings(); setSection("knowledge"); }}>{t("前往设置向量模型")}</button></> : null}</div>
+    <div>{t("已建索引 {indexed}/{total}", { indexed: collection.indexed ?? 0, total: collection.count - (collection.unsupported ?? 0) })}{(collection.failed ?? 0) > 0 ? <> · {t("{n} 个失败", { n: collection.failed ?? 0 })} · <IndexRetry id={collection.id} busy={busy} setBusy={setBusy} /></> : null}{!embedding ? <> · {t("仅按关键词搜索")}{canUseOwnKeys(getState().me) ? <> · <button onClick={() => { openSettings(); setSection("knowledge"); }}>{t("前往设置向量模型")}</button></> : null}</> : null}</div>
   </div>;
 }
 

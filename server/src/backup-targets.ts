@@ -607,7 +607,8 @@ export interface S3TargetOptions {
 const DEFAULT_MULTIPART_THRESHOLD = 16 * 1024 * 1024;
 const DEFAULT_MULTIPART_PART = 8 * 1024 * 1024;
 
-export function createS3BackupTarget(options: S3TargetOptions): BackupTarget {
+/** objects、removeObject 不管是不是备份文件，给文件存储用；备份那边的 list、delete 只认备份文件名。 */
+export function createS3BackupTarget(options: S3TargetOptions): BackupTarget & { objects(): AsyncGenerator<{ name: string; size: number }>; removeObject(name: string): Promise<void> } {
   const { config, accessKey, secretKey } = options;
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
   const multipartThreshold = options.multipartThresholdBytes ?? DEFAULT_MULTIPART_THRESHOLD;
@@ -700,12 +701,15 @@ export function createS3BackupTarget(options: S3TargetOptions): BackupTarget {
       ...extraHeaders,
     };
 
+    // 只限等回应的时间：大文件的内容可以下很久，中途断流由 undici 自己的超时管
+    const waiting = new AbortController();
+    const timer = setTimeout(() => waiting.abort(new Error("S3 两分钟没有回应。")), 120_000);
     const response = await fetchImpl(targetUrl, {
       method,
       headers,
       body: body ? new Uint8Array(body) : undefined,
-      signal: AbortSignal.timeout(120_000),
-    });
+      signal: waiting.signal,
+    }).finally(() => clearTimeout(timer));
     if (!response.ok) {
       const errBody = await response.text().catch(() => "");
       const code = xmlTag(errBody, "Code");
@@ -804,8 +808,7 @@ export function createS3BackupTarget(options: S3TargetOptions): BackupTarget {
     async put(archiveName, localFilePath) {
       await this.putStream(archiveName, createReadStream(localFilePath));
     },
-    async list() {
-      const out: BackupArchiveInfo[] = [];
+    async *objects() {
       let continuationToken: string | undefined;
       do {
         const query: Array<[string, string]> = [["list-type", "2"]];
@@ -821,20 +824,19 @@ export function createS3BackupTarget(options: S3TargetOptions): BackupTarget {
           if (!fullKey) continue;
           const name = prefix && fullKey.startsWith(prefix) ? fullKey.slice(prefix.length) : fullKey;
           if (!name || name.includes("/")) continue;
-          const parsed = parseBackupFilename(name);
-          if (!parsed) continue;
           const size = Number(xmlTag(block, "Size") ?? "0");
-          out.push({
-            name,
-            size: Number.isFinite(size) ? size : 0,
-            createdAt: parsed.date.toISOString(),
-            encrypted: parsed.encrypted,
-            preRestore: parsed.preRestore,
-          });
+          yield { name, size: Number.isFinite(size) ? size : 0 };
         }
         const truncated = xmlTag(xml, "IsTruncated") === "true";
         continuationToken = truncated ? xmlTag(xml, "NextContinuationToken") : undefined;
       } while (continuationToken);
+    },
+    async list() {
+      const out: BackupArchiveInfo[] = [];
+      for await (const { name, size } of this.objects()) {
+        const parsed = parseBackupFilename(name);
+        if (parsed) out.push({ name, size, createdAt: parsed.date.toISOString(), encrypted: parsed.encrypted, preRestore: parsed.preRestore });
+      }
       return out.sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.name.localeCompare(a.name));
     },
     async getStream(archiveName) {
@@ -862,6 +864,9 @@ export function createS3BackupTarget(options: S3TargetOptions): BackupTarget {
       const name = assertSafeArchiveName(archiveName);
       if (!parseBackupFilename(name)) throw new Error(`只能删除 Hob 备份文件：${name}`);
       await signedFetch("DELETE", `${prefix}${name}`);
+    },
+    async removeObject(name) {
+      await signedFetch("DELETE", `${prefix}${assertSafeArchiveName(name)}`);
     },
     async test() {
       try {

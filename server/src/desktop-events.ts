@@ -36,6 +36,16 @@ export class DesktopEvents {
   restart() {
     this.stop();
     this.delay = 1000;
+    // 有屏幕要一直开着的，Hob 起来时就把桌面叫起来。只在这时叫一次：之后停了多半是管理员停的，或者硬盘快满了
+    this.connect(this.generation, !this.runtime.desktopScreens.keepsRunning());
+  }
+
+  /** 桌面刚被叫起来：不等下一次重连，现在就去看 */
+  nudge() {
+    if (this.open || this.socket || !this.timer) return;
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    this.delay = 1000;
     this.connect(this.generation);
   }
 
@@ -62,7 +72,7 @@ export class DesktopEvents {
         screens: this.screens,
         catalog: this.runtime.desktopScreens.catalog(),
         users: desktopScreenUsers(this.runtime),
-        connected: this.connected,
+        connected: this.reachable,
         ...(maxScreens !== undefined ? { maxScreens } : {}),
         ...(capabilities !== undefined ? { capabilities } : {}),
         ...this.runtime.desktopScreens.desktopVersionState(),
@@ -73,6 +83,8 @@ export class DesktopEvents {
   }
 
   get connected() { return this.open; }
+  /** 给界面看的：闲置停掉的桌面点开就会启动，和休眠一样，不是断开 */
+  get reachable() { return this.open || this.runtime.desktop.wakes; }
 
   private publish(screens: DesktopScreen[]) {
     this.screens = screens.map((screen) => {
@@ -106,12 +118,12 @@ export class DesktopEvents {
     }
   }
 
-  private connect(generation: number) {
+  private connect(generation: number, watch = true) {
     let connection: { url: string; token: string };
-    try { connection = this.runtime.desktop.connection(); } catch { this.retry(generation); return; }
+    try { connection = this.runtime.desktop.connection({ watch }); } catch { this.retry(generation); return; }
     const url = new URL("/api/events", connection.url);
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
-    const socket = new WebSocket(url, { headers: { Authorization: `Bearer ${connection.token}` } });
+    const socket = new WebSocket(url, { headers: { Authorization: `Bearer ${connection.token}` }, maxPayload: 4 * 1024 * 1024 });
     this.socket = socket;
     socket.on("open", () => {
       if (generation !== this.generation) return;

@@ -1,7 +1,7 @@
 // 应用图标（票 359）：从哪来（设过的 > 应用自带 > 通用的「应用」预设）、应用自带的怎么找（index.html、manifest、
 // 根目录的 favicon）、路径不许跑出应用目录、start_app / set_app_icon 的 icon 参数、用户设的不被助手覆盖、
 // 生成的那张图复制进应用数据、图片由 Hob 自己发。
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, statSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -9,11 +9,12 @@ import { APP_ICON_PRESET_NAMES, appIconTint } from "../../shared/app-icons.ts";
 import { appFile, findAppIcon, iconFromArg, iconUploadExt, ICON_EXTS } from "../src/app-icon.ts";
 import { hobBuiltinSkillFile } from "../src/skills.ts";
 import { appTools } from "../src/apps-tools.ts";
-import { assistantAppIconsDir, assistantAppsPath, assistantFilesDir } from "../src/config.ts";
+import { assistantAppIconsDir, assistantFilesDir } from "../src/config.ts";
 import { createApp } from "../src/http.ts";
 import type { AppRecord } from "../src/apps.ts";
 import type { AppIconChoice } from "../../shared/types.ts";
 import { makeHob, type TestHob } from "./helpers.ts";
+import { readFileSync, rmSync, writeFileSync } from "./stored-files.ts";
 
 const HOB = "http://127.0.0.1:31877";
 let hob: TestHob;
@@ -379,7 +380,7 @@ describe("接口：图片由 Hob 自己发，用户换的图标存在应用数�
     const reset = await app.request(`${HOB}/api/apps/pick/icon`, { method: "POST", headers, body: form({ kind: "default" }) });
     expect(reset.status).toBe(200);
     expect(hob.runtime.apps.get("pick")!.icon).toBeUndefined();
-    expect(JSON.parse(readFileSync(assistantAppsPath(hob.home, "hob"), "utf8")) as AppRecord[]).not.toContainEqual(expect.objectContaining({ id: "pick", icon: expect.anything() }));
+    expect(JSON.parse(readFileSync(join(hob.home, "assistants", "hob", "apps.json"), "utf8")) as AppRecord[]).not.toContainEqual(expect.objectContaining({ id: "pick", icon: expect.anything() }));
   });
 
   it("没登录取不到图标；删掉应用把上传的图一起删", async () => {

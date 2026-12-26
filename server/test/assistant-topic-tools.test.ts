@@ -707,7 +707,7 @@ describe("转交挪进话题完整状态机", () => {
     }
   });
 
-  it("话题内 hand_back 退回发起方一次；用户只在目标话题发言才会接管", async () => {
+  it("话题内 hand_back 退回发起方一次；话题里等着用户选时，只有在那个话题里打字才算回应", async () => {
     const hob = makeHob({}, { memory: "off" });
     try {
       addAssistant(hob, "multi", { name: "写作", topics: { enabledAt: "2026-11-26T00:00:00.000Z" } });
@@ -729,30 +729,25 @@ describe("转交挪进话题完整状态机", () => {
       });
       expect(resultSpy).toHaveBeenCalledTimes(1);
 
-      // 场景 B：挪进话题 tp-b 后，主对话与别的话题发消息不接管，只在目标话题发消息接管
+      // 场景 B：挪进话题后等用户选。主对话和别的话题发消息与它无关，在那个话题里发消息就是回应
       resultSpy.mockClear();
       const { topic: topicOther } = await hob.runtime.assistantTopics.create("multi", { title: "无关话题" });
-      let releaseApproval!: () => void;
-      const approvalGate = new Promise<void>((resolve) => { releaseApproval = resolve; });
       hob.faux.setResponses([
-        call("open_topic", { title: "接管验证", note: "转到话题" }),
+        call("open_topic", { title: "说明文档", note: "转到话题" }),
         call("ask_user", {
           title: "确认格式",
           options: [{ label: "Markdown" }, { label: "纯文本" }],
         }),
         text("主对话普通消息收到"),
         text("无关话题消息收到"),
-        async () => {
-          await approvalGate;
-          return text("用户接管后的回复");
-        },
+        text("按网页格式写好了"),
       ]);
 
       const d2 = await hob.runtime.delegations.start("hob", "multi", "写一份说明");
       await waitFor(() => hob.runtime.store.delegation(d2.id)?.status === "waiting");
       const targetTopicId = hob.runtime.store.delegation(d2.id)!.toTopicId!;
 
-      // 在主对话发消息、在无关话题发消息：都不接管 d2
+      // 在主对话、在无关话题发消息：都不动 d2
       await hob.runtime.router.send("multi", { text: "在主对话插一句话" });
       await hob.runtime.router.waitIdle("multi");
       await hob.runtime.router.send("multi", { text: "在别的话题说一句" }, { topicId: topicOther.id });
@@ -760,13 +755,13 @@ describe("转交挪进话题完整状态机", () => {
       expect(hob.runtime.store.delegation(d2.id)?.status).toBe("waiting");
       expect(resultSpy).not.toHaveBeenCalled();
 
-      // 在目标话题发消息：触发 takeOver 并通知发起方一次
-      await hob.runtime.router.send("multi", { text: "我自己接着写" }, { topicId: targetTopicId });
-      releaseApproval();
+      // 在目标话题发消息：接着办这件事，办完交回发起方一次
+      await hob.runtime.router.send("multi", { text: "都不要，做成网页" }, { topicId: targetTopicId });
       await hob.runtime.router.waitIdle("multi", 10_000, { topicId: targetTopicId });
       await waitFor(() => Boolean(hob.runtime.store.delegation(d2.id)?.reportedAt));
-      expect(hob.runtime.store.delegation(d2.id)?.status).toBe("takenOver");
+      expect(hob.runtime.store.delegation(d2.id)?.status).toBe("done");
       expect(resultSpy).toHaveBeenCalledTimes(1);
+      expect(resultSpy).toHaveBeenCalledWith("hob", d2.id, expect.stringContaining("按网页格式写好了"), false, undefined);
     } finally {
       hob.close();
     }
@@ -875,7 +870,7 @@ describe("转交挪进话题完整状态机", () => {
     }
   });
 
-  it("转交已接管或有 pendingResult 时调 open_topic 不覆盖 toTopicId、不走 relay", async () => {
+  it("转交已被用户停掉时调 open_topic 不覆盖 toTopicId、不走 relay", async () => {
     const hob = makeHob({}, { memory: "off" });
     try {
       addAssistant(hob, "multi", { name: "写作", topics: { enabledAt: "2026-11-26T00:00:00.000Z" } });
@@ -895,8 +890,9 @@ describe("转交挪进话题完整状态机", () => {
 
       hob.faux.setResponses([
         () => {
-          // 模拟用户在窗口期内接管转交，随后模型才执行 open_topic
-          hob.runtime.delegations.takeOver("multi");
+          // 用户在窗口期内停掉转交，随后模型才执行 open_topic（这里只改记录，不打断这一轮）
+          vi.spyOn(hob.runtime.router, "stop").mockResolvedValue();
+          void hob.runtime.delegations.stop(hob.runtime.store.delegations()[0]!.id);
           return call("open_topic", { title: "窗口期话题", note: "转过去继续" });
         },
         text("话题普通事件收到"),
@@ -910,7 +906,7 @@ describe("转交挪进话题完整状态机", () => {
       off();
 
       const storedDelegation = hob.runtime.store.delegation(delegation.id);
-      expect(storedDelegation?.status).toBe("takenOver");
+      expect(storedDelegation?.status).toBe("interrupted");
       expect(storedDelegation?.toTopicId).toBeUndefined();
       // moveToTopic 守卫拒绝后，不发带 toTopicId 的 delegation SSE，也不走 topic relay
       expect(

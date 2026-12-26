@@ -83,7 +83,7 @@ function assistantTopic(id: string, assistantId: string, extra: Partial<Assistan
 }
 
 /** 首页把助手和群归一成一种行；置顶、排先后都在这一层。 */
-const rows = (list: AssistantSummary[]) => conversations(list, [], {});
+const rows = (list: AssistantSummary[]) => conversations(list, []);
 
 function group(id: string, extra: Partial<GroupSummary> = {}): GroupSummary {
   return {
@@ -314,8 +314,8 @@ describe("置顶先后", () => {
 });
 
 describe("群和助手混在一起", () => {
-  const source = (assistants: AssistantSummary[], groups: GroupSummary[], groupPrefs: Record<string, { pinned: boolean; pinOrder?: number }> = {}) =>
-    homeGroups({ assistants, groups, groupPrefs, jobs: {}, approvals: {}, routines: [], query: "" }, NOW);
+  const source = (assistants: AssistantSummary[], groups: GroupSummary[]) =>
+    homeGroups({ assistants, groups, jobs: {}, approvals: {}, routines: [], query: "" }, NOW);
 
   it("对话里群和助手按最近消息排在一起", () => {
     const result = source(
@@ -335,8 +335,7 @@ describe("群和助手混在一起", () => {
         asst("hob", { pinned: true, pinOrder: 1 }),
         asst("page", { pinned: true, pinOrder: 0 }),
       ],
-      [group("g-home", { last: { at: minsAgo(1), speaker: "user", text: "在吗" } })],
-      { "g-home": { pinned: true, pinOrder: 2 } },
+      [group("g-home", { pinnedAt: minsAgo(5), pinOrder: 2, last: { at: minsAgo(1), speaker: "user", text: "在吗" } })],
     );
     expect(result.pins.map((row) => row.id)).toEqual(["page", "hob", "g-home"]);
   });
@@ -357,7 +356,6 @@ describe("群和助手混在一起", () => {
       {
         assistants: [asst("hob", { name: "Hob" })],
         groups: [group("g-home", { name: "运维", purpose: "存储、备份和服务" })],
-        groupPrefs: {},
         jobs: {},
         approvals: {},
         routines: [],
@@ -371,7 +369,7 @@ describe("群和助手混在一起", () => {
 
   it("群里有没回答的提问卡，群那行记成等你；别的群的卡片不算", () => {
     const ask = (groupId: string): Approval => ({ id: `ap-${groupId}`, assistantId: "hob", groupId, title: "怎么选", options: [{ key: "A", label: "A" }], status: "pending", source: "router", createdAt: minsAgo(2) });
-    const rows = (approvals: Record<string, Approval>) => conversations([], [group("g-team"), group("t-ask", { parentId: "g-team" })], {}, approvals);
+    const rows = (approvals: Record<string, Approval>) => conversations([], [group("g-team"), group("t-ask", { parentId: "g-team" })], approvals);
     const waiting = (list: ReturnType<typeof rows>) => (list[0]?.kind === "group" ? list[0].g.waiting : null);
     expect(waiting(rows({ ask: ask("t-ask") }))).toBe(true);
     expect(waiting(rows({ ask: ask("g-team") }))).toBe(true);
@@ -401,7 +399,7 @@ describe("群和助手混在一起", () => {
     expect(row?.kind === "group" ? row.g.waiting : null).toBe(false);
     expect(
       pinList(
-        conversations([], [group("g-topics"), group("t-one", { parentId: "g-topics" })], { "g-topics": { pinned: true }, "t-one": { pinned: true } }),
+        conversations([], [group("g-topics", { pinnedAt: minsAgo(5) }), group("t-one", { parentId: "g-topics", pinnedAt: minsAgo(5) })]),
         "",
       ).map((entry) => entry.id),
     ).toEqual(["g-topics"]);
@@ -441,8 +439,8 @@ describe("群和助手混在一起", () => {
 
     // 1. 单会话助手在传与不传 assistantTopics 时输出完全一致（即使存在同 assistantId 的孤立话题也不影响）
     const orphanTopic = assistantTopic("tp-orphan", "solo", { name: "不应汇总", unread: 9, busy: true, last: { text: "不应出现", at: minsAgo(1) } });
-    const singleBefore = conversations([single], [], {}, {});
-    const singleAfter = conversations([single], [], {}, {}, [orphanTopic]);
+    const singleBefore = conversations([single], [], {});
+    const singleAfter = conversations([single], [], {}, [orphanTopic]);
     expect(singleAfter).toEqual(singleBefore);
     expect(singleAfter[0]).toEqual({
       kind: "assistant",
@@ -462,7 +460,6 @@ describe("群和助手混在一起", () => {
         assistants: [single, planner],
         assistantTopics: topics,
         groups: [],
-        groupPrefs: {},
         jobs: {},
         approvals: {},
         routines: [],
@@ -484,7 +481,6 @@ describe("群和助手混在一起", () => {
         assistants: [{ ...planner, last: { text: "主对话刚刚说的", at: minsAgo(1) } }],
         assistantTopics: topics,
         groups: [],
-        groupPrefs: {},
         jobs: {},
         approvals: {},
         routines: [],
@@ -502,7 +498,6 @@ describe("群和助手混在一起", () => {
         assistants: [single, planner],
         assistantTopics: [assistantTopic("tp-ask", "planner", { name: "报税核对", busy: false, unread: 1 })],
         groups: [],
-        groupPrefs: {},
         jobs: {},
         approvals: {
           "ap-tp": approval("ap-tp", "pending", { assistantId: "planner", topicId: "tp-ask", source: "router" }),
@@ -562,7 +557,6 @@ describe("群和助手混在一起", () => {
         assistants: [planner, solo],
         assistantTopics: [seenTopicA, freshTopicB],
         groups: [],
-        groupPrefs: {},
         jobs: index([oldStuckInA, groupStuckForSolo]),
         approvals: {},
         routines: [],
@@ -601,7 +595,6 @@ describe("群和助手混在一起", () => {
         assistants: [planner],
         assistantTopics: [unseenStuckTopicA, freshTopicB],
         groups: [],
-        groupPrefs: {},
         jobs: index([oldStuckInA, doneInB]),
         approvals: {},
         routines: [],
@@ -624,7 +617,6 @@ describe("群和助手混在一起", () => {
         assistants: [planner],
         assistantTopics: [readTopicA, freshTopicB],
         groups: [],
-        groupPrefs: {},
         jobs: index([oldStuckInA, doneInB]),
         approvals: {},
         routines: [],
@@ -658,7 +650,6 @@ describe("群和助手混在一起", () => {
         assistants: [{ ...planner, unread: 1 }],
         assistantTopics: [{ ...seenTopicA, unread: 0 }, freshTopicB],
         groups: [],
-        groupPrefs: {},
         jobs: {},
         approvals: {},
         delegations: { "dg-a": topicDelegation },
@@ -675,7 +666,6 @@ describe("群和助手混在一起", () => {
         assistants: [planner],
         assistantTopics: [{ ...unseenStuckTopicA, unread: 1 }],
         groups: [],
-        groupPrefs: {},
         jobs: {},
         approvals: {},
         delegations: { "dg-a": topicDelegation },

@@ -87,7 +87,7 @@ describe("手机底部标签栏", () => {
   }, TIMEOUT);
 
   it("三格数字点了滚到对应的区段", async () => {
-    for (const [label, part] of [["等你处理", "asks"], ["进行中", "live"], ["今天做完", "today"]] as const) {
+    for (const [label, part] of [["等你处理", "asks"], ["进行中", "live"], ["今日已完成", "today"]] as const) {
       await openHome();
       await page.locator(".hs-tile", { hasText: label }).click();
       await page.waitForFunction((name) => {

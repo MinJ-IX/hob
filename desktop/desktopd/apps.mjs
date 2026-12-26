@@ -1063,7 +1063,7 @@ export class DesktopAppManager {
 
         // 跳过临时屏或已不存在的临时屏
         const meta = this.readScreenMeta(record.screenId);
-        if (meta?.ephemeral === true || (record.screenId.startsWith("ep-") && !this.screenExists(record.screenId))) {
+        if (meta?.ephemeral === true || (!meta && record.screenId.startsWith("ep-") && !this.screenExists(record.screenId))) {
           console.log(`desktopd: 跳过已不存在或临时屏 ${record.screenId} 的自启应用 ${record.id}`);
           return;
         }

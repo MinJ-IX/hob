@@ -1,10 +1,10 @@
-import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai";
 import type { Item } from "../../shared/types.ts";
 import { deriveItems } from "../src/router.ts";
 import { makeHob, text, waitFor, type TestHob } from "./helpers.ts";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
+import { fileOf, readFileSync } from "./stored-files.ts";
 
 /** 前端口子上能看到的东西：实时条目和流式增量。 */
 function watch(hob: TestHob, assistantId = "hob"): { items: Item[]; deltas: string[] } {
@@ -19,7 +19,7 @@ function watch(hob: TestHob, assistantId = "hob"): { items: Item[]; deltas: stri
 
 /** 刷新后（重新从会话文件推导）的对话条目。 */
 function fileItems(hob: TestHob): Item[] {
-  const entries = readFileSync(hob.runtime.store.routerFile("hob"), "utf8")
+  const entries = readFileSync(fileOf(hob.runtime.store.routerLog("hob")), "utf8")
     .split("\n")
     .filter(Boolean)
     .map((line) => JSON.parse(line) as SessionEntry)

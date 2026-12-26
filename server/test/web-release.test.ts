@@ -165,6 +165,10 @@ describe("网页原子切换与旧 chunk 保留", () => {
       expect(await oldChunk.text()).toContain("v1");
       const newHtml = await fetch(`${base}/`);
       expect(await newHtml.text()).toContain("index-v2.js");
+      // 文件名带哈希的长期留在浏览器里，网页入口每次都问有没有新版
+      expect(oldChunk.headers.get("cache-control")).toContain("immutable");
+      expect((await fetch(`${base}/assets/lazy-v2.js`)).headers.get("cache-control")).toContain("immutable");
+      expect(newHtml.headers.get("cache-control")).toBe("no-cache");
 
       // bootstrap 与 WebSocket 都拿到新版本指纹
       const boot2 = (await (await fetch(`${base}/api/bootstrap`, { headers: { cookie } })).json()) as { webVersion?: string };

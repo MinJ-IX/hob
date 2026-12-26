@@ -1,6 +1,7 @@
-import { execFile as nodeExecFile } from "node:child_process";
 import { tmpdir } from "node:os";
 import { proxyEnvironment, type ProxyEnvironmentSettings } from "./network-proxy.ts";
+import { runInSandbox } from "./sandbox/index.ts";
+import { inContainers } from "./sandbox/workspace.ts";
 
 /**
  * 免 Key 的联网搜索：通过 uvx 运行 WebRouter（https://github.com/Nimbleway/webrouter）的命令行。
@@ -85,7 +86,7 @@ export class WebRouterSearchProvider {
   readonly envVar = "";
 
   constructor(
-    private readonly execFile: ExecFile = nodeExecFile as unknown as ExecFile,
+    private readonly execFile: ExecFile,
     private readonly env: NodeJS.ProcessEnv = process.env,
     private readonly proxy: ProxyEnvironmentSettings = { proxy: "", noProxy: "" },
     private readonly platform: NodeJS.Platform = process.platform,
@@ -117,7 +118,13 @@ export class WebRouterSearchProvider {
   }
 }
 
+/** 单机在本机跑；服务器版在这个用户的沙箱里下载和运行，那里有自己的 PATH 和上网的代理，本机的变量不带进去。 */
+const runFor = (home: string): ExecFile => (file, args, { cwd, env, maxBuffer, signal }, callback) => {
+  runInSandbox(home, file, args, { cwd, env: inContainers() ? {} : env, timeoutMs: 60_000, maxBytes: maxBuffer, ...(signal ? { signal } : {}) })
+    .then(({ stdout }) => callback(null, stdout.toString("utf8")), (error: Error) => callback(error, ""));
+};
+
 /** proxy 是「设置 → 通用」里的代理：和 Hob 启动的其他子进程一样，先加上代理变量，再按白名单过滤。 */
-export function createWebRouterSearchProvider(proxy?: ProxyEnvironmentSettings): WebRouterSearchProvider {
-  return new WebRouterSearchProvider(undefined, process.env, proxy);
+export function createWebRouterSearchProvider(home: string, proxy?: ProxyEnvironmentSettings): WebRouterSearchProvider {
+  return new WebRouterSearchProvider(runFor(home), process.env, proxy);
 }

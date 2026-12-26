@@ -84,7 +84,7 @@ describe("供应商插件五种登录界面", () => {
     expect(html).toContain("https://github.com/login/device");
     expect(html).toContain("打开网页");
     expect(html).toContain("取消");
-    expect(html).toContain("等你在网页上确认");
+    expect(html).toContain("等待在网页中确认");
     // 两个复制按钮均统一为图标按钮（hob-icon-btn），不含带字复制按钮
     expect(html.match(/class="hob-icon-btn"/g)?.length).toBe(2);
     expect(html).not.toContain(">复制<");
@@ -298,7 +298,7 @@ describe("供应商插件五种登录界面", () => {
       />,
     );
     expect(html).toContain("开始登录");
-    expect(html).toContain("第一次登录会先在运行 Hob 的机器上装好 Antigravity CLI");
+    expect(html).toContain("首次登录时，将先在运行 Hob 的机器上安装 Antigravity CLI");
     expect(html).not.toContain("重新检测");
   });
 });

@@ -63,7 +63,7 @@ describe("群技能", () => {
       expect((await tools.find((tool) => tool.name === "start_job")!.execute("start", { title: "测试", note: "按群里的资料完成测试", skills: ["missing"] })).isError).not.toBe(true);
       await hob.runtime.jobs.waitIdle();
       const job = hob.runtime.store.jobs().find((item) => item.groupId === topic.id)!;
-      const loaded = open.mock.calls.find(([options]) => options.file === hob.runtime.store.workerFile(job.id))?.[0].skills ?? [];
+      const loaded = open.mock.calls.find(([options]) => options.log.path === hob.runtime.store.workerLog(job.id).path)?.[0].skills ?? [];
       expect(loaded.find((skill) => skill.name === info.name)?.filePath).toBe(listSkills(dir)[0].path);
       expect(loaded.find((skill) => skill.name === second.name)?.filePath).toBe(second.path);
       expect((await tools.find((tool) => tool.name === "save_skill")!.execute("edit", { name: info.name, edits: [{ old: "群步骤", new: "新群步骤" }] })).isError).not.toBe(true);

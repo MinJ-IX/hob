@@ -1,12 +1,11 @@
-import { exec as execCallback } from "node:child_process";
-import { realpathSync } from "node:fs";
-import { promisify } from "node:util";
-import { join } from "node:path";
+import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readSecrets } from "./secrets.ts";
 import { pluginOAuthLoggedIn, pluginOAuthNeedsRelogin, pluginOAuthProvider, type PluginOAuthConfig } from "./plugin-oauth.ts";
 import { McpOAuthAuthorizationRequiredError } from "@earendil-works/pi-mcp/oauth";
-import { JSON_RPC_ERROR_CODES, McpAbortError, McpAuthRequiredError, McpClient, McpError, McpHttpError, McpTimeoutError, StdioTransport, StreamableHttpTransport, limitMcpContent, normalizeMcpInputSchema, toLlmContent, validateMcpServerConfig, type CallToolResult, type McpServerConfigResult, type Tool } from "@earendil-works/pi-mcp";
+import { JSON_RPC_ERROR_CODES, McpAbortError, McpAuthRequiredError, McpClient, McpError, McpHttpError, McpTimeoutError, PipeTransport, StdioTransport, StreamableHttpTransport, limitMcpContent, normalizeMcpInputSchema, toLlmContent, validateMcpServerConfig, type CallToolResult, type McpServerConfigResult, type Tool } from "@earendil-works/pi-mcp";
 import type { Card, CardActionRequest, CardActionResult } from "../../shared/cards.ts";
 import type { CredentialProviderCapabilities, CredentialProviderReport, CredentialProviderStatus, PluginCredentialRole, PluginLoginRole, PluginToolLoginPollResult, PluginToolLoginStartResult, PluginToolLoginStatus, PluginToolLoginView } from "../../shared/types.ts";
 import { t } from "../../shared/i18n.ts";
@@ -17,10 +16,14 @@ import { buildElicitationCard, extractUrlElicitationsFromError, parseElicitation
 import { pauseToolTimeoutForUser, pausableTimer } from "./tool-timeout.ts";
 import type { TSchema } from "typebox";
 import { resolvePluginMcp, validatePluginValues } from "./plugin-config.ts";
-import { PluginStore, type InstalledPlugin } from "./plugin-store.ts";
+import { PluginHooks } from "./plugin-hooks.ts";
+import type { PluginSourcesOptions } from "./plugin-sources.ts";
+import { BUILTIN_SOURCE, PluginStore, type InstalledPlugin } from "./plugin-store.ts";
 import { proxyEnvironment, type ProxyEnvironmentSettings } from "./network-proxy.ts";
 import { memoryRegistry, type MemoryRegistry } from "./memory/registry.ts";
+import { runInSandbox, sandboxFor } from "./sandbox/index.ts";
 import { scrubSubprocessEnv } from "./subprocess-env.ts";
+import { createBuiltinVaultTransport } from "./vault-mcp.ts";
 
 export type PluginConnectionStatus = "pending_config" | "connecting" | "idle" | "connected" | "needs_login" | "needs_relogin" | "error";
 export interface PluginServiceState { pluginId: string; name: string; status: PluginConnectionStatus; missing?: string[]; error?: string; tools: Tool[]; toolErrors?: { name: string; reason: string }[]; oauth?: { declared: boolean; loggedIn: boolean }; login?: { roles: PluginLoginRole[]; status?: PluginToolLoginStatus } }
@@ -160,7 +163,7 @@ export const PLUGIN_IDLE_MS = 10 * 60 * 1000;
 export const PLUGIN_SPARE_IDLE_MS = 60 * 1000;
 /** 启动握手（initialize）单独的默认超时：不挤占之后每次工具调用的 timeout。 */
 export const PLUGIN_START_TIMEOUT_MS = 120 * 1000;
-const execSecret = promisify(execCallback);
+type Transport = StdioTransport | PipeTransport | StreamableHttpTransport;
 const isObject = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
 const LOGIN_ROLES = new Set<PluginLoginRole>(["status", "start", "poll", "logout"]);
 
@@ -280,18 +283,21 @@ function parseLoginPoll(
  */
 export class PluginHost {
   readonly store: PluginStore;
+  /** 插件在清单里声明的钩子：到点由 router / jobs / pi 叫 */
+  readonly hooks = new PluginHooks(this);
   private services = new Map<string, Service>();
   private reloads = new Map<string, Promise<void>>();
   private redactionValues = new Map<string, string[]>();
   private knownCredentialPlugins = new Set<string>();
   private pendingElicitations = new Map<string, PendingElicitation>();
+  private channelListeners = new Map<string, Set<(event: "connected" | Record<string, unknown>) => void>>();
   private closed = false;
   migrationErrors: string[] = [];
   memory: MemoryRegistry = memoryRegistry;
   onToolsChanged?: (assistantIds?: string[]) => void;
   /** 结算插件出的卡（答复以外的结局：过期、取消、服务端通知完成），runtime 接上 actions 的 settlePluginCard。 */
   settleCard?: (cardId: string, settlement: PluginCardSettlement) => void;
-  constructor(home: string, private readonly proxySettings: () => ProxyEnvironmentSettings = () => ({ proxy: "", noProxy: "" }), private readonly idleMs = PLUGIN_IDLE_MS, private readonly spareIdleMs = PLUGIN_SPARE_IDLE_MS, private readonly retryBaseDelayMs = 1000, private readonly startTimeoutMs = PLUGIN_START_TIMEOUT_MS) { this.store = new PluginStore(home, proxySettings, process.env.HOB_PLUGIN_OFFICIAL_URL); }
+  constructor(home: string, private readonly proxySettings: () => ProxyEnvironmentSettings = () => ({ proxy: "", noProxy: "" }), private readonly idleMs = PLUGIN_IDLE_MS, private readonly spareIdleMs = PLUGIN_SPARE_IDLE_MS, private readonly retryBaseDelayMs = 1000, private readonly startTimeoutMs = PLUGIN_START_TIMEOUT_MS, sourceOptions?: PluginSourcesOptions) { this.store = new PluginStore(home, proxySettings, process.env.HOB_PLUGIN_OFFICIAL_URL, sourceOptions); }
   private paths(id: string, profiles?: { name: string; config: Record<string, unknown> }[]) {
     const rawPluginRoot = join(this.store.home, "plugins", id);
     let plugin_root = rawPluginRoot;
@@ -303,7 +309,17 @@ export class PluginHost {
     }
     return { root: fileURLToPath(new URL("../../", import.meta.url)), plugin_root, plugin_data: join(this.store.home, "plugin-data", id), ...(profiles ? { profiles } : {}) };
   }
+  /** 只有来源是自带（BUILTIN_SOURCE）的密码库在 Hob 进程里跑，外部源装来的同名插件仍走子进程或沙箱。 */
+  private isBuiltinVault(id: string): boolean {
+    if (id !== "vault") return false;
+    try {
+      return this.store.get(id).source === BUILTIN_SOURCE;
+    } catch {
+      return false;
+    }
+  }
   private pluginKeepAlive(id: string): boolean {
+    if (this.isBuiltinVault(id)) return true;
     if (this.store.isKeepAlive(id)) return true;
     try {
       return this.store.runMode(id) === "resident";
@@ -667,6 +683,7 @@ export class PluginHost {
   private setLoginStatus(service: Service, status: PluginToolLoginStatus): void {
     const roles = (Object.keys(loginToolsIn(service.state.tools)) as PluginLoginRole[]);
     service.state.login = { roles, status };
+    this.rememberTools(service);
   }
   private notifyToolsChanged(pluginId: string): void {
     const plugin = this.store.list().find((item) => item.id === pluginId);
@@ -700,6 +717,7 @@ export class PluginHost {
     if (slot.state.login) {
       const fallback: PluginToolLoginStatus = { signedIn: fallbackSignedIn };
       slot.state.login = { ...slot.state.login, status: fallback };
+      this.rememberTools(slot);
       return fallback;
     }
     return undefined;
@@ -752,10 +770,11 @@ export class PluginHost {
     if (errors.length) state.toolErrors = errors;
     else delete state.toolErrors;
   }
-  async start(): Promise<void> { await Promise.all(this.store.list().map(p => this.reload(p.id))); }
-  async reload(id: string): Promise<void> {
+  async start(): Promise<void> { await Promise.all(this.store.list().map(p => this.reload(p.id, true))); }
+  /** starting：Hob 刚启动，不是有人改了配置或要重新连接 */
+  async reload(id: string, starting = false): Promise<void> {
     const previous = this.reloads.get(id) ?? Promise.resolve();
-    const next = previous.catch(() => {}).then(() => this.reloadPlugin(id));
+    const next = previous.catch(() => {}).then(() => this.reloadPlugin(id, starting));
     this.reloads.set(id, next);
     try { await next; } finally { if (this.reloads.get(id) === next) this.reloads.delete(id); }
   }
@@ -800,7 +819,7 @@ export class PluginHost {
   private createService(pluginId: string, name: string, state: PluginServiceState, raw?: unknown): Service {
     return { pluginId, name, state, ...(raw === undefined ? {} : { raw }), conns: [], stopped: false, single: isObject(raw) && raw.singleConnection === true, queue: Promise.resolve() };
   }
-  private async reloadPlugin(id: string): Promise<void> {
+  private async reloadPlugin(id: string, starting = false): Promise<void> {
     await this.stopPlugin(id);
     if (this.closed) return;
     const plugin = this.store.get(id);
@@ -828,7 +847,7 @@ export class PluginHost {
       for (const key of plugin.secretCommands ?? []) {
         const command = values[key];
         if (typeof command !== "string" || !command.startsWith("!")) throw new Error(`配置项 ${key} 的命令无效`);
-        try { values[key] = (await execSecret(command.slice(1), { timeout: 10_000, maxBuffer: 64 * 1024, env: scrubSubprocessEnv(process.env, this.memory, { home: this.store.home, userTools: false }) })).stdout.trim(); }
+        try { values[key] = (await runInSandbox(this.store.home, "/bin/sh", ["-c", command.slice(1)], { timeoutMs: 10_000, maxBytes: 64 * 1024, cwd: this.store.home, env: scrubSubprocessEnv(process.env, this.memory, { home: this.store.home, userTools: false }) })).stdout.toString().trim(); }
         catch { throw new Error(`配置项 ${key} 的取值命令执行失败`); }
       }
     } catch (error) {
@@ -843,8 +862,33 @@ export class PluginHost {
       if (isObject(raw) && raw.enabled === false) return;
       const service = this.createService(id, name, { pluginId: id, name, status: "connecting", tools: [] }, raw);
       this.services.set(this.key(id, name), service);
+      const known = starting ? this.knownTools(service) : undefined;
+      if (known) { Object.assign(service.state, known, { status: "idle" }); this.addConn(service, false).kind = "stdio"; return; }
       await this.connect(this.addConn(service, false));
     }));
+  }
+  // 每个人各用一个容器时，光是有哪些工具就要先替他开一个容器、把每个插件的程序跑一遍，才加载就占着。
+  // 所以记下上次连上时的工具和登录状态：插件的版本和配置没变就先用着，真要用时才启动。要一直连着的、替聊天软件收消息的照旧连。
+  private toolsFile(): string { return join(this.store.home, "cache/plugin-tools.json"); }
+  private readToolsFile(): Record<string, { mark: string; state: Pick<PluginServiceState, "tools" | "login"> }> {
+    try { return JSON.parse(readFileSync(this.toolsFile(), "utf8")); } catch { return {}; }
+  }
+  private toolsMark(service: Service): string { return createHash("sha256").update(JSON.stringify([this.store.get(service.pluginId).version, service.raw])).digest("hex"); }
+  private knownTools(service: Service): Pick<PluginServiceState, "tools" | "login"> | undefined {
+    if (sandboxFor(this.store.home).kind === "local" || this.pluginKeepAlive(service.pluginId)) return undefined;
+    const known = this.readToolsFile()[this.key(service.pluginId, service.name)];
+    return known?.mark === this.toolsMark(service) ? known.state : undefined;
+  }
+  private rememberTools(service: Service): void {
+    if (this.isBuiltinVault(service.pluginId)) return;
+    if (sandboxFor(this.store.home).kind === "local") return;
+    const all = this.readToolsFile(), key = this.key(service.pluginId, service.name), before = JSON.stringify(all[key]);
+    const { tools, login } = service.state;
+    if (service.primary?.kind === "stdio" && !tools.some((tool) => isObject(tool._meta) && tool._meta["hob/channel"] !== undefined)) all[key] = { mark: this.toolsMark(service), state: { tools, ...(login ? { login } : {}) } };
+    else delete all[key];
+    if (JSON.stringify(all[key]) === before) return;
+    // 记不下来只是下次启动要多连一次，不算插件的错
+    try { mkdirSync(dirname(this.toolsFile()), { recursive: true }); writeFileSync(this.toolsFile(), JSON.stringify(all)); } catch (error) { console.error("没有记下插件的工具", error); }
   }
   oauthTarget(id: string, service: string): { home: string; id: string; service: string; url: string; config: PluginOAuthConfig } {
     const { mcp, config } = this.store.files(id);
@@ -888,7 +932,10 @@ export class PluginHost {
   private scheduleRetry(connection: Connection): void {
     const { service } = connection;
     if (connection.stopped || service.stopped || this.closed || connection.retry) return;
-    const delay = Math.min(this.retryBaseDelayMs * 2 ** Math.min(connection.retryCount ?? 0, 5), 30_000);
+    // 沙箱开着、里面的程序自己起不来（少装了东西、没配对）：越等越久，不然隔半分钟一次，沙箱永远闲不下来，占着名额。用到时照样马上连
+    const sandbox = sandboxFor(this.store.home);
+    const longest = sandbox.kind === "container" && sandbox.running ? 30 * 60_000 : 30_000;
+    const delay = Math.min(this.retryBaseDelayMs * 2 ** Math.min(connection.retryCount ?? 0, 11), longest);
     connection.retryCount = (connection.retryCount ?? 0) + 1;
     connection.retry = setTimeout(() => {
       connection.retry = undefined;
@@ -941,7 +988,17 @@ export class PluginHost {
     connection.connecting = task;
     try { await task; } finally { if (connection.connecting === task) connection.connecting = undefined; }
   }
+  /** 渠道插件：听它推来的东西，以及它的服务（重新）连上了。返回取消。 */
+  onChannel(pluginId: string, listener: (event: "connected" | Record<string, unknown>) => void): () => void {
+    const listeners = this.channelListeners.get(pluginId) ?? new Set();
+    this.channelListeners.set(pluginId, listeners.add(listener));
+    return () => { listeners.delete(listener); };
+  }
+  private tellChannel(pluginId: string, event: "connected" | Record<string, unknown>): void {
+    for (const listener of this.channelListeners.get(pluginId) ?? []) listener(event);
+  }
   private newClient(connection: Connection, startTimeoutMs: number, requestTimeoutMs: number): McpClient {
+    const { service } = connection;
     connection.requestTimeoutMs = requestTimeoutMs;
     const client = new McpClient({
       name: "Hob",
@@ -952,6 +1009,7 @@ export class PluginHost {
     connection.client = client;
     client.setRequestHandler("elicitation/create", (params, { signal }) => this.handleElicitation(connection, params, signal));
     client.onNotification("notifications/elicitation/complete", (params) => this.handleElicitationComplete(connection, params));
+    client.onNotification("notifications/hob/channel", (params) => { if (isObject(params)) this.tellChannel(service.pluginId, params); });
     client.onClose(() => this.handleConnectionClosed(connection, client));
     return client;
   }
@@ -967,23 +1025,34 @@ export class PluginHost {
       this.dropConn(service, connection);
       return;
     }
+    // 沙箱停了（重启、内存不够、后台停的）：没人在用就不去重连，不然又替他开一个，占着别人的名额。用到时再连
+    if (connection.kind === "stdio" && this.knownTools(service)) { service.state.status = "idle"; return; }
     service.state.status = "error";
     service.state.error = "MCP 连接已断开";
     delete service.state.login;
     this.scheduleRetry(connection);
   }
-  private makeTransport(service: Service, parsed: Extract<McpServerConfigResult, { kind: "stdio" | "http" }>): StdioTransport | StreamableHttpTransport {
+  private makeTransport(service: Service, parsed: Extract<McpServerConfigResult, { kind: "stdio" | "http" }>): Transport {
+    // 自带密码库在 Hob 进程里直连，不启子进程、不碰用户沙箱
+    if (parsed.kind === "stdio" && this.isBuiltinVault(service.pluginId)) {
+      return createBuiltinVaultTransport(this.store.home);
+    }
+    const sandbox = sandboxFor(this.store.home);
+    const env = parsed.kind === "stdio" ? {
+      ...parsed.config.env,
+      ...proxyEnvironment(scrubSubprocessEnv(process.env, this.memory, { home: this.store.home }), this.proxySettings()),
+    } : undefined;
     return parsed.kind === "stdio"
-      ? new StdioTransport({
-          command: parsed.config.command,
-          args: parsed.config.args,
-          cwd: parsed.config.cwd,
-          inheritEnv: false,
-          env: {
-            ...parsed.config.env,
-            ...proxyEnvironment(scrubSubprocessEnv(process.env, this.memory, { home: this.store.home }), this.proxySettings()),
-          },
-        })
+      ? sandbox.kind === "local"
+        ? new StdioTransport({ command: parsed.config.command, args: parsed.config.args, cwd: parsed.config.cwd, inheritEnv: false, env })
+        : new PipeTransport({ open: async ({ onStdout, onStderr }) => {
+            const child = sandbox.spawn(parsed.config.command, parsed.config.args ?? [], { cwd: parsed.config.cwd ?? this.store.home, env: env!, stdin: "pipe" });
+            child.stdout!.on("data", onStdout);
+            child.stderr!.on("data", onStderr);
+            // 没起来的原因（比如沙箱名额满了）和程序自己写的报错放在一处，页面上才看得到
+            const exited = new Promise<void>((done, fail) => { child.on("error", (error) => { onStderr(Buffer.from(`${error.message}\n`)); fail(error); }); child.on("close", () => done()); });
+            return { write: (data) => { child.stdin!.write(data); }, closeStdin: () => { child.stdin!.end(); }, close: () => { child.kill("SIGKILL"); }, exited };
+          } })
       : new StreamableHttpTransport({ url: parsed.config.url, headers: parsed.config.headers, authProvider: pluginOAuthProvider(this.oauthTarget(service.pluginId, service.name)) });
   }
   /**
@@ -1022,8 +1091,8 @@ export class PluginHost {
     return typeof raw === "number" && Number.isFinite(raw) && raw > 0 ? raw * 1000 : this.startTimeoutMs;
   }
   /** 本地服务启动就退出时，原因在它的 stderr 里；只取最后几行；启动超时单独写明等了多久，和调用超时分开。 */
-  private describeConnectError(error: unknown, transport: StdioTransport | StreamableHttpTransport, startupTimeoutMs?: number): string {
-    const stderr = transport instanceof StdioTransport ? transport.stderr.trim().split("\n").slice(-5).join("\n").slice(-600) : "";
+  private describeConnectError(error: unknown, transport: Transport, startupTimeoutMs?: number): string {
+    const stderr = "stderr" in transport ? transport.stderr.trim().split("\n").slice(-5).join("\n").slice(-600) : "";
     let message: string;
     if (startupTimeoutMs !== undefined && error instanceof McpTimeoutError) {
       const waited = startupTimeoutMs >= 1000
@@ -1033,7 +1102,8 @@ export class PluginHost {
     } else {
       message = error instanceof Error ? error.message : String(error);
     }
-    return stderr ? `${message}：${stderr}` : message;
+    // 起来就退出的，英文那句只是「连接断了」，有用的是它自己说的
+    return stderr ? `${/connection closed/i.test(message) ? "插件没有启动起来" : message}：${stderr}` : message;
   }
   private async connectPrimary(connection: Connection): Promise<void> {
     const { service } = connection;
@@ -1051,7 +1121,7 @@ export class PluginHost {
     const requestTimeoutMs = (parsed.config.timeout ?? 15) * 1000;
     const client = this.newClient(connection, startTimeoutMs, requestTimeoutMs);
     let hadCredentials = false;
-    let transport: StdioTransport | StreamableHttpTransport | undefined;
+    let transport: Transport | undefined;
     let connecting = true;
     try {
       if (parsed.kind === "http") {
@@ -1092,7 +1162,9 @@ export class PluginHost {
         if (!wasUnexposed && prevTools !== "[]") this.notifyToolsChanged(service.pluginId);
       } else {
         state.status = "connected";
+        this.rememberTools(service);
         this.armIdle(connection);
+        this.tellChannel(service.pluginId, "connected");
         if (JSON.stringify(tools) !== prevTools || (wasUnexposed && tools.length > 0)) {
           this.notifyToolsChanged(service.pluginId);
         }
@@ -1447,6 +1519,8 @@ export type PluginAgentTool = Omit<ToolDefinition<any, any>, "execute"> & {
 
 function visibleToModel(tool: Tool): boolean {
   const meta = tool._meta;
+  // 渠道的收发由 Hob 叫，不是给助手用的工具
+  if (meta?.["hob/channel"] !== undefined) return false;
   const ui = isObject(meta?.ui) ? meta.ui : undefined;
   const visibility = ui?.visibility;
   return !(Array.isArray(visibility) && visibility.every((item) => item !== "model"));
@@ -1459,7 +1533,9 @@ export function pluginToolsForAssistant(host: PluginHost, assistantId: string, r
   for (const plugin of host.store.list()) {
     if (!plugin.enabled || (plugin.assistants && !plugin.assistants.includes(assistantId))) continue;
     const states = host.states(plugin.id).filter(state => ["connected", "idle", "connecting"].includes(state.status));
-    const visibleStates = states.map((state) => ({ ...state, tools: state.tools.filter(visibleToModel) }));
+    // 钩子的处理程序不出现在模型的工具列表里（声明了 alsoTool 的除外）
+    const hookOnly = host.hooks.hookOnlyTools(plugin.id);
+    const visibleStates = states.map((state) => ({ ...state, tools: state.tools.filter((tool) => visibleToModel(tool) && !hookOnly.has(`${state.name}/${tool.name}`)) }));
     const count = visibleStates.reduce((n, state) => n + state.tools.length, 0);
     for (const state of visibleStates) {
       const errors: { name: string; reason: string }[] = [];

@@ -50,7 +50,7 @@ beforeEach(() => {
     connected: true,
   };
 });
-it("助手自己工作时显示进行中但不显示命令行", () => { data.profiles.hob.assistant.busy = true; const html = renderToStaticMarkup(<Panel page={null} />); expect(html).toContain("进行中"); expect(html).not.toContain('class="screen '); });
+it("助手自己工作时显示进行中但不显示命令行", () => { data.assistants[0].busy = true; const html = renderToStaticMarkup(<Panel page={null} />); expect(html).toContain("进行中"); expect(html).not.toContain('class="screen '); });
 it("等你处理和排队不显示命令行", () => { data.jobs = { j: job("queued") }; data.approvals = { p: { assistantId: "hob", status: "pending" } }; const waiting = renderToStaticMarkup(<Panel page={null} />); expect(waiting).toContain("等你处理"); expect(waiting).not.toContain('class="screen '); data.approvals = {}; const queued = renderToStaticMarkup(<Panel page={null} />); expect(queued).toContain("排队中"); expect(queued).not.toContain('class="screen '); });
 it("进行中显示小屏和说明", () => { data.jobs = { j: job("running") }; const html = renderToStaticMarkup(<Panel page={null} />); expect(html).toContain('class="screen '); expect(html).toContain("任务详情"); expect(html).toContain("进行中"); });
 it("运行中的云桌面显示侧栏展开按钮", () => {
@@ -98,7 +98,7 @@ it("已有技能时刷新仍显示列表", () => {
   expect(failed).toContain("加载失败：网络错误");
   data.assistantSkills.hob = { loading: true, loaded: true, error: null, skills: [] };
   const empty = renderToStaticMarkup(<Panel page={{ kind: "skills" }} />);
-  expect(empty).toContain("还没有技能");
+  expect(empty).toContain("暂无技能");
   expect(empty).not.toContain("正在加载…");
 });
 it("停止任务的上次显示状态和知识库加载状态", () => {

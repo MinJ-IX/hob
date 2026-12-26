@@ -106,144 +106,22 @@ describe("工具调用时限", () => {
     expect(result.content).toEqual([{ type: "text", text: "完成" }]);
   });
 
-  it("内置 desktop_exec 显式 1..600 整数秒使用自身超时及收尾预算，不被默认 6 分钟提早切断", async () => {
+  it("只有 bash 的 timeout 能改时限：别的工具传 timeout 仍按默认时限", async () => {
     vi.useFakeTimers();
     try {
       let aborted = false;
-      const tool = fixture("desktop_exec", async (_id, _args, signal) => {
+      const tool = fixture("search", async (_id, _args, signal) => {
         signal?.addEventListener("abort", () => { aborted = true; });
-        await new Promise(resolve => setTimeout(resolve, 610_000));
-        return { content: [{ type: "text", text: "长时间命令完成" }], details: undefined };
+        return new Promise(() => {});
       });
-      let settled = false;
-      const pending = limitToolCalls([tool], () => 6 * 60_000)[0].execute("id", { command: "make", timeout: 600 }, undefined, undefined, {} as never);
-      void pending.then(() => { settled = true; });
-
-      await vi.advanceTimersByTimeAsync(6 * 60_000);
+      const pending = limitToolCalls([tool], () => 120)[0].execute("id", { timeout: 600 }, undefined, undefined, {} as never);
+      await vi.advanceTimersByTimeAsync(119);
       expect(aborted).toBe(false);
-      expect(settled).toBe(false);
-
-      await vi.advanceTimersByTimeAsync(240_000); // 共 600s，仍在收尾预算内
-      expect(aborted).toBe(false);
-      expect(settled).toBe(false);
-
-      await vi.advanceTimersByTimeAsync(10_000); // 610s 正常结束
+      await vi.advanceTimersByTimeAsync(1);
       const result = await pending;
-      expect(aborted).toBe(false);
-      expect(result.isError).not.toBe(true);
-      expect(result.content).toEqual([{ type: "text", text: "长时间命令完成" }]);
-    } finally { vi.useRealTimers(); }
-  });
-
-  it("内置 desktop_exec 显式 1..600 整数秒超过自身超时加收尾预算后仍会被中止（含 1 秒与 600 秒边界）", async () => {
-    vi.useFakeTimers();
-    try {
-      for (const timeoutSec of [1, 600]) {
-        let aborted = false;
-        const tool = fixture("desktop_exec", async (_id, _args, signal) => {
-          signal?.addEventListener("abort", () => { aborted = true; });
-          return new Promise(() => {});
-        });
-        let settled = false;
-        const pending = limitToolCalls([tool], () => 6 * 60_000)[0].execute("id", { command: "hang", timeout: timeoutSec }, undefined, undefined, {} as never);
-        void pending.then(() => { settled = true; });
-
-        const expectedLimitMs = timeoutSec * 1000 + DESKTOP_EXEC_TIMEOUT_OVERHEAD_MS;
-        await vi.advanceTimersByTimeAsync(expectedLimitMs - 1);
-        expect(aborted).toBe(false);
-        expect(settled).toBe(false);
-
-        await vi.advanceTimersByTimeAsync(1);
-        const result = await pending;
-        expect(aborted).toBe(true);
-        expect(result.isError).toBe(true);
-        expect(result.content[0].text).toContain(`「desktop_exec」超过显式超时（${timeoutSec} 秒）及收尾预算仍未结束`);
-      }
-    } finally { vi.useRealTimers(); }
-  });
-
-  it("内置 desktop_exec 显式超时期间，用户取消仍立即传递并中止调用", async () => {
-    vi.useFakeTimers();
-    try {
-      let innerSignal: AbortSignal | undefined;
-      let aborted = false;
-      const tool = fixture("desktop_exec", async (_id, _args, signal) => {
-        innerSignal = signal;
-        signal?.addEventListener("abort", () => { aborted = true; });
-        return new Promise(() => {});
-      });
-      const controller = new AbortController();
-      const pending = limitToolCalls([tool], () => 6 * 60_000)[0].execute("id", { command: "sleep 600", timeout: 600 }, controller.signal, undefined, {} as never);
-      await Promise.resolve();
-      expect(innerSignal?.aborted).toBe(false);
-
-      controller.abort();
       expect(aborted).toBe(true);
-      expect(innerSignal?.aborted).toBe(true);
-      await expect(pending).rejects.toThrow("aborted");
-
-      // 调用前已中止的 signal 也立即生效
-      const alreadyAborted = new AbortController();
-      alreadyAborted.abort();
-      let preAbortedSeen = false;
-      const tool2 = fixture("desktop_exec", async (_id, _args, signal) => {
-        preAbortedSeen = Boolean(signal?.aborted);
-        return new Promise(() => {});
-      });
-      await expect(
-        limitToolCalls([tool2], () => 6 * 60_000)[0].execute("id2", { command: "sleep 600", timeout: 600 }, alreadyAborted.signal, undefined, {} as never),
-      ).rejects.toThrow("aborted");
-      expect(preAbortedSeen).toBe(true);
-    } finally { vi.useRealTimers(); }
-  });
-
-  it("desktop_exec 未指定 timeout、非法 timeout、其他工具与插件同名工具均保持默认时限不变", async () => {
-    vi.useFakeTimers();
-    try {
-      const protoArgs = Object.assign(Object.create({ timeout: 600 }), { command: "echo proto" });
-      const cases: Array<{ label: string; tool: ToolDefinition<any, any>; args: unknown }> = [
-        { label: "未指定 timeout", tool: fixture("desktop_exec", () => new Promise(() => {})), args: { command: "sleep 10" } },
-        { label: "timeout=undefined", tool: fixture("desktop_exec", () => new Promise(() => {})), args: { command: "sleep 10", timeout: undefined } },
-        { label: "timeout=0", tool: fixture("desktop_exec", () => new Promise(() => {})), args: { command: "sleep 10", timeout: 0 } },
-        { label: "timeout=-5", tool: fixture("desktop_exec", () => new Promise(() => {})), args: { command: "sleep 10", timeout: -5 } },
-        { label: "timeout=601", tool: fixture("desktop_exec", () => new Promise(() => {})), args: { command: "sleep 10", timeout: 601 } },
-        { label: "timeout=1.5", tool: fixture("desktop_exec", () => new Promise(() => {})), args: { command: "sleep 10", timeout: 1.5 } },
-        { label: "timeout=NaN", tool: fixture("desktop_exec", () => new Promise(() => {})), args: { command: "sleep 10", timeout: Number.NaN } },
-        { label: "timeout=Infinity", tool: fixture("desktop_exec", () => new Promise(() => {})), args: { command: "sleep 10", timeout: Number.POSITIVE_INFINITY } },
-        { label: "timeout 为字符串", tool: fixture("desktop_exec", () => new Promise(() => {})), args: { command: "sleep 10", timeout: "600" } },
-        { label: "timeout=null", tool: fixture("desktop_exec", () => new Promise(() => {})), args: { command: "sleep 10", timeout: null } },
-        { label: "原型链继承的 timeout", tool: fixture("desktop_exec", () => new Promise(() => {})), args: protoArgs },
-        { label: "其他工具传 timeout", tool: fixture("search", () => new Promise(() => {})), args: { timeout: 600 } },
-        {
-          label: "带 namespace 的插件 desktop_exec",
-          tool: { ...fixture("desktop_exec", () => new Promise(() => {})), namespace: { name: "desktop" } },
-          args: { command: "sleep 10", timeout: 600 },
-        },
-        {
-          label: "已包装去 namespace 但带插件 label 的 desktop_exec",
-          tool: { ...fixture("desktop_exec", () => new Promise(() => {})), label: "desktop · exec" },
-          args: { command: "sleep 10", timeout: 600 },
-        },
-      ];
-
-      for (const item of cases) {
-        let aborted = false;
-        const wrapped = limitToolCalls([{
-          ...item.tool,
-          execute: async (_id, _args, signal) => {
-            signal?.addEventListener("abort", () => { aborted = true; });
-            return new Promise(() => {});
-          },
-        }], () => 120)[0];
-        const pending = wrapped.execute("id", item.args as never, undefined, undefined, {} as never);
-        await vi.advanceTimersByTimeAsync(119);
-        expect(aborted, item.label).toBe(false);
-        await vi.advanceTimersByTimeAsync(1);
-        const result = await pending;
-        expect(aborted, item.label).toBe(true);
-        expect(result.isError, item.label).toBe(true);
-        expect(result.content[0].text, item.label).toContain("0.002 分钟没有结束，Hob 停掉了这次调用。");
-      }
+      expect(result.isError).toBe(true);
+      expect(result.content[0].text).toContain("0.002 分钟没有结束，Hob 停掉了这次调用。");
     } finally { vi.useRealTimers(); }
   });
 });

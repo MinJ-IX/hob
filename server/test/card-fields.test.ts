@@ -1,7 +1,7 @@
-import { readFileSync } from "node:fs";
 import { expect, it } from "vitest";
 import { answerCard, saveCardValues } from "../src/actions.ts";
 import { makeHob, text, waitFor } from "./helpers.ts";
+import { fileOf, readFileSync } from "./stored-files.ts";
 
 it.each(["card", "form", "checklist"])("%s 卡片按实际字段保存、校验和回话", async (kind) => {
   const hob = makeHob({}, { memory: "off" });
@@ -34,7 +34,7 @@ ${fields}`;
     expect(runtime.store.card(record.id)?.result?.values).toEqual({ ...values, stars: 4, ...(kind === "checklist" ? { cut: true } : {}) });
     await waitFor(() => hob.faux.state.callCount === 2);
     await runtime.router.waitIdle("hob");
-    const history = readFileSync(runtime.store.routerFile("hob"), "utf8");
+    const history = readFileSync(fileOf(runtime.store.routerLog("hob")), "utf8");
     expect(history).toContain("长度：1.5 米");
     expect(history).toContain("手感：4/5");
     if (kind === "checklist") {

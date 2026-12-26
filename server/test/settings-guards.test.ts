@@ -1,11 +1,11 @@
 import { createServer } from "node:http";
-import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { buildRouterTools } from "../src/router-tools.ts";
 import { bindingForProvider, providerBindingSecretName } from "../src/providers.ts";
 import { writeSecret } from "../src/secrets.ts";
 import { makeHob } from "./helpers.ts";
+import { existsSync, readFileSync } from "./stored-files.ts";
 
 const servers: ReturnType<typeof createServer>[] = [];
 afterEach(async () => {

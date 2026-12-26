@@ -16,6 +16,11 @@ concurrency:
 jobs:
   test:
     runs-on: ubuntu-latest
+    # 整套要二十多分钟，分三份同时跑
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -24,6 +29,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run typecheck
+        if: matrix.shard == 1
       - name: Install Chinese font for browser layout tests
         working-directory: ${{ runner.temp }}
         run: |
@@ -31,7 +37,33 @@ jobs:
           echo 'faa6c9df652116dde789d351359f3d7e5d2285a2b2a1f04a2d7244df706d5ea9  NotoSansSC-Regular.otf' | sha256sum --check
           install -Dm644 NotoSansSC-Regular.otf "$HOME/.local/share/fonts/NotoSansSC-Regular.otf"
           fc-cache -f "$HOME/.local/share/fonts"
-      - run: npm test
+      - run: npm test -- --shard=${{ matrix.shard }}/3
         env:
           # 避免启动时后台克隆官方插件源与测试临时目录的清理竞争。
           HOB_PLUGIN_OFFICIAL_URL: http://127.0.0.1:1/index.json
+
+  # 镜像打得出来，服务器版的装、升级、退回、恢复都走得通
+  server:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: hob:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      # 演练用当前代码打的云桌面：发版提交上，这个版本的镜像还没发布，拉不到
+      - id: desktop
+        run: echo "version=$(node -p 'require("./desktop/desktopd/package.json").version')" >> "$GITHUB_OUTPUT"
+      - uses: docker/build-push-action@v6
+        with:
+          context: desktop
+          load: true
+          tags: ghcr.io/ffattiger/hob-desktop:${{ steps.desktop.outputs.version }}
+          cache-from: type=gha,scope=desktop
+          cache-to: type=gha,mode=max,scope=desktop
+      - run: scripts/rehearse-server.sh hob:ci

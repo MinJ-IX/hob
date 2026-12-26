@@ -23,14 +23,15 @@ const state = vi.hoisted(() => ({
     work: { ref: "", thinking: "high" as const },
   } as ModelSettings,
   items: {} as Record<string, Item[]>,
+  me: null as unknown,
 }));
 
 vi.mock("../store.ts", () => {
   const get = () => ({
+    me: state.me,
     assistants: [hob],
     assistantTopics: [],
     groups: [],
-    groupPrefs: {},
     groupItems: {},
     groupGen: {},
     groupPages: {},
@@ -148,6 +149,7 @@ describe("首次使用引导卡片", () => {
       work: { ref: "", thinking: "high" },
     };
     state.items = { hob: [] };
+    state.me = null;
   });
 
   it("没配模型时桌面和手机首页只显示卡片，配好后卡片消失并恢复输入框", () => {
@@ -195,6 +197,22 @@ describe("首次使用引导卡片", () => {
     expect(readyPhone).not.toContain("hs-tiles");
     expect(readyPhone).not.toContain("今天暂无待办事项");
     expect(readyPhone).not.toContain("现在没有要你处理的事");
+  });
+
+  it("普通用户没有可用模型：说明情况和找谁，不叫他去添加；能用自己的 Key 的才多一个次要按钮", () => {
+    const show = (ownKeys: boolean) => {
+      state.me = { id: "u1", name: "Ann", email: "ann@example.com", role: "member", can: { hostSettings: false, ownKeys } };
+      return [<Home />, <PhoneHome />, <Chat />].map((page) => renderToStaticMarkup(page));
+    };
+    for (const html of show(false)) {
+      expect(html).toContain("模型服务暂不可用");
+      expect(html).toContain("请稍后再试。如仍无法使用，请联系管理员。");
+      expect(html).not.toMatch(/添加一个模型|添加服务商|使用自己的 API Key/);
+    }
+    for (const html of show(true)) {
+      expect(html).toContain("使用自己的 API Key");
+      expect(html).not.toMatch(/添加一个模型|添加服务商/);
+    }
   });
 
   it("对话页没配模型时发消息后，报错可点击且前往设置卡片仍保留", () => {

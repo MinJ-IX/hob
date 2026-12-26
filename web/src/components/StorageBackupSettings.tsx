@@ -31,6 +31,7 @@ import type {
   StorageCategoryKey,
   StorageStats,
 } from "../../../shared/types.ts";
+import { canHost } from "../account.ts";
 import { Icon } from "../icons.tsx";
 import {
   cancelBackupRestore,
@@ -78,6 +79,7 @@ function categoryLabel(key: StorageCategoryKey): string {
     case "settings": return t("设置和密钥");
     case "assistantWork": return t("助手工作目录");
     case "jobWork": return t("任务工作目录");
+    case "desktop": return t("云桌面");
     case "cache": return t("缓存");
     case "backups": return t("迁移留下的旧备份");
     case "other": return t("其他");
@@ -220,7 +222,7 @@ function backupSummaryText(view: BackupView): string {
   if (view.status.lastSuccessAt) {
     parts.push(t("上次成功 {when}", { when: fmtAgo(view.status.lastSuccessAt) }));
   } else {
-    parts.push(t("还没有备份记录"));
+    parts.push(t("暂无备份记录"));
   }
   if (view.status.nextRunAt) {
     parts.push(t("下次 {when}", { when: fmtWhen(view.status.nextRunAt) }));
@@ -359,7 +361,10 @@ export function StorageBackupSettingsSection() {
     void loadStorage();
   }, []);
 
+  // 几个人共用的服务器由管理员统一备份，磁盘也是大家的
+  const host = canHost(s.me);
   useEffect(() => {
+    if (!host) return;
     let live = true;
     void loadBackup()
       .then((v) => {
@@ -1269,7 +1274,7 @@ export function StorageBackupSettingsSection() {
       </div>
 
       {/* 4. 备份哪些 */}
-      <div className="lbl">{t("备份哪些")}</div>
+      <div className="lbl">{t("备份内容")}</div>
       <div className="plist sb-scope-list">
         {BACKUP_SCOPE_ITEMS.map((key) => {
           const checked = isBackupCategory(key)
@@ -1340,7 +1345,7 @@ export function StorageBackupSettingsSection() {
       {!targetReady ? (
         <>
           <div className="note">
-            {t("还没有设置备份目标。")}
+            {t("尚未设置备份目标。")}
           </div>
           <div className="ctl" style={{ marginTop: "10px" }}>
             <button type="button" className="hob-btn" onClick={openBackupForm}>
@@ -1471,7 +1476,7 @@ export function StorageBackupSettingsSection() {
 
   return (
     <>
-      <PageHead title={t("存储与备份")} />
+      <PageHead title={host ? t("存储与备份") : t("存储")} />
 
       {storageError ? <div className="badline" role="status">{storageError}</div> : null}
       {loadError ? <div className="badline" role="status">{t("读取备份设置失败：{error}", { error: loadError })}</div> : null}
@@ -1484,6 +1489,8 @@ export function StorageBackupSettingsSection() {
             <div className="storage-summary-main">
               {!stats ? (
                 <div className="note">{t("正在后台统计存储占用…")}</div>
+              ) : !host ? (
+                <div className="storage-disk-title"><span>{t("共占用 {size}", { size: fmtBytes(usageRows.reduce((sum, row) => sum + row.bytes, 0)) })}</span></div>
               ) : stats.diskError ? (
                 <>
                   <div className="badline">{t("无法读取磁盘容量：{error}", { error: stats.diskError })}</div>
@@ -1527,7 +1534,7 @@ export function StorageBackupSettingsSection() {
       </Group>
 
       {/* 2. 备份 */}
-      <Group>
+      {host ? <Group>
         <div ref={backupSectionRef} className="lbl">{t("备份")}</div>
 
         {view?.pendingRestore ? (
@@ -1649,7 +1656,7 @@ export function StorageBackupSettingsSection() {
             {restoreOpen ? renderRestorePanel() : null}
           </>
         )}
-      </Group>
+      </Group> : null}
 
       {/* 3. 自动清理 */}
       <Group>

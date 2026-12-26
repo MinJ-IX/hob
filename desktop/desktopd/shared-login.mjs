@@ -4,23 +4,96 @@ import path from "node:path";
 const STORE_VERSION = 1;
 const COOKIE_LIMIT = 4096;
 
+// 反爬 / WAF / 单次挑战实例绑定 Cookie（仅对当前 IP / TLS 会话 / 挑战有效），禁止跨屏同步。
+const NON_SYNCABLE_COOKIE_NAMES = new Set([
+  "cf_clearance",
+  "__cf_bm",
+  "__cfruid",
+  "_cfuvid",
+  "__cfwaitingroom",
+  "__cflb",
+  "_abck",
+  "bm_sz",
+  "bm_sv",
+  "bm_mi",
+  "ak_bmsc",
+  "_px",
+  "_px2",
+  "_px3",
+  "_pxde",
+  "_pxvid",
+  "_pxhd",
+  "pxcts",
+  "datadome",
+  "aws-waf-token",
+  "reese84",
+]);
+
+const NON_SYNCABLE_COOKIE_PREFIXES = [
+  "cf_chl_",
+  "__cf_chl_",
+  "incap_ses_",
+  "visid_incap_",
+  "nlbi_",
+];
+
+export function isNonSyncableCookie(cookie) {
+  if (!cookie || typeof cookie !== "object" || typeof cookie.name !== "string") return false;
+  const name = cookie.name.toLowerCase();
+  if (NON_SYNCABLE_COOKIE_NAMES.has(name)) return true;
+  return NON_SYNCABLE_COOKIE_PREFIXES.some((prefix) => name.startsWith(prefix));
+}
+
+export function isSyncableCookie(cookie) {
+  return Boolean(validCookie(cookie)) && !isNonSyncableCookie(cookie);
+}
+
+export function filterSyncableCookies(cookies) {
+  return (cookies ?? []).filter(isSyncableCookie);
+}
+
+function validCookieRef(cookie) {
+  return Boolean(
+    cookie
+      && typeof cookie === "object"
+      && typeof cookie.name === "string"
+      && cookie.name.length <= 4096
+      && typeof cookie.domain === "string"
+      && typeof cookie.path === "string"
+      && !isNonSyncableCookie(cookie),
+  );
+}
+
+function toCookieRef(cookie) {
+  return {
+    name: cookie.name,
+    domain: cookie.domain,
+    path: cookie.path,
+    ...(cookie.partitionKey ? { partitionKey: cookie.partitionKey } : {}),
+  };
+}
+
+export function filterSyncableCookieRefs(cookies) {
+  return (cookies ?? []).filter(validCookieRef).map(toCookieRef);
+}
+
 function cookieKey(cookie) {
   return [cookie.name, cookie.domain, cookie.path, cookie.partitionKey ?? ""].join("\u0000");
 }
 
 export function changedCookies(previous, current) {
-  const before = new Map((previous ?? []).filter(validCookie).map((cookie) => [cookieKey(cookie), JSON.stringify(cookie)]));
-  return (current ?? []).filter(validCookie).filter((cookie) => before.get(cookieKey(cookie)) !== JSON.stringify(cookie));
+  const before = new Map(filterSyncableCookies(previous).map((cookie) => [cookieKey(cookie), JSON.stringify(cookie)]));
+  return filterSyncableCookies(current).filter((cookie) => before.get(cookieKey(cookie)) !== JSON.stringify(cookie));
 }
 
 export function removedCookies(previous, current) {
-  const after = new Set((current ?? []).filter(validCookie).map((cookie) => cookieKey(cookie)));
-  return (previous ?? []).filter(validCookie).filter((cookie) => !after.has(cookieKey(cookie))).map((cookie) => ({ name: cookie.name, domain: cookie.domain, path: cookie.path, ...(cookie.partitionKey ? { partitionKey: cookie.partitionKey } : {}) }));
+  const after = new Set(filterSyncableCookies(current).map((cookie) => cookieKey(cookie)));
+  return filterSyncableCookies(previous).filter((cookie) => !after.has(cookieKey(cookie))).map(toCookieRef);
 }
 
 export function withoutCookies(current, removed) {
-  const keys = new Set((removed ?? []).map((cookie) => cookieKey(cookie)));
-  return (current ?? []).filter(validCookie).filter((cookie) => !keys.has(cookieKey(cookie))).map((cookie) => ({ ...cookie }));
+  const keys = new Set(filterSyncableCookieRefs(removed).map((cookie) => cookieKey(cookie)));
+  return filterSyncableCookies(current).filter((cookie) => !keys.has(cookieKey(cookie))).map((cookie) => ({ ...cookie }));
 }
 
 export function refreshAllowed(history, now) {
@@ -40,11 +113,70 @@ export function pageMatchesCookieSite(url, site) {
   }
 }
 
+export function hasPendingCookiePush(pending) {
+  return Boolean(pending && (pending.cookies?.size > 0 || pending.removed?.size > 0));
+}
+
+/**
+ * 将屏幕忙碌期间错过的跨屏 Cookie 变更与删除按 cookieKey 合并为最终态（纯函数）。
+ * 同一键「先删后增」保留新增，「先增后删」保留删除，并自动过滤不可同步的反爬/WAF Cookie。
+ */
+export function queuePendingCookiePush(pending, cookies = [], removed = []) {
+  const nextCookies = new Map(pending?.cookies ?? []);
+  const nextRemoved = new Map(pending?.removed ?? []);
+  const nextSites = new Set(pending?.sites ?? []);
+  for (const cookie of filterSyncableCookies(cookies)) {
+    const key = cookieKey(cookie);
+    nextRemoved.delete(key);
+    nextCookies.set(key, { ...cookie });
+    const site = cookieSite(cookie);
+    if (site) nextSites.add(site);
+  }
+  for (const ref of filterSyncableCookieRefs(removed)) {
+    const key = cookieKey(ref);
+    nextCookies.delete(key);
+    nextRemoved.set(key, ref);
+    const site = cookieSite(ref);
+    if (site) nextSites.add(site);
+  }
+  return { cookies: nextCookies, removed: nextRemoved, sites: nextSites };
+}
+
+/**
+ * 在目标屏恢复空闲时解析延迟推入队列，跳过目标屏忙碌期间刚刚本地修改或删除的同名 Cookie 键。
+ */
+export function resolveDeferredPush(pending, localChanged = [], localRemoved = []) {
+  const localKeys = new Set([
+    ...filterSyncableCookies(localChanged).map(cookieKey),
+    ...filterSyncableCookieRefs(localRemoved).map(cookieKey),
+  ]);
+  const cookies = [];
+  const removed = [];
+  const sites = new Set();
+  for (const [key, cookie] of pending?.cookies ?? []) {
+    if (localKeys.has(key) || !isSyncableCookie(cookie)) continue;
+    cookies.push({ ...cookie });
+    const site = cookieSite(cookie);
+    if (site) sites.add(site);
+  }
+  for (const [key, ref] of pending?.removed ?? []) {
+    if (localKeys.has(key) || !validCookieRef(ref)) continue;
+    const cleanRef = toCookieRef(ref);
+    removed.push(cleanRef);
+    const site = cookieSite(cleanRef);
+    if (site) sites.add(site);
+  }
+  return { cookies, removed, sites };
+}
+
 export async function pushCookiesToBrowsers(source, browsers, cookies, setCookies, removed = []) {
+  const syncCookies = filterSyncableCookies(cookies);
+  const syncRemoved = filterSyncableCookieRefs(removed);
+  if (!syncCookies.length && !syncRemoved.length) return;
   await Promise.all([...browsers.entries()].map(async ([profile, entry]) => {
-    if (profile === source || !entry.settledOk || entry.stopping || entry.isolated || (!cookies.length && !removed.length)) return;
+    if (profile === source || !entry.settledOk || entry.stopping || entry.isolated) return;
     try {
-      await setCookies(entry, cookies, removed);
+      await setCookies(entry, syncCookies, syncRemoved);
     } catch {
       // One browser may be closing; the common snapshot still belongs to the source.
     }
@@ -59,7 +191,7 @@ function validCookie(cookie) {
 export function mergeCookies(current, incoming) {
   const merged = new Map();
   for (const cookie of [...(current ?? []), ...(incoming ?? [])]) {
-    if (validCookie(cookie)) merged.set(cookieKey(cookie), { ...cookie });
+    if (isSyncableCookie(cookie)) merged.set(cookieKey(cookie), { ...cookie });
   }
   return [...merged.values()].slice(-COOKIE_LIMIT);
 }
@@ -135,8 +267,9 @@ export class SharedLoginStore {
       const state = this.#readState();
       const known = state.profiles[profile] === true;
       const current = this.#readCookies();
+      const filtered = filterSyncableCookies(cookies);
       const currentKeys = new Set(current.map((cookie) => cookieKey(cookie)));
-      const incoming = !known ? cookies.filter((cookie) => !currentKeys.has(cookieKey(cookie))) : changedCookies(current, cookies);
+      const incoming = !known ? filtered.filter((cookie) => !currentKeys.has(cookieKey(cookie))) : changedCookies(current, filtered);
       const merged = mergeCookies(current, incoming);
       state.profiles[profile] = true;
       this.#write(merged, state);
@@ -149,7 +282,7 @@ export class SharedLoginStore {
     return this.#locked(() => {
       const state = this.#readState();
       const current = withoutCookies(this.#readCookies(), removed);
-      const merged = mergeCookies(current, cookies);
+      const merged = mergeCookies(current, filterSyncableCookies(cookies));
       state.profiles[profile] = true;
       this.#write(merged, state);
       return merged;

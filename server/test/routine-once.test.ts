@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Item } from "../../shared/types.ts";
-import { cronToChinese, timePointText } from "../src/cron-text.ts";
+import { cronToChinese, timePointText } from "../../shared/cron-text.ts";
 import { buildRouterTools } from "../src/router-tools.ts";
 import { makeHob, type TestHob } from "./helpers.ts";
 

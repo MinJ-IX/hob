@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -10,6 +10,7 @@ import { buildWaybarPayload, createNotifySendNotifier, formatStatusText, Notific
 import { LAYOUT_VERSION, layoutFile, writeConfig } from "../src/config.ts";
 import { createApp } from "../src/http.ts";
 import { makeHob } from "./helpers.ts";
+import { rmSync, writeFileSync } from "./stored-files.ts";
 
 const hobs: ReturnType<typeof makeHob>[] = [];
 const tempDirs: string[] = [];

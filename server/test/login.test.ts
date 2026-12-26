@@ -1,7 +1,6 @@
 import { strict as assert } from "node:assert";
 import { generateKeyPairSync } from "node:crypto";
 import { once } from "node:events";
-import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
@@ -21,6 +20,7 @@ import { saveTotpFromPage } from "../src/totp-setup.ts";
 import { URI_MATCH_BASE_DOMAIN, URI_MATCH_EXACT, URI_MATCH_HOST, URI_MATCH_NEVER, URI_MATCH_REGEX, URI_MATCH_STARTS_WITH } from "../src/uri-match.ts";
 import { registerAddPasskeyTool, registerFillNewPasswordTool, registerLoginTool, registerSave2faTool } from "../src/worker-tools.ts";
 import { makeHob, waitFor } from "./helpers.ts";
+import { readFileSync } from "./stored-files.ts";
 
 /** 一把 P-256 私钥（PKCS#8，base64）：测试里当通行密钥的 keyValue。 */
 const PKCS8 = generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
@@ -988,6 +988,8 @@ describe("多屏幕登录解耦与隔离（票 427）", () => {
       const candidate = { provider: "vault", providerName: "测试密码库", id: "v-router", name: "Example 论坛", username: "lin@example.com", uris: ["https://forum.example.net/"] };
       const origPlugins = hob.runtime.plugins;
       (hob.runtime as any).plugins = {
+        store: origPlugins.store, // 没有这两样会话打不开，卡片放不进对话
+        hooks: origPlugins.hooks,
         hasCredentialProvider: () => true,
         hasPasswordGenerator: () => true,
         displayName: () => "测试密码库",

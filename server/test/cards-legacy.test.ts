@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { fileOf, readFileSync } from "./stored-files.ts";
 import type { CardRecord, Item } from "../../shared/types.ts";
 import { buildRouterTools } from "../src/router-tools.ts";
 import { buildSystemPrompt } from "../src/prompt.ts";
@@ -50,8 +51,7 @@ describe("send_card 退场以后", () => {
       expect(hob.runtime.store.card("c-legacy")).toMatchObject({ status: "done", result: { buttonText: "按这个排", fields: { days: "3" } } });
       hob.faux.setResponses([text("收到偏好，我开始排了。")]);
       await hob.runtime.router.waitIdle("hob");
-      const { readFileSync } = await import("node:fs");
-      const transcript = readFileSync(hob.runtime.store.routerFile("hob"), "utf8");
+      const transcript = readFileSync(fileOf(hob.runtime.store.routerLog("hob")), "utf8");
       expect(transcript).toContain("[hob-event] 用户在卡片「出行偏好」上点了「按这个排」，填写的内容：");
       expect(transcript).toContain("- 天数：3");
     } finally {

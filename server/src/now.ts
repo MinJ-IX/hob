@@ -1,9 +1,10 @@
 import type { HobRuntime } from "./runtime.ts";
 import { nowText } from "./time.ts";
+import { nodeOf } from "./ownership.ts";
 import { sessionOrigin } from "./origin.ts";
 import { placeOf, samePlace } from "./place.ts";
 import { openHandedOverTopics } from "./store.ts";
-import { readTodoBook, sessionTodosPath, todoProgress, todosBlockText, todosReminderText } from "./todos.ts";
+import { readTodoBook, sessionTodos, todoProgress, todosBlockText, todosReminderText } from "./todos.ts";
 import type { Job, Place } from "../../shared/types.ts";
 
 /** 还没结束的状态。 */
@@ -15,8 +16,9 @@ const ACTIVE = new Set(["running", "queued", "waiting"]);
  * - 群的综合：综合 + 本群所有话题（群里所有成员的任务、待确认提问、正在回复和话题动态）；
  * - 群话题：只列这个话题（所有成员）；
  * - 单聊 / 主对话 / 助手话题：只列这个助手自己的（不出现别的助手的任务；主对话附带下属话题动态）。
+ * via 是这一轮用户消息来自哪个聊天平台（网页发的没有）。
  */
-export function nowBlock(runtime: HobRuntime, assistantId: string, current?: Place): string {
+export function nowBlock(runtime: HobRuntime, assistantId: string, current?: Place, via?: string): string {
   const now = new Date();
   const timezone = runtime.settings.settings.general.timezone;
   const clock = (value: string) => new Intl.DateTimeFormat("sv-SE", {
@@ -40,8 +42,10 @@ export function nowBlock(runtime: HobRuntime, assistantId: string, current?: Pla
   });
 
   const lines = [`【现在】${nowText(timezone, now)}`];
+  const channel = runtime.channels?.contextLine(nodeOf(assistantId, current, runtime.store), via);
+  if (channel) lines.push(channel);
   // 手上的这份待办：每轮都带给模型，它自己清或换；收起的（旧的那几份）不带，历史不进上下文
-  const book = readTodoBook(sessionTodosPath(runtime.home, assistantId, current));
+  const book = readTodoBook(sessionTodos(runtime.home, assistantId, current));
   if (book.items.length) {
     lines.push(todosBlockText(book.items, book.updatedAt, timezone, now));
     // 好几轮没更新、还有没做完的：接一句事实，做什么由模型判断（提醒过以后要过几轮才再说）
@@ -102,7 +106,7 @@ export function nowBlock(runtime: HobRuntime, assistantId: string, current?: Pla
     });
   if (handedOver.length) lines.push(`交给群的：${handedOver.join("；")}`);
 
-  const pending = runtime.store.approvals().filter((item) => {
+  const pending = runtime.store.pendingApprovals().filter((item) => {
     if (item.status !== "pending" || item.source === "job") return false;
     if (isGroup) {
       if (isGroupTopic) return item.groupId === current!.groupId;
@@ -141,7 +145,7 @@ export function nowBlock(runtime: HobRuntime, assistantId: string, current?: Pla
       const parts: string[] = [];
       const busy = runtime.router?.busyMembers?.(topic.id) ?? [];
       if (busy.length) parts.push(`${busy.map((id) => nameOf(id)).join("、")}正在回复`);
-      const topicBook = readTodoBook(sessionTodosPath(runtime.home, assistantId, { groupId: topic.id }));
+      const topicBook = readTodoBook(sessionTodos(runtime.home, assistantId, { groupId: topic.id }));
       const { done, total } = todoProgress(topicBook.items);
       if (total > 0 && done < total) parts.push(`待办 ${done}/${total}`);
       const topicDelegations = runtime.store.delegations().filter(
@@ -160,7 +164,7 @@ export function nowBlock(runtime: HobRuntime, assistantId: string, current?: Pla
     for (const topic of openTopics) {
       const parts: string[] = [];
       if (runtime.router?.isBusy?.(assistantId, { topicId: topic.id })) parts.push("正在回复");
-      const topicBook = readTodoBook(sessionTodosPath(runtime.home, assistantId, { topicId: topic.id }));
+      const topicBook = readTodoBook(sessionTodos(runtime.home, assistantId, { topicId: topic.id }));
       const { done, total } = todoProgress(topicBook.items);
       if (total > 0 && done < total) parts.push(`待办 ${done}/${total}`);
       const topicDelegations = runtime.store.delegations().filter(

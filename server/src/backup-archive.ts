@@ -1,7 +1,6 @@
 import {
   createReadStream,
   existsSync,
-  readlinkSync,
   statSync,
 } from "node:fs";
 import { join } from "node:path";
@@ -21,6 +20,7 @@ import {
   peekEncryptedBackupStream,
 } from "./backup-crypto.ts";
 import { formatBackupFilename } from "./backup-retention.ts";
+import { realInside } from "./sandbox/workspace.ts";
 import {
   ALWAYS_SKIP_NAMES,
   calculateAssistantWorkBytes,
@@ -42,6 +42,9 @@ import {
   readTarEntries,
   type TarEntryInput,
 } from "./backup-tar.ts";
+import { existingDb } from "./db.ts";
+import { jsonFilesOf } from "./storage-files.ts";
+import { isSealedFile } from "./storage-map.ts";
 import { readCurrentVersion } from "./update-check.ts";
 import { userToolsHomeExcludeDir } from "./user-tools.ts";
 
@@ -54,7 +57,7 @@ export interface CreateBackupStreamOptions {
   categories?: BackupCategory[];
   includeAssistantWork: boolean;
   includeJobWork?: boolean;
-  /** 未加密备份是否包含导入凭据（默认 false：排除 system/engine/auth.json 与 system/secrets.json）。 */
+  /** 未加密备份是否包含导入凭据（默认 false：排除 system/engine/auth.json、system/secrets.json 与 system/passwords.json）。 */
   includeCredentialsInUnencryptedBackup?: boolean;
   excludeDirs?: string[];
   env?: NodeJS.ProcessEnv;
@@ -73,6 +76,9 @@ export function isUnencryptedExcludedCredentialPath(relPosix: string): boolean {
     relPosix === "system/secrets.json" ||
     relPosix.startsWith("system/secrets.json.") ||
     relPosix.startsWith("system/.secrets.") ||
+    relPosix === "system/passwords.json" ||
+    relPosix.startsWith("system/passwords.json.") ||
+    relPosix.startsWith("system/.passwords.") ||
     relPosix.startsWith("system/.restore.")
   );
 }
@@ -83,6 +89,7 @@ export function isTransientBackupTempPath(relPosix: string): boolean {
     relPosix.startsWith("system/.restore.") ||
     relPosix.startsWith("system/engine/.restore.") ||
     relPosix.startsWith("system/.secrets.") ||
+    relPosix.startsWith("system/.passwords.") ||
     relPosix.startsWith("system/.settings.") ||
     relPosix.startsWith("system/engine/.auth.") ||
     relPosix.startsWith("system/engine/.models.")
@@ -111,7 +118,7 @@ function toTarEntry(archivePath: string, node: WalkedNode): TarEntryInput {
       kind: "symlink",
       mode: node.mode,
       mtime: node.mtime,
-      linkname: readlinkSync(node.fullPath),
+      linkname: node.linkname ?? "",
     };
   }
   if (node.kind === "dir") {
@@ -128,7 +135,7 @@ function toTarEntry(archivePath: string, node: WalkedNode): TarEntryInput {
     mode: node.mode,
     mtime: node.mtime,
     size: node.size,
-    sourcePath: node.fullPath,
+    ...(node.content ? { content: node.content } : { sourcePath: node.fullPath }),
   };
 }
 
@@ -157,6 +164,8 @@ export function createBackupStream(options: CreateBackupStreamOptions): BackupSt
     : [];
   const apps = selected.has("apps") ? discoverApps(options.home) : [];
 
+  // 打包要读很久，期间照常能聊：用这一刻的只读副本
+  const db = existingDb(options.home)?.snapshot();
   const homeWalk = walkTree(options.home, (relPosix, _name, fullPath, realPath, isDirectory) => {
     const resolvedReal = isDirectory ? realPath : tryRealpath(fullPath);
     return isExcludedHomePath(relPosix, {
@@ -192,6 +201,11 @@ export function createBackupStream(options: CreateBackupStreamOptions): BackupSt
     if (shouldKeepHomeFile(node.relPosix)) {
       homeMap.set(node.relPosix, node);
     }
+  }
+
+  // 数据库里的数据按原来的 JSON 文件放进包里，恢复的一头不用管它来自哪里
+  for (const { path, at, size, content } of db ? jsonFilesOf(db, shouldKeepHomeFile) : []) {
+    homeMap.set(path, { relPosix: path, fullPath: join(options.home, path), kind: "file", mode: isSealedFile(path) ? 0o600 : 0o644, mtime: at ? new Date(at) : createdAt, size, content });
   }
 
   const ensureParentDirs = (relPosix: string) => {
@@ -281,11 +295,11 @@ export function createBackupStream(options: CreateBackupStreamOptions): BackupSt
   let appRawBytes = 0;
 
   for (const app of apps) {
-    if (!existsSync(app.dir)) continue;
-    let isDir = false;
-    try { isDir = statSync(app.dir).isDirectory(); } catch { isDir = false; }
-    if (!isDir) continue;
-    const walked = walkTree(app.dir, (_rel, name, fullPath, realPath, isDirectory) => {
+    // 应用的目录路上有 Hob 建的链接，先解开；服务器版里解开后跑到自己目录外面的不要
+    let appDir: string;
+    try { appDir = realInside(options.home, app.dir); } catch { continue; }
+    if (!statSync(appDir, { throwIfNoEntry: false })?.isDirectory()) continue;
+    const walked = walkTree(appDir, (_rel, name, fullPath, realPath, isDirectory) => {
       if (ALWAYS_SKIP_NAMES.has(name)) return true;
       const targetReal = isDirectory ? realPath : tryRealpath(fullPath);
       if (realExcludeDirs.some((ex) => isInside(ex, targetReal))) return true;

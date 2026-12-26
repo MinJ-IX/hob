@@ -13,6 +13,8 @@ import {
   updateSettingsArea,
   type SettingsAreaContext,
 } from "./settings-areas.ts";
+import { bindProblem, nodeTitle } from "./channels/binding.ts";
+import { askChannel, askComputer, askConfirm, nodeById, openChannelSetup, type ComputerToPair } from "./setup-cards.ts";
 import { sanitizeErrorSummary } from "./text.ts";
 
 type Tool = ToolDefinition<any, any>;
@@ -42,6 +44,12 @@ function formatSettingsChangedNote(changed: string[]): string {
         n: translated.length,
       });
   return t("设置已修改 · {summary}", { summary });
+}
+
+/** 主助手记完一条规则后看到的：规则和设置是两回事，哪些事有设置。 */
+export function settingsUnchanged(): string {
+  const names = listSettingsAreas().filter((area) => area.editable && area.id !== "rules").map((area) => area.name);
+  return `规则由助手读了照着做，Hob 的设置没有变。这些事有设置管着，改了设置才真正生效：${names.join("、")}。这条要求属于其中的话，接着用 show_settings 看、用 update_settings 改；不属于就不用管。`;
 }
 
 export function buildSettingsTools(
@@ -98,6 +106,10 @@ export function buildSettingsTools(
         }
         try {
           const outcome = await updateSettingsArea(ctx, area, params.changes as Record<string, unknown>);
+          if (outcome.confirm) {
+            await askConfirm(runtime, assistantId, place, outcome.confirm);
+            return endTurn("已向用户发出确认卡，还没有做；这一轮先到这里，用户同意或取消以后，结果会回到对话。");
+          }
           if (outcome.changed.length > 0) {
             await runtime.router.addItem(
               assistantId,
@@ -113,6 +125,77 @@ export function buildSettingsTools(
           return ok(parts.join("\n"));
         } catch (error) {
           return fail(sanitizeErrorSummary(error, { fallback: "修改设置失败，请稍后重试。" }));
+        }
+      },
+    },
+    {
+      name: "connect_computer",
+      label: "接入电脑",
+      description: "把用户的电脑接进 Hob，接好以后助手能在那台电脑上执行命令、读写文件。接一台，要在它自己上面运行一条命令，由谁运行写在 run_by：me 是你自己去运行，适合你已经能在那台上执行命令的情况（比如从接进来的电脑 SSH 过去），可以一次接几台，用户在卡上同意后命令会交给你；user 是用户自己运行，卡上给出命令和复制按钮，一次一台，接好了你会收到。从一台电脑连到其他几台的做法和注意事项，见「Hob 使用手册」的 references/computers.md。",
+      parameters: Type.Object({
+        computers: Type.Array(Type.Object({
+          name: Type.String({ description: "用户认得出的称呼，比如主机名" }),
+          system: Type.Union([Type.Literal("unix"), Type.Literal("windows")], { description: "unix 是 macOS 和 Linux" }),
+        }), { minItems: 1, maxItems: 10 }),
+        run_by: Type.Union([Type.Literal("me"), Type.Literal("user")]),
+      }),
+      execute: async (_id, params: { computers: ComputerToPair[]; run_by: "me" | "user" }) => {
+        const computers = params.computers.map(({ name, system }) => ({ name: name.trim().slice(0, 40), system }));
+        if (computers.some(({ name }) => !name)) return fail("每台电脑都要写 name，让用户认得出是哪一台。");
+        if (params.run_by === "user" && computers.length > 1) return fail("用户自己运行时一次接一台：先只写第一台，接好以后再接下一台。");
+        try {
+          if (params.run_by === "user") {
+            await askComputer(runtime, assistantId, place, computers[0]!);
+            return endTurn(`已把「${computers[0]!.name}」的接入命令发给用户，这一轮先到这里；他在那台电脑上运行以后，接好了会告诉你。`);
+          }
+          await askConfirm(runtime, assistantId, place, {
+            action: "computers.pair", args: { computers },
+            title: computers.length > 1 ? t("接入 {n} 台电脑", { n: computers.length }) : t("接入电脑：{name}", { name: computers[0]!.name }),
+            lines: [
+              ...computers.map(({ name, system }) => `- **${name}** · ${system === "windows" ? "Windows" : "macOS / Linux"}`),
+              "", t("同意后，助手会在以上电脑上安装连接程序，并设为自动连接。接入后，助手能在这些电脑上执行命令、读写文件。"),
+            ],
+            button: t("同意接入"),
+          });
+          return endTurn("已请用户确认，这一轮先到这里；他同意以后，每台电脑的命令会交给你去运行。");
+        } catch (error) {
+          return fail(sanitizeErrorSummary(error, { fallback: "发起接入失败，请稍后重试。" }));
+        }
+      },
+    },
+    {
+      name: "connect_channel",
+      label: "接入聊天渠道",
+      description: "用户决定要接一个聊天软件时用，接好以后他能在那边和助手或群说话；他还在问能不能接、怎么接，就先回答他。会发出一张卡，用户在卡上扫码或者填机器人的令牌，再照提示配对，接好了你会收到。令牌这类凭据不经过你，不用问他要。接好的线路要换接到谁、停用、改名、删除，用 update_settings 的 channels。",
+      parameters: Type.Object({
+        platform: Type.String({ description: "telegram、feishu（飞书和国际版 Lark）、weixin（微信），或者插件带来的平台的 id" }),
+        to: Type.Optional(Type.String({ description: "接到谁：助手或群的 id，不写就是你自己" })),
+      }),
+      execute: async (_id, params: { platform?: unknown; to?: unknown }) => {
+        const { channels, store } = runtime;
+        const wanted = typeof params.platform === "string" ? params.platform.trim().toLowerCase() : "";
+        const platform = channels.platforms().find(({ id, name }) => [id, name, t(name)].some((known) => known.toLowerCase() === wanted));
+        if (!platform) return fail(`没有「${wanted}」这个聊天平台。现有：${channels.platforms().map(({ id, name }) => `${id}（${name}）`).join("、")}。别的平台要先装带聊天平台的插件。`);
+        const to = typeof params.to === "string" ? params.to.trim() : "";
+        const node = to ? nodeById(runtime, to) : { kind: "assistant" as const, assistantId };
+        if (node?.kind !== "assistant" && node?.kind !== "group") {
+          const known = [...store.assistants(), ...store.groups().filter(({ parentId }) => !parentId)];
+          return fail(`to 要写助手或群的 id，没有「${to}」。现有：${known.map(({ id, name }) => `${id}（${name}）`).join("、")}。`);
+        }
+        // 同一平台那张旧卡建出来的线路会跟着挪过来，不算占用
+        const lineId = openChannelSetup(runtime, platform.id)?.line;
+        const problem = bindProblem({ lineId, node, store, channelStore: channels.store });
+        if (problem) {
+          const name = nodeTitle(node, store), describe = (line: { platform: string; botName?: string; id: string }) => `${channels.platform(line.platform)?.name ?? line.platform}，机器人 ${line.botName ?? "未知"}（线路 ${line.id}）`;
+          if (problem.takeover) return fail(`不能接到「${name}」，它下面的话题单独接着线路：\n${problem.takeover.map((item) => `- ${item.name}：${describe({ ...item, id: item.lineId })}`).join("\n")}\n请用户先到「设置 → 渠道」里解开，或者接到别的对话。`);
+          const taken = channels.store.lineByNode(node);
+          return fail(taken ? `「${name}」已经接着一条线路：${describe(taken)}。一个对话只接一条线路，可以接到别的助手或群（to），或者先用 update_settings 的 channels 把那条线路换走。` : problem.error);
+        }
+        try {
+          await askChannel(runtime, assistantId, place, { platform: platform.id, node });
+          return endTurn(`已发出接入${platform.name}的卡片，这一轮先到这里；用户在卡上弄好以后，接好了会告诉你。`);
+        } catch (error) {
+          return fail(sanitizeErrorSummary(error, { fallback: "发起接入失败，请稍后重试。" }));
         }
       },
     },

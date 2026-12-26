@@ -4,6 +4,7 @@
 // 方块、区段、行和卡都是两端共用的（HomeBits），这里只排顺序和间距。
 import { memo, useEffect, useMemo, useRef } from "react";
 import { currentLocale, t } from "../../../shared/i18n.ts";
+import { canHost } from "../account.ts";
 import { hasConfiguredChatModel, hasHomeHistory, homeFeed, homeFeedPreview, homeResume, homeStarters, homeSuggestions, isHomeFeedEnabled, RESUME_LIMIT, RESUME_WITH_FEED_LIMIT, type HomeFeed, type HomeStarter } from "../home.ts";
 import { Icon } from "../icons.tsx";
 import { Avatar } from "../sprites.tsx";
@@ -11,12 +12,14 @@ import { composerDraft, ensureHomeFeed, focusComposer, getState, openJob, openRo
 import { clock } from "../util.ts";
 import { examples, sendName } from "./Chat.tsx";
 import { greeting } from "./Home.tsx";
-import { AskCard, HomeFeedSection, HomeModelCard, HomeSec, HomeTiles, LiveRow, ResumeSection, StarterSection, type HomeTile } from "./HomeBits.tsx";
+import { SetupModelCard, AskCard, HomeFeedSection, HomeSec, HomeTiles, LiveRow, ResumeSection, StarterSection, type HomeTile } from "./HomeBits.tsx";
 import { HomeScene } from "./HomeScene.tsx";
+import { HomeNotice } from "../hosted.tsx";
 
 type Part = "asks" | "live" | "today" | "resume" | "feed";
 
 const pickPhoneHome = (s: State) => ({
+  me: s.me,
   assistants: s.assistants,
   assistantTopics: s.assistantTopics,
   groups: s.groups,
@@ -46,8 +49,8 @@ export const PhoneHome = memo(function PhoneHome({ active = true }: { active?: b
   }, [active, s.assistants, s.assistantTopics, s.groups, s.jobs, s.approvals, s.routines, s.apps, s.query, s.tick]);
   const primary = s.assistants.find((a) => a.primary) ?? s.assistants[0];
   const suggestions = useMemo(
-    () => (active ? homeSuggestions(s.assistants, examples(), s.homeSuggestions) : []),
-    [active, s.assistants, s.homeSuggestions],
+    () => (active ? homeSuggestions(s.assistants, examples(canHost(s.me)), s.homeSuggestions) : []),
+    [active, s.assistants, s.homeSuggestions, s.me],
   );
   const ready = hasConfiguredChatModel(s.settings?.settings?.models);
   const hour = new Date(now).getHours();
@@ -75,7 +78,7 @@ export const PhoneHome = memo(function PhoneHome({ active = true }: { active?: b
   const tiles: HomeTile[] = [
     ...(data.asks.length ? [{ n: data.asks.length, label: t("等你处理"), hot: true, onClick: () => jump("asks") }] : []),
     ...(data.live.length ? [{ n: data.live.length, label: t("进行中"), onClick: () => jump("live") }] : []),
-    ...(data.done.length ? [{ n: data.done.length, label: t("今天做完"), onClick: () => jump("today") }] : []),
+    ...(data.done.length ? [{ n: data.done.length, label: t("今日已完成"), onClick: () => jump("today") }] : []),
     ...(!data.done.length && next ? [{ n: clock(new Date(next.at)), label: next.routine.name, onClick: () => openRoutine(next.routine.id) }] : []),
   ];
   const excludeTodayDone = useMemo(
@@ -102,8 +105,8 @@ export const PhoneHome = memo(function PhoneHome({ active = true }: { active?: b
     [active, s.assistants, s.assistantTopics, s.groups, s.jobs, s.approvals],
   );
   const starters = useMemo(
-    () => (active && isIdle && resume.length === 0 && feedPreview.length === 0 && !hasHistory ? homeStarters() : []),
-    [active, isIdle, resume.length, feedPreview.length, hasHistory],
+    () => (active && isIdle && resume.length === 0 && feedPreview.length === 0 && !hasHistory ? homeStarters(canHost(s.me)) : []),
+    [active, isIdle, resume.length, feedPreview.length, hasHistory, s.me],
   );
   const showStarters = starters.length > 0;
   const summaryCalm = data.asks.length === 0 && (tiles.length > 0 || resume.length > 0 || feedPreview.length > 0)
@@ -112,6 +115,7 @@ export const PhoneHome = memo(function PhoneHome({ active = true }: { active?: b
 
   return (
     <main className={`ph${showStarters ? " ph-welcome" : ""}`} ref={page}>
+      <HomeNotice />
       <header className="ph-head">
         <div className="ph-hi">
           <h1>{greeting(hour)}</h1>
@@ -126,7 +130,7 @@ export const PhoneHome = memo(function PhoneHome({ active = true }: { active?: b
           {primary ? (
             <button className="ph-say" onClick={() => void select(primary.id)}>
               <Avatar assistantId={primary.id} sprite={primary.sprite} size={26} />
-              <span>{t("有事跟{assistant}说", { assistant: sendName(primary.name) })}</span>
+              <span>{t("向{assistant}说明需求", { assistant: sendName(primary.name) })}</span>
               <Icon name="send" size={16} />
             </button>
           ) : null}
@@ -144,7 +148,7 @@ export const PhoneHome = memo(function PhoneHome({ active = true }: { active?: b
             </div>
           ) : null}
         </>
-      ) : <HomeModelCard />}
+      ) : <SetupModelCard home />}
 
       {data.asks.length ? (
         <HomeSec part="asks" title={t("等你处理")} count={data.asks.length}>

@@ -5,7 +5,7 @@ import {
   createToolSearchExtension,
   DefaultResourceLoader,
   ModelRuntime,
-  SessionManager,
+  type SessionManager,
   SettingsManager,
   type LoadExtensionsResult,
   type ResourceLoader,
@@ -27,11 +27,15 @@ import type { AgentSession, ExtensionFactory, Skill, ToolDefinition } from "@ear
 import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
+import type { SessionLog } from "./session-log.ts";
 import { pathToFileURL } from "node:url";
 import type { ClaudeCodeSettings, CompactionMode, MemoryProvider, ProviderOAuthErrorCode } from "../../shared/types.ts";
 import { claudeStatus } from "./claude-status.ts";
+import { currentUserContext, defaultUserContext } from "./user-context.ts";
 import type { ThinkingLevel } from "./config.ts";
 import { isValidOAuthCredential } from "./imports.ts";
+import { noModelNote, SHARED_PROVIDER } from "./models.ts";
+import { ownKeysOf } from "./quota.ts";
 import { bundledPluginEntry } from "./memory/plugin-entry.ts";
 import { memoryRegistry, type MemoryRegistry } from "./memory/registry.ts";
 import { stripEmptyToolArgs } from "./tool-args.ts";
@@ -64,6 +68,7 @@ import {
   redactSensitiveText,
   sanitizeModelErrorMessage,
   type OAuthFailureKind,
+  plainError,
 } from "./text.ts";
 import {
   MAX_ENGINE_AUTH_BYTES,
@@ -81,6 +86,9 @@ import {
   writeRegularFileAtomic,
   type AtomicFileWriteHooks,
 } from "./oauth-policy.ts";
+import { sandboxFor } from "./sandbox/index.ts";
+import { sandboxBashTool, sandboxFileTools } from "./sandbox/session-tools.ts";
+import { computerTools, copyFilesTool, type SessionComputers } from "./computers/session-tools.ts";
 import { protectedFileTools } from "./write-protection.ts";
 
 export { bundledPluginEntry };
@@ -109,8 +117,8 @@ export interface PiHostOptions {
 }
 
 export interface OpenSessionOptions {
-  file: string;
-  /** 已经打开的 SessionManager；传入时不再重复读盘打开同一份会话文件。 */
+  log: SessionLog;
+  /** 已经打开的 SessionManager；传入时不再把同一份会话重读一遍。 */
   sessionManager?: SessionManager;
   cwd: string;
   model: string;
@@ -119,6 +127,8 @@ export interface OpenSessionOptions {
   tools: string[];
   customTools: ToolDefinition<any, any>[];
   writeGuard?: { home: string; roots: () => string[] };
+  /** 插件钩子（PluginHooks.extensions）：before 排在工具结果落盘前，after 排在后 */
+  hooks?: { before: ExtensionFactory; after: ExtensionFactory };
   /** 每次执行 bash 前注入会话级环境（云桌面 CLI 连接信息）。 */
   bashSpawnHook?: (context: { command: string; cwd: string; env: NodeJS.ProcessEnv }) => { command: string; cwd: string; env: NodeJS.ProcessEnv };
   /** 这一轮用哪个记忆提供者：决定加载哪个捆绑插件（off = 两个都不加载） */
@@ -128,6 +138,8 @@ export interface OpenSessionOptions {
   /** 任务使用的技能；对话会话不加载。 */
   skills?: Skill[];
   disabledSkills?: string[];
+  /** 用户接进来的电脑：命令和文件工具能在那里执行 */
+  computers?: SessionComputers;
   /** 会话打开时快照好的项目指令文件（通常仅绑定工作目录根的 AGENTS.md） */
   agentsFiles?: Array<{ path: string; content: string }>;
   /** Router 大结果落盘目录；任务不传。 */
@@ -262,7 +274,7 @@ const TURN_META_TOOLS = new Set([
   "fill_new_password", "close_topic", "update_todos", "set_rule", "remove_rule", "create_routine",
   "update_routine", "delete_routine", "show_webhook", "create_webhook", "update_webhook", "delete_webhook", "save_skill", "delete_skill", "review_job", "show_assistant",
   "show_group", "create_assistant", "update_assistant", "create_group", "update_group", "manage_topic",
-  "set_avatar", "overview", "search_plugins", "search_market_apps", "install_market_app", "show_app_env", "update_app_env", "request_app_secrets", "tool_search", "show_settings", "update_settings", "request_secret",
+  "set_avatar", "overview", "search_plugins", "search_market_apps", "install_market_app", "show_app_env", "update_app_env", "request_app_secrets", "tool_search", "show_settings", "update_settings", "request_secret", "connect_computer", "connect_channel",
 ]);
 
 function formatTurnElapsed(ms: number): string {
@@ -1405,6 +1417,8 @@ export class PiHost {
 
   /** 会话尚未打开时先注册桥的模型目录，之后会话复用同一扩展模块。 */
   async configureClaude(runtime: ModelRuntime, home: string, config: ClaudeCodeSettings | undefined): Promise<void> {
+    // 用的是这台机器自己的 Claude Code 登录，桥的续接状态也是整个进程一份：一台服务器上的其他用户用不了
+    if (currentUserContext() !== defaultUserContext) return;
     const status = config?.enabled ? await claudeStatus(home, config.executable || undefined) : undefined;
     if (!config?.enabled || !status?.found || !status.loggedIn || !status.executable) {
       this.claudeFactory = undefined;
@@ -1454,7 +1468,10 @@ export class PiHost {
     const slash = ref.indexOf("/");
     const provider = slash === -1 ? "" : ref.slice(0, slash);
     const id = slash === -1 ? ref : ref.slice(slash + 1);
-    const model = provider ? runtime.getModel(provider, id) : undefined;
+    // 选着的共用模型被管理员撤掉了：用现在的第一个，和 ModelCatalog.current 一样
+    const given = provider === SHARED_PROVIDER || !ownKeysOf(this.home);
+    const model = provider ? runtime.getModel(provider, id) ?? (given ? runtime.getModels(SHARED_PROVIDER)[0] : undefined) : undefined;
+    if (!model && given) throw plainError(noModelNote(this.home));
     if (!model) throw new Error(`无法使用模型 ${ref}：该模型的服务商已删除或未配置 Key。`);
     return model;
   }
@@ -1490,6 +1507,7 @@ export class PiHost {
       extensionFactories: [
         ...(this.claudeFactory ? [this.claudeFactory] : []),
         ...(options.toolSearch ? [createToolSearchExtension()] : []),
+        ...(options.hooks ? [options.hooks.before] : []),
         ...(options.spillDir ? [((pi) => {
           const SPILL_EXEMPT_TOOLS = new Set(["read", READ_TOOL_OUTPUT_TOOL_NAME, "show_assistant", "show_webhook", "create_webhook", "update_webhook"]);
           pi.on("tool_result", async (event) => {
@@ -1514,6 +1532,7 @@ export class PiHost {
             return { content };
           });
         }) satisfies ExtensionFactory] : []),
+        ...(options.hooks ? [options.hooks.after] : []),
         ...(options.turnProgressFact ? [turnProgressFactExtension(options.turnProgressFact, this.memory)] : []),
         ...(compactionExtension ? [compactionExtension] : []),
       ],
@@ -1548,9 +1567,8 @@ export class PiHost {
   }
 
   async open(options: OpenSessionOptions): Promise<OpenedSession> {
-    mkdirSync(dirname(options.file), { recursive: true });
     const model = await this.model(options.model);
-    const manager = options.sessionManager ?? SessionManager.open(options.file, dirname(options.file), options.cwd);
+    const manager = options.sessionManager ?? options.log.open(options.cwd);
     const compactionOptions: CompactionGuardOptions = {
       ...(this.options.compaction ?? {}),
       ...(options.compaction ?? {}),
@@ -1600,12 +1618,22 @@ export class PiHost {
     const includeReadToolOutput =
       options.tools.includes(READ_TOOL_OUTPUT_TOOL_NAME) &&
       !(options.customTools ?? []).some((tool) => tool.name === READ_TOOL_OUTPUT_TOOL_NAME);
-    const customTools = [
-      ...(options.bashSpawnHook ? [createBashTool(options.cwd, { spawnHook: options.bashSpawnHook })] : []),
-      ...(options.writeGuard ? protectedFileTools(options.cwd, options.writeGuard.home, options.writeGuard.roots) : []),
+    const sandbox = sandboxFor(this.home);
+    const localTools = [
+      // 容器模式下 bash 一定要换掉：引擎自带的那个在 Hob 本机跑
+      ...(sandbox.kind === "container"
+        ? options.tools.includes("bash") ? [sandboxBashTool(sandbox, options.cwd, options.bashSpawnHook)] : []
+        : options.bashSpawnHook ? [createBashTool(options.cwd, { spawnHook: options.bashSpawnHook })] : []),
+      ...(sandbox.kind === "container"
+        ? sandboxFileTools(sandbox, options.cwd, options.tools.filter((name) => !options.customTools?.some((tool) => tool.name === name)), options.writeGuard)
+        : options.writeGuard ? protectedFileTools(options.cwd, options.writeGuard.home, options.writeGuard.roots) : []),
       ...(includeReadToolOutput ? [createReadToolOutputTool(manager, { spillDir: options.spillDir })] : []),
       ...strictTools(options.customTools ?? []),
     ];
+    const copies = Boolean(options.computers) && options.tools.includes("bash") && options.tools.includes("write");
+    const customTools = options.computers
+      ? [...computerTools(localTools, options.tools, options.cwd, options.computers), ...(copies ? [copyFilesTool(options.computers, sandbox, options.cwd, options.writeGuard)] : [])]
+      : localTools;
     initialToolNames = new Set<string>(customTools.map((tool) => tool.name));
     // 本轮里每个失败调用的记录（工具名 + 清理后的参数）；新的一轮从零计
     const repeatFailures: RepeatFailureLog = new Map();
@@ -1618,7 +1646,7 @@ export class PiHost {
       resourceLoader,
       sessionManager: manager,
       settingsManager,
-      tools: [...options.tools, ...memoryTools],
+      tools: [...options.tools, ...memoryTools, ...(copies ? ["copy_files"] : [])],
       customTools: toolFailureText(customTools),
     });
     activeSession = session;

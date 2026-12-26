@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -9,6 +9,7 @@ import { DEV_TEAM_GROUP, DEV_TEAM_ROLES, HACKER } from "../src/dev-team.ts";
 import { PiHost } from "../src/pi.ts";
 import { createRuntime } from "../src/runtime.ts";
 import { makeHob, text, waitFor, type TestHob } from "./helpers.ts";
+import { readFileSync, rmSync, writeFileSync } from "./stored-files.ts";
 
 const teamGroup = (hob: TestHob) => {
   const groups = hob.runtime.store.groups();

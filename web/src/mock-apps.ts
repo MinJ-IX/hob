@@ -121,6 +121,14 @@ export function mockAppHtml(id: string): string | undefined {
   return PREVIEWS[id]?.((zh, english) => (en ? english : zh));
 }
 
+/** 加 &computers=1 时多两个跑在用户电脑上的：一台在线，一台离线（等它连上再起）。 */
+export function demoComputerApps(at: When, L: Say = (zh) => zh): AppSummary[] {
+  return [
+    { id: "ink-level", name: L("打印机墨量", "Printer ink"), summary: L("书房那台打印机还剩多少墨，手机上随时能看。", "How much ink the study printer has left, readable from a phone."), assistantId: "house", status: "running", since: at(1, 21, 10), autostart: true, web: { access: "private" }, url: `${MOCK_APPS_BASE}/ink-level/`, visitsToday: 4, computer: { name: "studio", online: true }, icon: { kind: "preset", name: "monitor", color: "teal" } },
+    { id: "chapter-words", name: L("章节字数", "Chapter words"), summary: L("按章数一遍稿子的字数，写到哪一章一眼看清。", "Counts the words in each chapter of the draft."), assistantId: "page", status: "running", since: at(3, 8, 40), autostart: true, web: { access: "private" }, computer: { name: "MacBook", online: false }, unavailable: L("电脑「MacBook」离线，恢复连接后会自动启动。", "MacBook is offline. The app starts again once it reconnects."), icon: { kind: "preset", name: "reading", color: "orange" } },
+  ];
+}
+
 /** 演示应用：带网页的（一个公开、一个凭访问密钥），和只在后台跑的（运行中、已停止、出错各一个）。
  * 多话题场景另加一个在话题里建的（票 333：右栏按会话分）；「照片去重」是偶尔用一次的，不随 Hob 启动。 */
 export function demoApps(at: When, ago: Ago, scene = "", L: Say = (zh) => zh): AppSummary[] {

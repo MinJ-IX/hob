@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -20,6 +20,7 @@ import {
 import { overflowCompactionFailureText, overflowCompactionModelNote } from "../src/text.ts";
 import { IDLE_COMPACTION_IDLE_MS } from "../src/router.ts";
 import { makeHob, text, waitFor } from "./helpers.ts";
+import { existsSync, fileOf, logAt, readFileSync, rmSync } from "./stored-files.ts";
 
 /** 测试辅助：直接读取并解析会话旁的 `.compaction.ndjson` 文件，将 verification 回填到对应记录上。 */
 function loadCompactionLog(sessionFile: string): CompactionRecord[] {
@@ -207,7 +208,7 @@ describe("压缩结构化记录（A52）", () => {
 
     try {
       const opened = await host.open({
-        file: sessionFile,
+        log: logAt(sessionFile),
         cwd: dir,
         model: "hob-faux/m-64k",
         thinking: "off",
@@ -449,7 +450,7 @@ describe("压缩结构化记录（A52）", () => {
       );
 
       // 检查会话旁的记录文件存在且包含这几次记录
-      const records = loadCompactionLog(hob.runtime.store.routerFile("hob"));
+      const records = loadCompactionLog(fileOf(hob.runtime.store.routerLog("hob")));
       expect(records.length).toBeGreaterThanOrEqual(4);
       expect(records.map((r) => r.outcome)).toEqual(expect.arrayContaining(["committed", "fallback", "failed"]));
     } finally {

@@ -1,9 +1,11 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, symlinkSync, existsSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { setCustomFaces } from "../../shared/faces.ts";
 import { setGeneratedAvatarCharacters } from "../../shared/avatar-series.ts";
+import { importJsonFiles } from "../src/storage-files.ts";
+import { userDb } from "../src/db.ts";
 import { AvatarStore } from "../src/avatars.ts";
 import { calculateAssistantWorkBytes, discoverApps, discoverDeliverables, walkTree } from "../src/backup-scope.ts";
 import { runDoctor } from "../src/cli-doctor.ts";
@@ -130,6 +132,7 @@ describe("Store 目录扫描对 .DS_Store 等非目录条目的容错与报错�
       }));
       symlinkSync(linkedTarget, join(assistantsRoot, "linked-helper"));
 
+      expect(() => store.init()).not.toThrow();
       expect(() => store.validate()).not.toThrow();
       const ids = store.assistants().map((a) => a.id);
       expect(ids).toContain("hob");
@@ -144,14 +147,12 @@ describe("Store 目录扫描对 .DS_Store 等非目录条目的容错与报错�
       mkdirSync(brokenDir, { recursive: true });
       const brokenProfile = join(brokenDir, "profile.json");
       writeFileSync(brokenProfile, "{not-valid-json");
-      expect(() => store.validate()).toThrow(brokenProfile);
-      expect(() => store.assistants()).toThrow(brokenProfile);
+      expect(() => store.init()).toThrow(brokenProfile);
       rmSync(brokenDir, { recursive: true, force: true });
 
       // 负向断言：合法符号链接目录内损坏的 profile.json 同样不得被吞错
       writeFileSync(join(linkedTarget, "profile.json"), "{broken-linked-json");
-      expect(() => store.validate()).toThrow("profile.json");
-      expect(() => store.assistants()).toThrow("profile.json");
+      expect(() => store.init()).toThrow("profile.json");
     } finally {
       hob.close();
       rmSync(ext, { recursive: true, force: true });
@@ -214,9 +215,9 @@ describe("Store 目录扫描对 .DS_Store 等非目录条目的容错与报错�
       plantNonDirNoise(membersDir, noiseTarget);
       writeFileSync(join(membersDir, "._hob.jsonl"), "appledouble-binary");
       mkdirSync(join(membersDir, "fake-dir.jsonl"), { recursive: true });
-      writeFileSync(join(membersDir, "hob.jsonl"), "");
+      writeFileSync(join(membersDir, "hob.jsonl"), '{"type":"session"}\n');
       const linkedMember = join(ext, "peer.jsonl");
-      writeFileSync(linkedMember, "");
+      writeFileSync(linkedMember, '{"type":"session"}\n');
       symlinkSync(linkedMember, join(membersDir, "peer.jsonl"));
 
       // 5. assistants/hob/jobs：噪声 + 合法符号链接任务 + 另一助手的 jobs 是普通文件
@@ -238,9 +239,10 @@ describe("Store 目录扫描对 .DS_Store 等非目录条目的容错与报错�
       mkdirSync(join(hob.home, "assistants", "file-jobs"), { recursive: true });
       writeFileSync(join(hob.home, "assistants", "file-jobs", "jobs"), "not-a-dir");
 
+      expect(() => store.init()).not.toThrow();
       expect(() => store.validate()).not.toThrow();
       expect(store.archivedAssistantName("old-helper")).toBe("老助手");
-      // ownerFile + recordFiles 在 archive/assistants 有 .DS_Store 时正常工作，并写进归档助手目录
+      // 归档助手的记录存在他归档的那个目录名下
       store.saveApproval({
         id: "ap-old",
         assistantId: "old-helper",
@@ -250,12 +252,12 @@ describe("Store 目录扫描对 .DS_Store 等非目录条目的容错与报错�
         source: "router",
         createdAt: "2026-11-01T00:00:00.000Z",
       });
-      expect(existsSync(join(linkedArchived, "approvals.json"))).toBe(true);
+      expect(userDb(hob.home).has("archive/assistants/old-helper-2026-11-01/approvals.json")).toBe(true);
       expect(store.assistantTopics("hob").map((t) => t.id)).toEqual(["tp-linked"]);
       const groupIds = store.groups().map((g) => g.id);
       expect(groupIds).toContain(group.id);
       expect(groupIds).toContain("g-linked");
-      expect(store.groupMemberFiles(group.id).map((m) => m.assistantId)).toEqual(["hob", "peer"]);
+      expect(userDb(hob.home).logNames(`groups/${group.id}/members`)).toEqual(["hob.jsonl", "peer.jsonl"]);
       expect(() => store.migrateInstructions()).not.toThrow();
       expect(store.jobs().map((j) => j.id)).toContain("t-linked");
 
@@ -263,14 +265,12 @@ describe("Store 目录扫描对 .DS_Store 等非目录条目的容错与报错�
       const badArchive = join(archAssistants, "corrupt-2026-11-02");
       mkdirSync(badArchive, { recursive: true });
       writeFileSync(join(badArchive, "profile.json"), "{broken");
-      expect(() => store.validate()).toThrow("profile.json");
-      expect(() => store.archivedAssistantName("anyone")).toThrow("profile.json");
+      expect(() => store.init()).toThrow("profile.json");
       rmSync(badArchive, { recursive: true, force: true });
 
       // 负向断言：有效归档群目录内损坏的 group.json 仍报错
       writeFileSync(join(archGroupDir, "group.json"), "{broken-group");
-      expect(() => store.validate()).toThrow("group.json");
-      expect(() => store.migrateInstructions()).toThrow("group.json");
+      expect(() => store.init()).toThrow("group.json");
     } finally {
       hob.close();
       rmSync(ext, { recursive: true, force: true });
@@ -383,6 +383,7 @@ describe("Layout 迁移、Usage 统计与外围扫描路径对非目录/垃圾�
       // feed 是普通文件而不是目录
       writeFileSync(join(hob.home, "assistants", "hob", "feed"), "not-a-dir");
 
+      hob.runtime.store.init();
       const view = await hob.runtime.usage.view();
       expect(view.assistants.map((a) => a.id)).toContain("linked-u");
       expect(view.assistants.map((a) => a.id)).not.toContain("._hob");
@@ -426,8 +427,9 @@ describe("Layout 迁移、Usage 统计与外围扫描路径对非目录/垃圾�
       mkdirSync(linkedHacker, { recursive: true });
       writeFileSync(join(linkedHacker, "profile.json"), JSON.stringify({ id: "hacker", name: "Hacker" }));
       symlinkSync(linkedHacker, join(archRoot, "hacker-2026-11-01"));
-      rmSync(join(hob.home, "system", "seeded.json"), { force: true });
-      rmSync(join(hob.home, "assistants", "hacker"), { recursive: true, force: true });
+      hob.runtime.store.init();
+      userDb(hob.home).remove("system/seeded.json");
+      hob.runtime.store.deleteAssistant("hacker");
       expect(() => seedHacker(hob.runtime.store, "zh-CN")).not.toThrow();
       expect(hob.runtime.store.assistant("hacker")).toBeUndefined();
 
@@ -476,6 +478,7 @@ describe("Layout 迁移、Usage 统计与外围扫描路径对非目录/垃圾�
       writeFileSync(join(linkedCliAsst, "profile.json"), JSON.stringify({ id: "cli-linked", name: "离线外链", sprite: "hob" }));
       plantNonDirNoise(join(hob.home, "assistants"), noiseTarget);
       symlinkSync(linkedCliAsst, join(hob.home, "assistants", "cli-linked"));
+      expect(importJsonFiles(hob.home)).toMatchObject({ imported: 1 });
       const offline = buildOfflineStatusSummary({ version: "1.0.0", url: "http://127.0.0.1:30148", home: hob.home, assistantId: "cli-linked" });
       expect(offline.assistant?.id).toBe("cli-linked");
 

@@ -85,7 +85,7 @@ describe("电脑首页的模块", () => {
 
   it("四格数字：前三格滚到对应的模块，0 件的格子不能点", async () => {
     await fixture("s1");
-    for (const [label, part] of [["等你处理", "asks"], ["进行中", "live"], ["今天做完", "today"]] as const) {
+    for (const [label, part] of [["等你处理", "asks"], ["进行中", "live"], ["今日已完成", "today"]] as const) {
       await page.locator(".hs-tile", { hasText: label }).click();
       await page.waitForFunction((name) => {
         const scroller = document.querySelector("main.home");
@@ -249,7 +249,7 @@ describe("电脑首页的模块", () => {
     // 隐藏等你处理与进行中后，退出编辑尊重用户隐藏，不再强行插闲时继续上次或动态
     await page.getByRole("button", { name: "从首页收起「等你处理」" }).click();
     await page.getByRole("button", { name: "从首页收起「进行中」" }).click();
-    await page.getByRole("button", { name: "完成" }).click();
+    await page.getByRole("button", { name: "完成", exact: true }).click();
     expect(await page.locator("[data-home-idle]").count()).toBe(0);
     expect(await probe((p) => p.columns())).toEqual({ main: [], side: ["today", "apps"] });
   }, BROWSER_TEST_TIMEOUT);
@@ -286,7 +286,7 @@ describe("电脑首页的模块", () => {
     expect((await probe((p) => p.columns())).side).toEqual(["today"]);
     expect(await page.locator('.hadd-item[data-module="apps"]').count()).toBe(1);
     expect(await probe((p) => p.saved())).toEqual({ main: ["asks", "live"], side: ["today"] });
-    await page.getByRole("button", { name: "完成" }).click();
+    await page.getByRole("button", { name: "完成", exact: true }).click();
     await fixture("s1", true);
     expect((await probe((p) => p.columns())).side).toEqual(["today"]);
     await page.getByRole("button", { name: "编辑首页" }).click();

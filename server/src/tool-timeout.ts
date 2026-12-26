@@ -2,26 +2,6 @@ import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 
 const userWaits = new WeakMap<AbortSignal, () => () => void>();
 
-const DESKTOP_EXEC_MIN_TIMEOUT_SEC = 1;
-const DESKTOP_EXEC_MAX_TIMEOUT_SEC = 600;
-/**
- * 内置 desktop_exec 在显式 timeout 秒数之外已有的预备与收尾预算（对齐 server/src/desktop-tools.ts）：
- * refreshHealth (10s) + ensureScreenReady (30s) + /exec HTTP 收尾缓冲 (15s)。
- */
-export const DESKTOP_EXEC_TIMEOUT_OVERHEAD_MS = 10_000 + 30_000 + 15_000;
-
-function isBuiltinDesktopExec(tool: ToolDefinition<any, any>): boolean {
-  return tool.name === "desktop_exec" && !tool.namespace && !tool.label?.includes(" · ");
-}
-
-function explicitDesktopExecTimeoutSeconds(args: unknown): number | undefined {
-  if (!args || typeof args !== "object" || Array.isArray(args) || !Object.hasOwn(args, "timeout")) return undefined;
-  const timeout = (args as Record<string, unknown>).timeout;
-  if (typeof timeout !== "number" || !Number.isInteger(timeout)) return undefined;
-  if (timeout < DESKTOP_EXEC_MIN_TIMEOUT_SEC || timeout > DESKTOP_EXEC_MAX_TIMEOUT_SEC) return undefined;
-  return timeout;
-}
-
 /** 工具开始等人时暂停自己的计时；返回的函数在收到答复或取消等待时调用。 */
 export function pauseToolTimeoutForUser(signal?: AbortSignal): () => void {
   return (signal && userWaits.get(signal)?.()) ?? (() => {});
@@ -73,10 +53,6 @@ export function limitToolCalls(tools: ToolDefinition<any, any>[], milliseconds: 
     execute: async (id, args, signal, onUpdate, context) => {
       const ms = milliseconds();
       if (tool.name === "bash" && args && typeof args === "object" && "timeout" in args && typeof args.timeout === "number") return tool.execute(id, args, signal, onUpdate, context);
-      const desktopExecTimeoutSec = isBuiltinDesktopExec(tool) ? explicitDesktopExecTimeoutSeconds(args) : undefined;
-      const limitMs = desktopExecTimeoutSec !== undefined
-        ? desktopExecTimeoutSec * 1000 + DESKTOP_EXEC_TIMEOUT_OVERHEAD_MS
-        : ms;
       const controller = new AbortController();
       const abort = () => controller.abort();
       if (signal?.aborted) abort(); else signal?.addEventListener("abort", abort, { once: true });
@@ -84,7 +60,7 @@ export function limitToolCalls(tools: ToolDefinition<any, any>[], milliseconds: 
       let timedOut = false;
       let timer: ReturnType<typeof setTimeout> | undefined;
       let cancel: (() => void) | undefined;
-      let remaining = limitMs;
+      let remaining = ms;
       let started = 0;
       let pauses = 0;
       let finished = false;
@@ -133,9 +109,7 @@ export function limitToolCalls(tools: ToolDefinition<any, any>[], milliseconds: 
         else void execution.catch(() => undefined);
         const content = partial?.content ?? [];
         const hasOutput = content.some(block => block.type !== "text" || block.text.trim());
-        const reason = desktopExecTimeoutSec !== undefined
-          ? `「${tool.name}」超过显式超时（${desktopExecTimeoutSec} 秒）及收尾预算仍未结束，Hob 停掉了这次调用。${hasOutput ? "到停下时的输出在上面。" : ""}`
-          : `「${tool.name}」${ms / 60_000} 分钟没有结束，Hob 停掉了这次调用。${hasOutput ? "到停下时的输出在上面。" : ""}${tool.name === "bash" ? "要跑得更久，调用时把 timeout 设成需要的秒数；不用等结果的，放到后台跑，把输出写进文件，之后再读。" : ""}`;
+        const reason = `「${tool.name}」${ms / 60_000} 分钟没有结束，Hob 停掉了这次调用。${hasOutput ? "到停下时的输出在上面。" : ""}${tool.name === "bash" ? "要跑得更久，调用时把 timeout 设成需要的秒数；不用等结果的，放到后台跑，把输出写进文件，之后再读。" : ""}`;
         return { content: [...(hasOutput ? content : []), { type: "text" as const, text: reason }], details: undefined, isError: true };
       } finally {
         finished = true;

@@ -1,12 +1,13 @@
 import { createServer } from "node:http";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { PluginHost, pluginToolsForAssistant } from "../src/plugin-host.ts";
 import { call, makeHob as makeBaseHob, seedPluginSource, text, waitFor } from "./helpers.ts";
+import { logAt, readFileSync, rmSync, writeFileSync } from "./stored-files.ts";
 const makeHob = () => { const hob = makeBaseHob(); seedPluginSource(hob.home); return hob; };
 
 const homes: string[] = [];
@@ -129,7 +130,7 @@ describe("shared plugin connections", () => {
       writeFileSync(join(hob.home, "plugins/github/mcp.json"), JSON.stringify({ mcpServers: { demo: { command: process.execPath, args: [fixture], env: { HOB_MCP_MANY: "1" } } } }));
       await host.start();
       const tools = pluginToolsForAssistant(host, "hob");
-      const opened = await hob.runtime.pi.open({ file: join(hob.home, "search.jsonl"), cwd: hob.home, model: "hob-faux/faux-1", thinking: "off", systemPrompt: () => "test", tools: ["read", "tool_search", ...tools.map(tool => tool.name)], customTools: tools, toolSearch: true });
+      const opened = await hob.runtime.pi.open({ log: logAt(join(hob.home, "search.jsonl")), cwd: hob.home, model: "hob-faux/faux-1", thinking: "off", systemPrompt: () => "test", tools: ["read", "tool_search", ...tools.map(tool => tool.name)], customTools: tools, toolSearch: true });
       try {
         expect(opened.session.getActiveToolNames()).toContain("tool_search");
         expect(opened.session.getActiveToolNames()).not.toContain("github_echo");
@@ -152,7 +153,7 @@ describe("shared plugin connections", () => {
       expect(instance.states("github")[0].tools.length).toBeGreaterThan(10);
       expect(pluginToolsForAssistant(instance, "hob").every(tool => tool.exposure === "deferred")).toBe(true);
       const pluginTools = pluginToolsForAssistant(instance, "hob");
-      const opened = await hob.runtime.pi.open({ file: join(hob.home, "search-test.jsonl"), cwd: hob.home, model: "hob-faux/faux-1", thinking: "off", systemPrompt: () => "test", tools: ["read", "tool_search", ...pluginTools.map(tool => tool.name)], customTools: pluginTools, toolSearch: true });
+      const opened = await hob.runtime.pi.open({ log: logAt(join(hob.home, "search-test.jsonl")), cwd: hob.home, model: "hob-faux/faux-1", thinking: "off", systemPrompt: () => "test", tools: ["read", "tool_search", ...pluginTools.map(tool => tool.name)], customTools: pluginTools, toolSearch: true });
       try {
         expect(opened.session.getActiveToolNames()).not.toContain("github_fail");
         expect(opened.session.getActiveToolNames()).toContain("tool_search");

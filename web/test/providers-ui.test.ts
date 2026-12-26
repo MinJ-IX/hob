@@ -31,7 +31,7 @@ describe("服务商详情", () => {
     await expect.poll(() => roster.getAttribute("aria-pressed")).toBe("true");
 
     await gpt.locator(".provider-model-label").click();
-    const image = gpt.getByRole("button", { name: "能看图", exact: true });
+    const image = gpt.getByRole("button", { name: "图像输入", exact: true });
     expect(await image.getAttribute("aria-pressed")).toBe("true");
     await image.click();
     await expect.poll(() => image.getAttribute("aria-pressed")).toBe("false");

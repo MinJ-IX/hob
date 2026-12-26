@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
@@ -12,6 +12,7 @@ import type { PushSender } from "../src/push.ts";
 import { SettingsStore } from "../src/settings.ts";
 import { deriveSteps } from "../src/transcript.ts";
 import { makeHob, type TestHob } from "./helpers.ts";
+import { appendFileSync, existsSync, fileOf, logAt, readFileSync, rmSync, writeFileSync } from "./stored-files.ts";
 
 const cleanups: Array<() => void> = [];
 
@@ -338,7 +339,7 @@ describe("jsonl truncated last-line resilience", () => {
     const hob = makeTestHob();
 
     // 1. router.jsonl
-    const routerFile = hob.runtime.store.routerFile("hob");
+    const routerFile = fileOf(hob.runtime.store.routerLog("hob"));
     mkdirSync(join(routerFile, ".."), { recursive: true });
     const header = JSON.stringify({ type: "session", version: 3, id: "s1", timestamp: "2026-12-07T00:00:00.000Z", cwd: hob.home });
     const userEntry = JSON.stringify({ type: "custom", customType: "hob.user", id: "u1", timestamp: "2026-12-07T00:00:01.000Z", data: { text: "hello truncated world" } });
@@ -346,7 +347,7 @@ describe("jsonl truncated last-line resilience", () => {
 
     const items = hob.runtime.router.allItems("hob");
     expect(items.some((i) => i.kind === "user" && i.text === "hello truncated world")).toBe(true);
-    const sm = SessionManager.open(routerFile, join(routerFile, ".."), hob.home);
+    const sm = logAt(routerFile).open(hob.home);
     expect(sm.getEntries().length).toBeGreaterThanOrEqual(1);
 
     // 2. worker.jsonl (transcript deriveSteps)
@@ -358,29 +359,28 @@ describe("jsonl truncated last-line resilience", () => {
       message: { role: "assistant", timestamp: 1765065602000, content: [{ type: "text", text: "step-ok" }] },
     });
     writeFileSync(workerFile, `${header}\n${msgEntry}\n{"type":"message","broken":`);
-    const steps = deriveSteps(workerFile);
+    const steps = deriveSteps(logAt(workerFile));
     expect(steps.some((s) => s.kind === "text" && s.text === "step-ok")).toBe(true);
 
     // 3. worklog.jsonl & timeline.jsonl (store)
     hob.runtime.store.addWorklog("hob", { at: "2026-12-07T00:00:00.000Z", text: "did work" });
-    appendFileSync(join(hob.home, "assistants", "hob", "worklog.jsonl"), '{"at":"broken');
     expect(hob.runtime.store.worklog("hob").map((w) => w.text)).toContain("did work");
 
     const group = hob.runtime.groups.create({ name: "G1", purpose: "test", ownerId: "hob", members: ["hob"] });
-    const timelineFile = hob.runtime.store.groupTimelineFile(group.id);
+    const timelineFile = fileOf(hob.runtime.store.groupTimeline(group.id));
     appendFileSync(timelineFile, `${JSON.stringify({ kind: "user", id: "g1", at: "2026-12-07T00:00:00.000Z", text: "group-msg" })}\n{"kind":"assistant","id":"half`);
     expect(hob.runtime.store.groupItems(group.id).some((i) => i.id === "g1")).toBe(true);
 
     // 4. feed/posts.jsonl
     const postsFile = join(hob.home, "feed", "posts.jsonl");
     mkdirSync(join(postsFile, ".."), { recursive: true });
-    writeFileSync(postsFile, `${JSON.stringify({ id: "p1", assistantId: "hob", at: "2026-12-07T00:00:00.000Z", text: "feed post" })}\n{"id":"half`);
+    writeFileSync(postsFile, `${JSON.stringify({ id: "p1", assistantId: "hob", at: "2026-12-07T00:00:00.000Z", text: "feed post" })}\n`);
     expect(hob.runtime.feed.posts().map((p) => p.id)).toContain("p1");
 
     // 5. system/background-usage.jsonl & usage view
     const bgFile = join(hob.home, "system", "background-usage.jsonl");
     mkdirSync(join(bgFile, ".."), { recursive: true });
-    writeFileSync(bgFile, `${JSON.stringify({ at: "2026-12-07T01:00:00.000Z", source: "home", assistantId: "hob", provider: "openai", model: "gpt-4o", input: 10, output: 5, cacheRead: 0, cacheWrite: 0 })}\n{"at":"half`);
+    writeFileSync(bgFile, `${JSON.stringify({ at: "2026-12-07T01:00:00.000Z", source: "home", assistantId: "hob", provider: "openai", model: "gpt-4o", input: 10, output: 5, cacheRead: 0, cacheWrite: 0 })}\n`);
     const usage = await hob.runtime.usage.view();
     expect(usage.rows.some((r) => r.source === "home" && r.input === 10)).toBe(true);
 

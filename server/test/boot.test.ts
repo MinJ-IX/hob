@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -8,6 +8,7 @@ import { applyEngineEnv } from "../src/boot.ts";
 import { formatStartupMessage, startHob, type HobServer } from "../src/main.ts";
 import { hashPassword } from "../src/password.ts";
 import { call, makeHob, text } from "./helpers.ts";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "./stored-files.ts";
 
 function tempHome(): string {
   return mkdtempSync(join(tmpdir(), "hob-boot-"));
@@ -254,7 +255,7 @@ describe("命令行参数与启动日志", () => {
     expect(formatStartupMessage(fakeServer(false))).toBe("Hob 在 http://127.0.0.1:31100（数据目录 /tmp/hob-home）");
   });
 
-  it("HOB_HOME/system 下残留旧 IM 渠道文件时正常启动且不删改这些文件", async () => {
+  it("HOB_HOME/system 下残留旧 IM 渠道数据时正常启动，内容原样留着", async () => {
     const home = tempHome();
     const savedEnv = {
       PI_CODING_AGENT_DIR: process.env.PI_CODING_AGENT_DIR,
@@ -301,8 +302,8 @@ describe("命令行参数与启动日志", () => {
       server = await startHob({ home, port: 0, appsPort: false });
       const res = await fetch(`http://127.0.0.1:${server.port}/api/me`);
       expect(res.status).toBe(401);
-      expect(readFileSync(channelsPath, "utf8")).toBe(channelsRaw);
-      expect(readFileSync(channelMapPath, "utf8")).toBe(channelMapRaw);
+      expect(JSON.parse(readFileSync(channelsPath, "utf8"))).toEqual(JSON.parse(channelsRaw));
+      expect(JSON.parse(readFileSync(channelMapPath, "utf8"))).toEqual(JSON.parse(channelMapRaw));
       expect(JSON.parse(readFileSync(secretsPath, "utf8"))).toMatchObject({
         "channel:ln-legacy-1:token": "123456:legacy-secret-token",
       });

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { spawnSync } from "node:child_process";
-import { createWriteStream, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createWriteStream, mkdirSync, mkdtempSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
@@ -15,6 +15,7 @@ import {
 import { decryptBackupStream, encryptBackupStream } from "../src/backup-crypto.ts";
 import { formatBackupFilename, planBackupRetention, planPreRestoreRetention } from "../src/backup-retention.ts";
 import { createTarStream, extractTarToDirectory } from "../src/backup-tar.ts";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "./stored-files.ts";
 
 async function encryptBytes(payload: Buffer, password: string): Promise<Buffer> {
   const chunks: Buffer[] = [];

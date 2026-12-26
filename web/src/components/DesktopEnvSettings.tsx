@@ -19,6 +19,7 @@ import {
   useApp,
 } from "../store.ts";
 import { Disclosure } from "./Disclosure.tsx";
+import { PromoteScreenDialog } from "./PromoteScreenDialog.tsx";
 import { Select } from "./Select.tsx";
 import { Group } from "./SettingsParts.tsx";
 
@@ -746,6 +747,7 @@ export function DesktopEnvSettings({
   const [deletingPreset, setDeletingPreset] = useState<{ id: string; name: string; conflict?: string } | null>(null);
 
   const [screenDraft, setScreenDraft] = useState<ScreenDraft | null>(null);
+  const [promoteTarget, setPromoteTarget] = useState<DesktopScreenMeta | null>(null);
   const [screenBusy, setScreenBusy] = useState(false);
   const [screenError, setScreenError] = useState<string | null>(null);
   const [screenNotice, setScreenNotice] = useState<{ screenId: string; ok: boolean; text: string } | null>(null);
@@ -781,6 +783,9 @@ export function DesktopEnvSettings({
   const multiCap: CapState = effectiveCaps === undefined
     ? "unknown"
     : MULTI_SCREEN_CAPS.every((cap) => effectiveCaps.includes(cap)) ? "supported" : "unsupported";
+  const promoteCap: CapState = effectiveCaps === undefined
+    ? "unknown"
+    : effectiveCaps.includes("screen-promote") ? "supported" : "unsupported";
 
   const bothUnsupported = proxyCap === "unsupported" && localeCap === "unsupported";
   const showDisconnected = view?.enabled === false || (desktop.connected === false && effectiveTestCaps === undefined);
@@ -788,6 +793,7 @@ export function DesktopEnvSettings({
   useEffect(() => {
     if (showDisconnected) {
       setScreenDraft(null);
+      setPromoteTarget(null);
       setScreenError(null);
     }
   }, [showDisconnected]);
@@ -1519,7 +1525,7 @@ export function DesktopEnvSettings({
             >
               <div className="desk-env-body">
                 <div className="note">
-                  {t("主屏保持默认配置；仅空闲状态的长期屏可修改区域、时区或出口代理，临时屏和使用中屏幕只读展示。")}
+                  {t("主屏保持默认配置；仅空闲状态的长期屏可修改区域、时区或出口代理，临时屏可转为长期屏幕，使用中屏幕只读展示。")}
                 </div>
                 {showDisconnected ? (
                   <div className="note desk-warn-note" role="status">
@@ -1638,7 +1644,7 @@ export function DesktopEnvSettings({
                                 <div className="badline desk-row-note">{t("引用的代理预设缺少认证凭据，请先在上方预设中填写凭据。")}</div>
                               ) : null}
                               {meta.kind === "ephemeral" ? (
-                                <div className="note desk-row-note">{t("临时屏幕创建后不可修改，任务或会话结束后自动清理。")}</div>
+                                <div className="note desk-row-note">{t("临时屏幕在任务或会话结束后自动清理；可转为长期屏幕保留登录态与文件。")}</div>
                               ) : busyReason ? (
                                 <div className="note desk-row-note">
                                   {t("当前正在使用中（{reason}），空闲后可修改。", { reason: busyReason })}
@@ -1655,7 +1661,22 @@ export function DesktopEnvSettings({
                               {meta.kind === "primary" ? (
                                 <span className="desk-readonly-tag">{t("默认")}</span>
                               ) : meta.kind === "ephemeral" ? (
-                                <span className="desk-readonly-tag">{t("不可修改")}</span>
+                                <button
+                                  type="button"
+                                  className="hob-btn hob-btn-sm"
+                                  disabled={showDisconnected || promoteCap === "unsupported" || screenBusy}
+                                  title={promoteCap === "unsupported"
+                                    ? t("当前云桌面镜像版本不支持将临时屏幕转为长期屏幕，请升级 hob-desktop 镜像。")
+                                    : showDisconnected
+                                      ? t("未连接云桌面，暂不可操作。")
+                                      : undefined}
+                                  onClick={() => {
+                                    setScreenNotice(null);
+                                    setPromoteTarget(meta);
+                                  }}
+                                >
+                                  {t("转为长期")}
+                                </button>
                               ) : (
                                 <button
                                   type="button"
@@ -1795,6 +1816,16 @@ export function DesktopEnvSettings({
           )}
         </div>
       </Group>
+      {promoteTarget ? (
+        <PromoteScreenDialog
+          screen={promoteTarget}
+          onClose={() => setPromoteTarget(null)}
+          onPromoted={(updated) => {
+            setPromoteTarget(null);
+            setScreenNotice({ screenId: updated.id, ok: true, text: t("已转为长期屏幕") });
+          }}
+        />
+      ) : null}
     </>
   );
 }

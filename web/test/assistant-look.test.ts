@@ -61,7 +61,7 @@ describe("助手设置里的头像那一组", () => {
   it("没写的：显示「还没写」；点开旁边是「让模型写」，写了以后这一行先显示正在写再填上", async () => {
     await settings("house");
     await block().getByText("基本信息").waitFor();
-    expect(await value("标志物").innerText()).toBe("还没写");
+    expect(await value("标志物").innerText()).toBe("尚未填写");
     await row("标志物").click();
     expect(await block().getByLabel("标志物").inputValue()).toBe("");
     await block().getByRole("button", { name: "让模型写" }).click();
@@ -81,7 +81,7 @@ describe("助手设置里的头像那一组", () => {
     await row("代表色").click();
     const picker = page.locator(".panel-layer:not(.leaving) .sidebar-page-assistantPick");
     await picker.locator(".pickrow").first().waitFor();
-    await picker.getByRole("button", { name: "蓝", exact: true }).click();
+    await picker.getByRole("radio", { name: "蓝", exact: true }).click();
     await expect.poll(() => value("代表色").innerText()).toBe("蓝");
   }, 30000);
 });

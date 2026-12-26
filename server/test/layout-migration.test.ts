@@ -8,6 +8,8 @@ import { dirname, join, relative } from "node:path";
 import { describe, expect, it } from "vitest";
 import { isCurrentLayout, migrateHome, movesIndex, restoreHome } from "../src/layout.ts";
 import { Store } from "../src/store.ts";
+import { closeDb } from "../src/db.ts";
+import { importJsonFiles } from "../src/storage-files.ts";
 
 const PNG = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
 
@@ -322,12 +324,14 @@ describe("HOB_HOME 迁移 v2", () => {
         expect(afterHashes.has(entry.hash), rel).toBe(true);
       }
 
-      // 迁移后的数据能被 Store 正常读出来
+      // 迁移后的数据搬进数据库，能被 Store 正常读出来
+      expect(importJsonFiles(home)).toMatchObject({ ignored: [], broken: [] });
       const store = new Store(home);
       expect(store.jobs().map((item) => item.id).sort()).toEqual(["t-hob", "t-old", "t-one", "t-orph"]);
       expect(store.job("t-old")?.assistantId).toBe("a-old");
       expect(store.approvals().map((item) => item.id).sort()).toEqual(["ap-gone", "ap-hob", "ap-one"]);
       expect(store.routines().map((item) => item.id).sort()).toEqual(["rt-hob", "rt-one"]);
+      closeDb(home);
 
       // 跑第二遍什么都不做
       const afterFirst = snapshot(home, { normalize: true });

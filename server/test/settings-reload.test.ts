@@ -1,10 +1,10 @@
-import { writeFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import type { SettingsPatch } from "../../shared/types.ts";
 import { createApp } from "../src/http.ts";
 import { buildRouterTools } from "../src/router-tools.ts";
 import { applySettingsPatch } from "../src/settings-areas.ts";
 import { makeHob } from "./helpers.ts";
+import { fileOf, writeFileSync } from "./stored-files.ts";
 
 // collectFacts 是 homeMaterial 的第一步。监视实际调用边界，避免同模块导出 spy
 // 拦不到内部 homeMaterial 调用而产生假通过；allItems 同时覆盖后续会话扫描。
@@ -13,7 +13,7 @@ describe("设置只重载受影响的模块", () => {
     const hob = makeHob({ port: 31503 }, { followUpSuggestions: true, models: [{ id: "faux-1" }, { id: "faux-2" }] });
     try {
       const timestamp = new Date().toISOString();
-      writeFileSync(hob.runtime.store.routerFile("hob"), [
+      writeFileSync(fileOf(hob.runtime.store.routerLog("hob")), [
         JSON.stringify({ type: "session", version: 3, id: "settings-test", timestamp, cwd: hob.home }),
         ...Array.from({ length: 550 }, (_, i) => JSON.stringify({
           type: "custom", customType: "hob.user", id: `m${i}`, parentId: i ? `m${i - 1}` : null, timestamp,
@@ -73,10 +73,11 @@ describe("设置只重载受影响的模块", () => {
       expect(clear).toHaveBeenCalledTimes(1);
       await save({ general: { background: { homeSuggestions: true } } });
       expect(reload).toHaveBeenCalledTimes(2);
-      expect(material).toHaveBeenCalledTimes(1);
+      await vi.waitFor(() => expect(material).toHaveBeenCalledTimes(1));
+      await vi.waitFor(() => expect(hob.runtime.homeSuggestions.running).toBe(false));
       await save({ general: { timezone: "UTC" } });
       expect(reload).toHaveBeenCalledTimes(3);
-      expect(material).toHaveBeenCalledTimes(2);
+      await vi.waitFor(() => expect(material).toHaveBeenCalledTimes(2));
       expect(routines).toHaveBeenCalledTimes(1);
       await save({ general: { timezone: "UTC", proxy: hob.runtime.settings.settings.general.proxy, noProxy: hob.runtime.settings.settings.general.noProxy } });
       await save({ models: { work: hob.runtime.settings.settings.models.work } });

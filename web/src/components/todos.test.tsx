@@ -54,9 +54,9 @@ describe("待办", () => {
     const html = render(<TodoList items={doing} />);
     expect(html).toContain("定方案");
     expect(html).toContain("实现「记住我」");
-    expect(html).toContain('aria-label="已完成"');
-    expect(html).toContain('aria-label="进行中"');
-    expect(html).toContain('aria-label="未开始"');
+    expect(html).toContain('<span class="sr-only">已完成</span>');
+    expect(html).toContain('<span class="sr-only">进行中</span>');
+    expect(html).toContain('<span class="sr-only">未开始</span>');
     expect(html).not.toContain("<input");
   });
 });

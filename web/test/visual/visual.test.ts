@@ -66,6 +66,9 @@ const VIEWS: View[] = [
     id: dark ? "card-calc-dark" : "card-calc", scene: "charts-calc", query: dark ? "&dark=1" : "&light=1",
     hash: "#/chat/hob", size, ready: ".hob-card .hc-trend-svg",
   }))),
+  // 电脑上放不下的表格放宽（data-wide），手机上不标、照旧在框里滑
+  { id: "wide-cards", scene: "wide-cards", hash: "#/chat/hob", size: DESKTOP, ready: ".hov > .hc[data-wide] .hc-table" },
+  { id: "wide-cards", scene: "wide-cards", hash: "#/chat/hob", size: MOBILE, ready: ".hov > .hc:not([data-wide]) .hc-table" },
   ...[DESKTOP, MOBILE].flatMap(size => [false, true].map(dark => ({
     id: dark ? "image-viewer-dark" : "image-viewer", scene: "image-viewer", query: dark ? "&dark=1" : "&light=1",
     hash: "#/chat/hob", size, click: ".imgcard[data-item-id='folio-food']", ready: ".iv .iv-count",
@@ -80,6 +83,10 @@ const VIEWS: View[] = [
   // 票 370：关注清单从设置挪到了动态页和助手信息，这里只留一行入口
   { id: "settings-background", scene: "s1", hash: "#/settings/background", size: DESKTOP, ready: "[data-feed-watch]" },
   { id: "settings-background", scene: "s1", hash: "#/settings/background", size: MOBILE, ready: "[data-feed-watch]" },
+  { id: "settings-passwords", scene: "s1", hash: "#/settings/passwords", size: DESKTOP, ready: ".settings-page .pw-row" },
+  { id: "settings-passwords", scene: "s1", hash: "#/settings/passwords", size: MOBILE, ready: ".settings-page .pw-row" },
+  { id: "settings-remote-access", scene: "s1", query: "&remote=on", hash: "#/settings/remote-access", size: DESKTOP, ready: ".ra-url" },
+  { id: "settings-remote-access", scene: "s1", query: "&remote=on", hash: "#/settings/remote-access", size: MOBILE, ready: ".ra-url" },
   { id: "plugins", scene: "readme-plugins", hash: "#/plugins", size: DESKTOP, ready: ".setpage.plugins" },
   { id: "plugins", scene: "readme-plugins", hash: "#/plugins", size: MOBILE, ready: ".setpage.plugins" },
   { id: "knowledge", scene: "readme-knowledge", hash: "#/knowledge", size: DESKTOP, ready: ".setpage.knowledge" },
@@ -88,6 +95,15 @@ const VIEWS: View[] = [
   { id: "apps", scene: "readme-apps", hash: "#/apps", size: MOBILE, ready: ".setpage.apps-page" },
   { id: "stars", scene: "s1", query: "&starsDemo=1", hash: "#/stars", size: DESKTOP, ready: ".setpage.stars-page" },
   { id: "stars", scene: "s1", query: "&starsDemo=1", hash: "#/stars", size: MOBILE, ready: ".setpage.stars-page" },
+  // 多用户才有的：登录页、注册页宽屏分两栏、手机是一张卡；账号页；主人管其他用户的那一页；普通用户的服务商页，只有管理员提供的那一家
+  ...[DESKTOP, MOBILE].flatMap((size): View[] => [
+    { id: "login", scene: "s1", query: "&account=login", hash: "", size, ready: ".login-account form" },
+    // 注册页三格（称呼、邮箱、密码），光标在「称呼」
+    { id: "sign-up", scene: "s1", query: "&account=register", hash: "", size, click: ".login-links button:last-child", ready: ".login-account input[autocomplete=name]:focus" },
+    { id: "settings-account", scene: "s1", query: "&account=owner", hash: "#/settings/account", size, ready: ".settings-page .devices .hob-row" },
+    { id: "settings-multi-user", scene: "s1", query: "&account=owner", hash: "#/settings/multi-user", size, ready: ".settings-page .mu-list .hob-row" },
+    { id: "settings-providers-member", scene: "s1", query: "&account=trial", hash: "#/settings/providers", size, ready: ".providers-list .hob-row" },
+  ]),
 ];
 
 let server: ViteDevServer;

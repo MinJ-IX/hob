@@ -46,7 +46,11 @@ export interface SearchProviderView extends SearchProviderSetting {
   resolvedProviderMissing?: boolean;
   standaloneKeyConfigured?: boolean;
 }
-export interface SearchView { providers: SearchProviderView[] }
+export interface SearchView {
+  providers: SearchProviderView[];
+  /** 管理员提供的联网搜索，没有自己启用的就用它：数次数的才有 used，没有 perDay 是不限 */
+  given?: { used?: number; perDay?: number };
+}
 
 export function defaultSearch(): SearchSettings {
   return SEARCH_PROVIDERS.map((name) => ({ name, enabled: false }));

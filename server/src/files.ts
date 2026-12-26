@@ -1,16 +1,18 @@
 // /api/files 的取文件规则：路径先解开符号链接，再判断能不能给页面看。
-import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, lstatSync, mkdirSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { writeFile } from "node:fs/promises";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileKind, isTextKind, mimeOf } from "../../shared/files.ts";
 import type { FileKind, JobFileEntry, JobFilesView } from "../../shared/types.ts";
 import { newId } from "./ids.ts";
 import { resolveMovedPath } from "./layout.ts";
 import { tryUserToolsHomeExcludeDir } from "./user-tools.ts";
+import { listInside, openChecked, realInside } from "./sandbox/workspace.ts";
 
 /** 数据目录根上不对页面开放的文件：半搬的老目录里也可能有这些。 */
-const DENY_ROOT_FILE = /^(secrets|config|settings|push)\.json/i;
-/** 数据目录根上整个不对页面开放的目录：配置、凭据、引擎、Lore、记忆在 system/，持久化用户工具在 local/。 */
-const DENY_ROOT_DIRS = new Set(["system", "local"]);
+const DENY_ROOT_FILE = /^(secrets|passwords|config|settings|push)\.json/i;
+/** 数据目录根上整个不对页面开放的目录：配置、凭据、引擎、Lore、记忆在 system/，持久化用户工具在 local/，服务器版别的用户在 users/。 */
+const DENY_ROOT_DIRS = new Set(["system", "local", "users"]);
 /** 迁移前的备份里面有整份凭据：不自动删，但也不给页面看。 */
 const DENY_ROOT_PREFIX = /^backup/i;
 /** 备份文件一律不给（凭据的备份也在里面）。 */
@@ -77,7 +79,7 @@ function headOf(path: string): Uint8Array {
   const buffer = Buffer.alloc(4096);
   let fd: number | undefined;
   try {
-    fd = openSync(path, "r");
+    fd = openChecked(path);
     const read = readSync(fd, buffer, 0, buffer.length, 0);
     return buffer.subarray(0, read);
   } catch {
@@ -199,13 +201,13 @@ function workRoots(root: string, dirs: string[]): string[] {
   return out;
 }
 
-function visibleEntries(dir: string) {
-  return readdirSync(dir, { withFileTypes: true }).filter((entry) =>
+function visibleEntries(home: string, dir: string) {
+  return listInside(home, dir).filter((entry) =>
     !entry.isSymbolicLink() && (entry.isFile() || (entry.isDirectory() && !SKIP_DIRS.has(entry.name))));
 }
 
 /** 一次只列一层；拒绝越界和符号链接。工作目录还没建出来时当作空的。 */
-export function listJobFiles(workDir: string, subdir = ""): JobFilesView {
+export function listJobFiles(home: string, workDir: string, subdir = ""): JobFilesView {
   const parts = subdir.split(/[\\/]/).filter(Boolean);
   if (isAbsolute(subdir) || parts.some((part) => part === ".." || SKIP_DIRS.has(part))) throw new Error("工作目录路径无效");
   const base = resolve(workDir);
@@ -218,7 +220,7 @@ export function listJobFiles(workDir: string, subdir = ""): JobFilesView {
       const info = lstatSync(dir);
       if (info.isSymbolicLink() || !info.isDirectory()) throw new Error("不是文件夹");
     }
-    entries = visibleEntries(dir);
+    entries = visibleEntries(home, dir);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     throw new Error(code === "ENOENT" ? "这个文件夹已经不在了" : code === "EACCES" ? "没有权限读取这个文件夹" : "工作目录路径无效");
@@ -229,10 +231,10 @@ export function listJobFiles(workDir: string, subdir = ""): JobFilesView {
     const common = { path, rel: relative(base, path), name: entry.name };
     try {
       if (entry.isDirectory()) {
-        all.push({ ...common, type: "directory", count: visibleEntries(path).length });
+        all.push({ ...common, type: "directory", count: visibleEntries(home, path).length });
       } else {
         const stats = statSync(path);
-        all.push({ ...common, type: "file", size: stats.size, modifiedAt: stats.mtime.toISOString(), kind: fileKind(entry.name) ?? (looksText(headOf(path)) ? "text" : "other") });
+        all.push({ ...common, type: "file", size: stats.size, modifiedAt: stats.mtime.toISOString(), kind: fileKind(entry.name) ?? (looksText(headOf(realInside(home, path))) ? "text" : "other") });
       }
     } catch {
       // 列的时候刚被删掉或读不了（在跑的任务常有临时文件）：跳过这一项
@@ -243,11 +245,27 @@ export function listJobFiles(workDir: string, subdir = ""): JobFilesView {
   return { files: all.slice(0, MAX_JOB_FILES), total: all.length, directoryCount, fileCount: all.length - directoryCount };
 }
 
+function uploadTo(uploadsDir: string, rawName: string): { path: string; name: string } {
+  mkdirSync(uploadsDir, { recursive: true });
+  const name = rawName.replace(/[/\\]/g, "_") || "file";
+  return { path: join(uploadsDir, `${newId("u-")}-${name}`), name };
+}
+
 /** 将上传附件写入目标助手或群的 files/uploads/ 目录。 */
 export function saveUploadBuffer(uploadsDir: string, rawName: string, data: Uint8Array): { path: string; name: string } {
-  mkdirSync(uploadsDir, { recursive: true });
-  const safeName = rawName.replace(/[/\\]/g, "_") || "file";
-  const path = join(uploadsDir, `${newId("u-")}-${safeName}`);
-  writeFileSync(path, data);
-  return { path, name: safeName };
+  const to = uploadTo(uploadsDir, rawName);
+  writeFileSync(to.path, data);
+  return to;
+}
+
+/** 同上，边收边写，不整个放进内存（聊天渠道收到的附件）。收到一半出错，不留半个文件。 */
+export async function saveUploadStream(uploadsDir: string, rawName: string, data: AsyncIterable<Uint8Array>): Promise<{ path: string; name: string }> {
+  const to = uploadTo(uploadsDir, rawName);
+  try {
+    await writeFile(to.path, data);
+    return to;
+  } catch (error) {
+    rmSync(to.path, { force: true });
+    throw error;
+  }
 }

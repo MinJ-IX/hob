@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { Assistant, Group, GroupItem, GroupItemsPage } from "../../shared/types.ts";
@@ -9,6 +9,7 @@ import { buildSystemPrompt, GROUP_OWNER_LINE, groupPromptLine } from "../src/pro
 import { lookupFile } from "../src/files.ts";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai";
 import { call, makeHob, text, waitFor, type TestHob } from "./helpers.ts";
+import { appendFileSync, existsSync, fileOf, readFileSync, rmSync, writeFileSync } from "./stored-files.ts";
 
 /** 会话文件里的用户消息正文（群会话的输入就是它）。 */
 function userTexts(file: string): string[] {
@@ -46,7 +47,7 @@ function setup(tokensPerSecond?: number): { hob: TestHob; group: Group } {
   return { hob, group };
 }
 
-const memberFile = (hob: TestHob, gid: string, assistantId: string) => hob.runtime.store.groupMemberFile(gid, assistantId);
+const memberFile = (hob: TestHob, gid: string, assistantId: string) => fileOf(hob.runtime.store.groupMemberLog(gid, assistantId));
 const assistantItems = (hob: TestHob, gid: string) => hob.runtime.groups.items(gid).items.filter((item) => item.kind === "assistant");
 
 /** 等到群里出现这么多条助手回复，并且没有人在说话。 */
@@ -405,7 +406,7 @@ describe("群", () => {
 
       await waitFor(() => userTexts(memberFile(hob, group.id, "hob")).some((value) => value.includes(`[hob-event] ${RELAY_NOTE}`)));
       await settled(hob, group.id, MAX_WAVE_TURNS + 1);
-      expect(existsSync(hob.runtime.store.routerFile("hob")) ? readFileSync(hob.runtime.store.routerFile("hob"), "utf8") : "").not.toContain(RELAY_NOTE);
+      expect(existsSync(fileOf(hob.runtime.store.routerLog("hob"))) ? readFileSync(fileOf(hob.runtime.store.routerLog("hob")), "utf8") : "").not.toContain(RELAY_NOTE);
       await new Promise((resolve) => setTimeout(resolve, 300));
       expect(assistantItems(hob, group.id)).toHaveLength(MAX_WAVE_TURNS + 1);
       expect(assistantItems(hob, group.id).some((item) => item.text === "不该出现")).toBe(false);
@@ -444,7 +445,7 @@ describe("群", () => {
     const { hob, group } = setup();
     try {
       hob.faux.setResponses([
-        fauxAssistantMessage([fauxToolCall("read", { path: hob.runtime.store.groupTimelineFile(group.id) })], { stopReason: "toolUse" }),
+        fauxAssistantMessage([fauxToolCall("read", { path: fileOf(hob.runtime.store.groupTimeline(group.id)) })], { stopReason: "toolUse" }),
         text("\n\n"),
       ]);
       await hob.runtime.groups.send(group.id, { text: "@服务器 先看一眼" });
@@ -468,7 +469,7 @@ describe("群", () => {
     const { hob, group } = setup();
     try {
       hob.faux.setResponses([
-        fauxAssistantMessage([fauxText("我先看看时间线"), fauxToolCall("read", { path: hob.runtime.store.groupTimelineFile(group.id) })], { stopReason: "toolUse" }),
+        fauxAssistantMessage([fauxText("我先看看时间线"), fauxToolCall("read", { path: fileOf(hob.runtime.store.groupTimeline(group.id)) })], { stopReason: "toolUse" }),
         text("看完了：只有一句问候。"),
       ]);
       await hob.runtime.groups.send(group.id, { text: "@服务器 看下群里的记录" });
@@ -662,7 +663,6 @@ describe("群", () => {
       mkdirSync(uploads, { recursive: true });
       writeFileSync(join(uploads, "a.txt"), "内容");
       expect(lookupFile(hob.home, join(uploads, "a.txt"))).toMatchObject({ ok: true, info: { name: "a.txt" } });
-      expect(lookupFile(hob.home, hob.runtime.store.groupTimelineFile(group.id)).ok).toBe(true);
     } finally {
       hob.close();
     }
@@ -801,7 +801,7 @@ describe("群", () => {
       expect(groupItemsSpy).not.toHaveBeenCalled();
 
       // 外部追加 + 删掉 state.json，重启 GroupManager 恢复
-      appendFileSync(hob.runtime.store.groupTimelineFile(group.id), `${JSON.stringify({ kind: "assistant", speaker: "ops", id: "g-99", at: new Date(Date.now() + 5000).toISOString(), text: "外部群消息" })}\n`);
+      appendFileSync(fileOf(hob.runtime.store.groupTimeline(group.id)), `${JSON.stringify({ kind: "assistant", speaker: "ops", id: "g-99", at: new Date(Date.now() + 5000).toISOString(), text: "外部群消息" })}\n`);
       rmSync(join(hob.home, "groups", group.id, "state.json"), { force: true });
       const gm2 = new GroupManager(hob.runtime);
       expect(gm2.summary(group.id).last?.text).toBe("外部群消息");

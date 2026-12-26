@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -7,6 +7,7 @@ import type { AvatarGenView, PluginView } from "../../shared/types.ts";
 import { createApp } from "../src/http.ts";
 import { defaultSettings, SettingsStore } from "../src/settings.ts";
 import { makeHob, type TestHob } from "./helpers.ts";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "./stored-files.ts";
 
 const homes: string[] = [];
 afterEach(() => {
@@ -178,11 +179,11 @@ describe("头像系列登记表：自带的 + 自己设计的 + 插件装的", (
       hob.runtime.avatarSeries.removeUser("user-gone01", settings);
       expect(settings.get().settings.general.avatarSeries).toBe("flame");
       expect(existsSync(join(hob.home, "avatars", "user-gone01"))).toBe(false);
-      expect(hob.runtime.avatarSeries.view().notice).toContain("「要走掉的」已经不在了");
-      expect(hob.runtime.avatarSeries.view().notice).toContain("退回火苗");
+      expect(hob.runtime.avatarSeries.view().notice).toContain("「要走掉的」已不存在");
+      expect(hob.runtime.avatarSeries.view().notice).toContain("恢复为火苗");
       hob.runtime.avatarSeries.clearNotice();
       expect(hob.runtime.avatarSeries.view().notice).toBeUndefined();
-      expect(() => hob.runtime.avatarSeries.removeUser("flame")).toThrow("只能删掉自己设计的系列");
+      expect(() => hob.runtime.avatarSeries.removeUser("flame")).toThrow("只能删除自己设计的系列");
 
       // 设置文件里留着一个已经不存在的 id（上次关机前系列被删了）：读设置时原样留着，登记表看了以后退回火苗
       mkdirSync(join(home, "system"), { recursive: true });

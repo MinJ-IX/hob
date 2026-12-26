@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Assistant, AssistantTopic } from "../../shared/types.ts";
 import { enableAssistantTopics } from "../src/actions.ts";
-import { assistantTopicTodosPath } from "../src/config.ts";
+import { assistantTopicTodos } from "../src/config.ts";
 import {
   ASSISTANT_MAIN_TOPIC_LINE,
   ASSISTANT_TOPIC_RECALL_LINE,
@@ -156,7 +156,7 @@ describe("助手多话题系统提示词（票 F）", () => {
 
       // 改变与开/关/改名无关的状态（未读/已读、话题消息即 last、待办、nameAuto、closeNote、overrides）
       store.saveAssistantTopicState("life", "tp-o1", { readAt: "2026-11-26T10:00:00.000Z" });
-      writeTodos(assistantTopicTodosPath(hob.home, "life", "tp-o1"), [{ text: "待办一", status: "todo" }]);
+      writeTodos(assistantTopicTodos(hob.home, "life", "tp-o1"), [{ text: "待办一", status: "todo" }]);
       store.saveAssistantTopic({
         ...store.assistantTopic("life", "tp-o2")!,
         nameAuto: true,

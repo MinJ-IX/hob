@@ -2,6 +2,7 @@
 // 定时由 main.ts 在真正启动服务时开启；createRuntime 里不发网络请求。
 import { newerPluginVersion } from "../../shared/plugin-version.ts";
 import type { PluginUpdate } from "../../shared/types.ts";
+import type { PluginSource } from "./plugin-sources.ts";
 import { BUILTIN_SOURCE, type PluginStore } from "./plugin-store.ts";
 import { UPDATE_INTERVAL_MS } from "./update-check.ts";
 
@@ -83,33 +84,38 @@ export class PluginUpdateChecker {
     return next;
   }
 
-  /** 立刻查一次并开始每 6 小时定时拉取所有插件源（幂等）。 */
+  /**
+   * 立刻查一次并开始每 6 小时定时拉取所有插件源（幂等）。头一次只查有一阵没查过的：
+   * 几个人共用一台服务器时，人一走开服务就停、回来再启动，不必每次都拉一遍。
+   */
   start(): void {
     if (this.timer) return;
-    void this.check();
+    const interval = this.options.intervalMs ?? UPDATE_INTERVAL_MS;
+    void this.check((source) => !source.updatedAt || Date.now() - Date.parse(source.updatedAt) >= interval);
     this.timer = setInterval(() => {
       void this.check();
-    }, this.options.intervalMs ?? UPDATE_INTERVAL_MS);
+    }, interval);
     this.timer.unref?.();
   }
 
-  /** 停止定时检查。 */
-  stop(): void {
-    if (!this.timer) return;
+  /** 停止定时检查，正在查的也停下。 */
+  async stop(): Promise<void> {
     clearInterval(this.timer);
     this.timer = undefined;
+    await this.options.store.sources.close();
+    await this.checking?.catch(() => undefined);
   }
 
   /** 拉取全部插件源并重新计算可更新列表；单个源拉取失败时保留其上次缓存，不当成没有新版。 */
-  async check(): Promise<PluginUpdate[]> {
-    this.checking ??= this.doCheck().finally(() => {
+  async check(which: (source: PluginSource) => boolean = () => true): Promise<PluginUpdate[]> {
+    this.checking ??= this.doCheck(which).finally(() => {
       this.checking = undefined;
     });
     return this.checking;
   }
 
-  private async doCheck(): Promise<PluginUpdate[]> {
-    await Promise.allSettled(this.options.store.sources.list().map((source) => this.options.store.sources.refresh(source.id)));
+  private async doCheck(which: (source: PluginSource) => boolean): Promise<PluginUpdate[]> {
+    await Promise.allSettled(this.options.store.sources.list().filter(which).map((source) => this.options.store.sources.refresh(source.id)));
     return this.refresh();
   }
 }

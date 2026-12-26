@@ -1,6 +1,6 @@
 // 头像表（shared/faces.ts）和服务端的存盘、迁移：预设头像从 PROPS 生成，自己做的存在 avatars/faces/<id>.json；
 // 启动时把留在助手身上的自画道具和标志物搬过来（只跑一次、迁之前备份）。
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { allFaces, faceById, faceSprite, PRESET_FACES, setCustomFaces } from "../../shared/faces.ts";
@@ -11,6 +11,7 @@ import { updateAssistant } from "../src/actions.ts";
 import { FaceStore, migrateFaces } from "../src/faces.ts";
 import { createApp } from "../src/http.ts";
 import { makeHob } from "./helpers.ts";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "./stored-files.ts";
 
 /** 手上画的一小块白：测试里当自画的那件东西。 */
 const PAINT: CustomProp = {
@@ -249,7 +250,7 @@ describe("标志物写在头像上", () => {
       runtime.store.saveAssistant({ ...base, sprite: `${used.id}:blue` });
       const rejected = await remove(used.id);
       expect(rejected.status).toBe(400);
-      expect(((await rejected.json()) as { error: string }).error).toContain("还有 1 个助手在用这个头像");
+      expect(((await rejected.json()) as { error: string }).error).toContain("仍有 1 个助手使用此头像");
       expect(faceById(used.id)).toBeTruthy();
       expect((await remove(unused.id)).status).toBe(200);
       expect(faceById(unused.id)).toBeUndefined();

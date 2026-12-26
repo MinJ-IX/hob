@@ -121,13 +121,13 @@ describe("谁能用哪些技能", () => {
   });
 });
 
-describe("Hob 自带的 playwright-cli 技能", () => {
+describe("Hob 自带的 browser 技能", () => {
   it("只在云桌面开着时出现，只读", () => {
     const hob = makeHob({}, { memory: "off" });
     try {
-      expect(visibleSkills(hob.runtime, "hob").some((skill) => skill.name === "playwright-cli")).toBe(false);
+      expect(visibleSkills(hob.runtime, "hob").some((skill) => skill.name === "browser")).toBe(false);
       vi.spyOn(hob.runtime.desktop, "view").mockReturnValue({ ...hob.runtime.desktop.view(), enabled: true, url: "http://desktop.test", tokenConfigured: true });
-      const skill = visibleSkills(hob.runtime, "hob").find((item) => item.name === "playwright-cli");
+      const skill = visibleSkills(hob.runtime, "hob").find((item) => item.name === "browser");
       expect(skill).toMatchObject({ source: "builtin", editable: false });
     } finally {
       vi.restoreAllMocks();

@@ -1,9 +1,9 @@
-import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { groupModelPick } from "../src/models.ts";
 import { createApp } from "../src/http.ts";
 import { updateAssistant } from "../src/actions.ts";
 import { makeHob } from "./helpers.ts";
+import { readFileSync, writeFileSync } from "./stored-files.ts";
 
 describe("群成员模型", () => {
   it("没有可用模型时群资料显示全局设置", async () => {
@@ -240,7 +240,6 @@ describe("群成员模型", () => {
       },
     });
     try {
-      const { writeFileSync, readFileSync } = await import("node:fs");
       const { join } = await import("node:path");
       const { groupDir } = await import("../src/config.ts");
 
@@ -277,7 +276,6 @@ describe("群成员模型", () => {
       settings: { models: { roster: ids.map((id) => ({ ref: `hob-faux/${id}`, note: "" })) } },
     });
     try {
-      const { writeFileSync, readFileSync } = await import("node:fs");
       const { join } = await import("node:path");
       const { groupDir } = await import("../src/config.ts");
 

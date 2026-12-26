@@ -106,6 +106,28 @@ export const CLI_COMMANDS: readonly CommandSpec[] = [
     ],
   },
   {
+    name: "db",
+    desc: "把数据库里的数据导出成 JSON 文件，或者导入回来",
+    positionals: [
+      { name: "export", desc: "导出到一个目录" },
+      { name: "import", desc: "从一个目录导入" },
+    ],
+    flags: [
+      { long: "help", short: "h", desc: "显示帮助信息", kind: "none" },
+    ],
+  },
+  {
+    name: "connect",
+    desc: "让 Hob 的助手使用这台电脑",
+    flags: [
+      { long: "folder", desc: "限定可以使用的文件夹，可以写多次", kind: "string" },
+      { long: "install", desc: "开机后自动连接", kind: "none" },
+      { long: "uninstall", desc: "取消开机自动连接", kind: "none" },
+      { long: "status", desc: "查看配对信息和运行状态", kind: "none" },
+      { long: "help", short: "h", desc: "显示帮助信息", kind: "none" },
+    ],
+  },
+  {
     name: "completion",
     desc: "生成 Bash、Zsh 或 Fish 自动补全脚本",
     positionals: [

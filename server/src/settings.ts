@@ -1,6 +1,6 @@
-// HOB_HOME/system/settings.json：界面可改的设置，带 revision（写入走 CAS）。
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+// 界面可改的设置（数据库里的 system/settings.json），带 revision（写入走 CAS）。
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import type {
   ClaudeCodeSettings,
   DesktopProxyPreset,
@@ -9,6 +9,7 @@ import type {
   ModelPick,
   ModelSettings,
   ProviderSettings,
+  RemoteAccessMode,
   RosterEntry,
   Settings,
   SettingsFile,
@@ -19,8 +20,8 @@ import type {
   TokenPrice,
 } from "../../shared/types.ts";
 import { defaultSearch, normalizeSearch } from "../../shared/search.ts";
-import { checkImageSettings, normalizeImageSettings } from "./image.ts";
-import { checkEmbeddingSettings, normalizeEmbeddingSettings } from "./embedding.ts";
+import { checkImageSettings, givenImage, normalizeImageSettings } from "./image.ts";
+import { checkEmbeddingSettings, givenEmbedding, normalizeEmbeddingSettings } from "./embedding.ts";
 import { checkThinkingMap, isThinkingLevel } from "./models.ts";
 import { normalizeThinkingMap } from "../../shared/thinking.ts";
 import type { ModelScores } from "../../shared/types.ts";
@@ -28,7 +29,10 @@ import { createDefaultMemoryAdapters, memoryRegistry, MemoryRegistry } from "./m
 import { checkProvider } from "./providers.ts";
 import { checkTimezone } from "./time.ts";
 import { systemDir } from "./config.ts";
+import { userDb } from "./db.ts";
+import { ownKeysOf } from "./quota.ts";
 import { checkPrice } from "./usage-prices.ts";
+import { currentUserContext, runInUserContext } from "./user-context.ts";
 import { checkProxy, DEFAULT_NO_PROXY, normalizeNoProxy, normalizeProxy } from "./network-proxy.ts";
 import { normalizeDesktopProxyPreset, normalizeDesktopProxyPresets, normalizeStoredDesktopProxyPresets, normalizeProxyPresetId } from "./desktop-proxy.ts";
 import { PROACTIVE_ACTION_LIMITS, DEFAULT_PROACTIVE, isClockTime, isProactiveDailyLimit, isProactiveInterval, proactiveSettings } from "../../shared/proactive.ts";
@@ -64,7 +68,7 @@ import type { BackgroundModelSettings, BackgroundSettings, BackupSettings, Clean
 import { DEFAULT_AVATAR_SERIES, isAvatarSeriesId } from "../../shared/avatar-series.ts";
 import type { Locale } from "../../shared/i18n.ts";
 
-const FILE = "settings.json";
+const FILE = "system/settings.json";
 const THEMES: Theme[] = ["system", "light", "dark"];
 const DEFAULT_CONVERSATION_THINKING: ThinkingLevel = "low";
 const DEFAULT_WORK_THINKING: ThinkingLevel = "high";
@@ -138,13 +142,6 @@ export function defaultSettings(timezone = systemTimezone(), models: ModelSettin
   };
 }
 
-function writeJsonAtomic(path: string, value: unknown): void {
-  mkdirSync(dirname(path), { recursive: true });
-  const tmp = `${path}.${process.pid}.tmp`;
-  writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`);
-  renameSync(tmp, path);
-}
-
 function text(value: unknown, fallback: string): string {
   return typeof value === "string" ? value.trim() : fallback;
 }
@@ -167,7 +164,7 @@ function normalizeThinking(raw: unknown): Record<string, ThinkingLevelMapSetting
   return Object.keys(out).length ? out : undefined;
 }
 
-function validScores(value: unknown): value is ModelScores {
+export function validScores(value: unknown): value is ModelScores {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const scores = value as Record<string, unknown>;
   return ["smart", "cost", "speed"].every((key) => typeof scores[key] === "number" && Number.isInteger(scores[key]) && (scores[key] as number) >= 0 && (scores[key] as number) <= 100);
@@ -252,6 +249,7 @@ function normalizeModels(raw: unknown, base: ModelSettings): ModelSettings {
     ...(input.thinkingChoice === "auto" || input.thinkingChoice === "fixed" ? { thinkingChoice: input.thinkingChoice } : {}),
     ...(input.compaction === "basic" ? { compaction: "basic" } : {}),
     ...(thinking ? { thinking } : {}),
+    ...(Array.isArray(input.sharedSeen) && input.sharedSeen.length ? { sharedSeen: input.sharedSeen.filter((ref) => typeof ref === "string") } : {}),
   };
 }
 
@@ -353,12 +351,15 @@ function normalize(raw: unknown, base: Settings): Settings {
   const work = (input.work ?? {}) as Partial<Settings["work"]>;
   const push = (input.push ?? {}) as Partial<Settings["push"]>;
   const theme = text(general.theme, base.general.theme) as Theme;
+  const rawSaveTo = general.passwordsSaveTo !== undefined ? general.passwordsSaveTo : base.general.passwordsSaveTo;
+  const passwordsSaveTo = typeof rawSaveTo === "string" && rawSaveTo.trim() ? rawSaveTo.trim() : undefined;
   const prices = normalizePrices(input.usage?.prices);
   return {
     general: {
       theme: THEMES.includes(theme) ? theme : base.general.theme,
       ...(general.locale === "zh-CN" || general.locale === "en" ? { locale: general.locale as Locale } : base.general.locale ? { locale: base.general.locale } : {}),
       timezone: checkTimezone(text(general.timezone, "") || base.general.timezone),
+      ...(passwordsSaveTo ? { passwordsSaveTo } : {}),
       avatarBackground: typeof general.avatarBackground === "boolean" ? general.avatarBackground : base.general.avatarBackground !== false,
       // 不认识的 id 原样留着（自己设计的系列被删、插件被卸载）：登记表看到它不在了会退回火苗并说清原因
       avatarSeries: typeof general.avatarSeries === "string" && general.avatarSeries.trim() ? general.avatarSeries : (base.general.avatarSeries ?? DEFAULT_AVATAR_SERIES),
@@ -393,6 +394,7 @@ function normalize(raw: unknown, base: Settings): Settings {
       return {
         url: typeof input.desktop?.url === "string" ? input.desktop.url : (base.desktop?.url ?? ""),
         enabled: typeof input.desktop?.enabled === "boolean" ? input.desktop.enabled : (base.desktop?.enabled ?? false),
+        ...(input.desktop?.off ?? base.desktop?.off ? { off: true } : {}),
         ...(proxyPresets.length ? { proxyPresets } : {}),
         ...(defaultProxyPresetId ? { defaultProxyPresetId } : {}),
       };
@@ -412,6 +414,7 @@ function normalize(raw: unknown, base: Settings): Settings {
     cleanup: normalizeCleanup(input.cleanup, cleanupSettings(base)),
     ...(Object.keys(prices).length ? { usage: { prices } } : {}),
     backup: normalizeBackupSettings(input.backup, base.backup ?? DEFAULT_BACKUP_SETTINGS),
+    ...(input.tailscale === "serve" || input.tailscale === "funnel" ? { tailscale: input.tailscale } : {}),
   };
 }
 
@@ -467,6 +470,8 @@ export interface SettingsStoreOptions {
 }
 
 export class SettingsStore {
+  /** 这份设置是谁的。服务商的地址能不能用看设置的主人，别人的请求里读到（共用模型、共用搜索）也一样；按读的人核，主人在内网的服务商会被当成无效的跳过。 */
+  private readonly context = currentUserContext();
   private file: SettingsFile;
   /** 没有 models 节时的兜底（迁移只发生一次，之后以 settings.json 为准） */
   private readonly base: Settings;
@@ -482,24 +487,19 @@ export class SettingsStore {
       options.memory ??
       (options.env ? new MemoryRegistry(createDefaultMemoryAdapters({ home, env: options.env })) : memoryRegistry);
     this.base = defaultSettings(systemTimezone(), seedModels(options.legacyModels));
-    const path = join(systemDir(home), FILE);
-    if (!existsSync(path)) {
+    const db = userDb(home);
+    if (!db.has(FILE)) {
       this.file = { revision: 1, settings: normalize(legacySeed(home), this.base) };
       this.write();
       return;
     }
-    let stored: Partial<SettingsFile> & { memory?: { provider?: unknown } } = {};
-    try {
-      stored = JSON.parse(readFileSync(path, "utf8")) as Partial<SettingsFile> & { memory?: { provider?: unknown } };
-    } catch (error) {
-      throw new Error(`读取 ${path} 失败：${error instanceof Error ? error.message : String(error)}`, { cause: error });
-    }
+    const stored = db.read<Partial<SettingsFile> & { memory?: { provider?: unknown } }>(FILE, {});
     if (this.memoryRegistry.isProvider(stored.memory?.provider)) this.memoryProvider = stored.memory.provider;
     // 旧版的「推荐提问模型：关闭」是一个 null：现在开关和模型分开，
     // 迁移成「推荐提问关」，首页推荐和话题起名当时也跟着它没跑，一并记成关。
     const migratedSuggestOff = takeLegacySuggestOff(stored.settings);
     const legacyLocale = !stored.settings?.general?.locale
-      && (existsSync(join(this.home, "system", "seeded.json")) || existsSync(join(this.home, "rules.json")));
+      && (db.has("system/seeded.json") || db.has("rules.json"));
     const normalized = normalize(stored.settings, this.base);
     this.file = {
       revision: Number.isFinite(stored.revision) ? Number(stored.revision) : 1,
@@ -511,7 +511,7 @@ export class SettingsStore {
 
   private writeCandidate(candidate: SettingsFile, memoryProvider = this.memoryProvider): void {
     // 记忆提供者单独一个顶层键：没写过就不写，别把“没选过”写成“选了本地记忆”
-    writeJsonAtomic(join(systemDir(this.home), FILE), {
+    userDb(this.home).write(FILE, {
       ...candidate,
       ...(memoryProvider ? { memory: { provider: memoryProvider } } : {}),
     });
@@ -529,10 +529,25 @@ export class SettingsStore {
     return this.get();
   }
 
+  /** 他自己存的那份，改设置都从它改起。平时用 settings。 */
+  get own(): Settings {
+    return runInUserContext(this.context, () => normalize(this.file.settings, this.base));
+  }
+
+  /**
+   * 实际按哪份办。自己没配图像生成、语义检索的用管理员提供的；
+   * 管理员没让他用自己的 Key 时，他自己填的服务商、搜索、图像生成、语义检索都不算，填过的还留着，让用了接着有效。
+   */
   get(): SettingsFile {
+    const own = this.own, ownKeys = ownKeysOf(this.home), embedding = own.knowledge?.embedding;
     return {
       revision: this.file.revision,
-      settings: normalize(this.file.settings, this.base),
+      settings: {
+        ...own,
+        ...(ownKeys ? {} : { providers: [], search: own.search.map((provider) => ({ ...provider, enabled: false })) }),
+        image: ownKeys && own.image.source !== "off" ? own.image : { source: givenImage(this.home) ? "given" : "off" },
+        knowledge: { embedding: ownKeys && embedding && embedding.source !== "off" ? embedding : givenEmbedding(this.home)?.settings() ?? { source: "off" } },
+      },
     };
   }
 
@@ -567,10 +582,13 @@ export class SettingsStore {
    */
   patch(revision: number, patch: SettingsPatch): SettingsFile | undefined {
     if (revision !== this.file.revision) return undefined;
-    const current = this.settings;
+    const current = this.own;
     const general = patch.general ?? {};
     const models = patch.models ?? {};
     if (general.proxy !== undefined) checkProxy(general.proxy);
+    if (general.passwordsSaveTo !== undefined && typeof general.passwordsSaveTo !== "string") {
+      throw new Error("新登录保存位置无效。");
+    }
     if (general.avatarSeries !== undefined && !isAvatarSeriesId(general.avatarSeries)) {
       throw new Error("头像系列无效。");
     }
@@ -583,7 +601,7 @@ export class SettingsStore {
         throw new Error("主动联系的间隔只能是 30、60、120、240 分钟。");
       }
       if (proactive.actionLimit !== undefined && !PROACTIVE_ACTION_LIMITS.includes(proactive.actionLimit as number)) {
-        throw new Error("每天主动做只能选 0、1、2、4");
+        throw new Error("每日主动任务上限只能是 0、1、2 或 4。");
       }
       if (proactive.dailyLimit !== undefined && !isProactiveDailyLimit(proactive.dailyLimit)) {
         throw new Error("每天最多主动联系的次数只能是 1、2、3、5 或 0（不限）。");
@@ -604,7 +622,7 @@ export class SettingsStore {
         throw new Error("每天最多发几条动态只能是 3、5 或 10。");
       }
       if (feed.searchBudget !== undefined && !isFeedSearchBudget(feed.searchBudget)) {
-        throw new Error("巡查每天最多搜几次只能是 10、30、60 或 120。");
+        throw new Error("每日巡查搜索上限只能是 10、30、60 或 120。");
       }
     }
     if (general.background !== undefined) {
@@ -654,7 +672,7 @@ export class SettingsStore {
       throw new Error("视图模型配置格式无效。");
     }
     const nextBackground = mergeBackgroundModels(current.models, models);
-    const merged = normalize(
+    const merged = runInUserContext(this.context, () => normalize(
       {
         general: {
           ...current.general,
@@ -670,6 +688,7 @@ export class SettingsStore {
           thinkingChoice: models.thinkingChoice ?? current.models.thinkingChoice,
           compaction: models.compaction ?? current.models.compaction,
           ...((models.thinking ?? current.models.thinking) ? { thinking: models.thinking ?? current.models.thinking } : {}),
+          sharedSeen: models.sharedSeen ?? current.models.sharedSeen,
         },
         // image / providers 不在这份补丁里（各走自己的接口），别把它们冲回默认
         image: current.image,
@@ -684,10 +703,19 @@ export class SettingsStore {
         cleanup: { ...cleanupSettings(current), ...(patch.cleanup ?? {}) },
         usage: current.usage,
         backup: current.backup,
+        tailscale: current.tailscale,
       },
       current,
-    );
+    ));
     return this.commit({ revision: this.file.revision + 1, settings: merged });
+  }
+
+  /** 保存远程访问模式（off 时移除字段，保持默认为空）。 */
+  setTailscale(mode: RemoteAccessMode): SettingsFile {
+    const next = { ...this.own };
+    if (mode === "serve" || mode === "funnel") next.tailscale = mode;
+    else delete next.tailscale;
+    return this.commit({ revision: this.file.revision + 1, settings: next });
   }
 
   /**
@@ -696,30 +724,31 @@ export class SettingsStore {
   setImage(revision: number, image: unknown): SettingsFile | undefined {
     if (revision !== this.file.revision) return undefined;
     const next = checkImageSettings(image);
-    return this.commit({ revision: this.file.revision + 1, settings: { ...this.get().settings, image: next } });
+    return this.commit({ revision: this.file.revision + 1, settings: { ...this.own, image: next } });
   }
 
   setEmbedding(revision: number, embedding: unknown): SettingsFile | undefined {
     if (revision !== this.file.revision) return undefined;
     const next = checkEmbeddingSettings(embedding);
-    return this.commit({ revision: this.file.revision + 1, settings: { ...this.get().settings, knowledge: { embedding: next } } });
+    return this.commit({ revision: this.file.revision + 1, settings: { ...this.own, knowledge: { embedding: next } } });
   }
 
   setClaude(revision: number, claude: ClaudeCodeSettings): SettingsFile | undefined {
     if (revision !== this.file.revision) return undefined;
     if (typeof claude.enabled !== "boolean" || (claude.plan !== "pro" && claude.plan !== "max") || typeof claude.executable !== "string") throw new Error("Claude Code 设置无效。");
-    return this.commit({ revision: this.file.revision + 1, settings: { ...this.get().settings, claude: { ...claude, executable: claude.executable.trim() } } });
+    return this.commit({ revision: this.file.revision + 1, settings: { ...this.own, claude: { ...claude, executable: claude.executable.trim() } } });
   }
 
-  setDesktop(revision: number, desktop: { url: string; enabled: boolean; proxyPresets?: DesktopProxyPreset[]; defaultProxyPresetId?: string | null }): SettingsFile | undefined {
+  setDesktop(revision: number, desktop: { url: string; enabled: boolean; off?: boolean; proxyPresets?: DesktopProxyPreset[]; defaultProxyPresetId?: string | null }): SettingsFile | undefined {
     if (revision !== this.file.revision) return undefined;
-    const prev = this.get().settings.desktop ?? { url: "", enabled: false };
+    const prev = this.own.desktop ?? { url: "", enabled: false };
     const nextPresets = desktop.proxyPresets !== undefined
       ? normalizeDesktopProxyPresets(desktop.proxyPresets)
       : (prev.proxyPresets ? normalizeStoredDesktopProxyPresets(prev.proxyPresets) : []);
     const nextDesktop: NonNullable<Settings["desktop"]> = {
       url: desktop.url,
       enabled: desktop.enabled,
+      ...(desktop.off ? { off: true } : {}),
       ...(nextPresets.length ? { proxyPresets: nextPresets } : {}),
       ...(desktop.defaultProxyPresetId === null
         ? {}
@@ -729,28 +758,28 @@ export class SettingsStore {
             ? { defaultProxyPresetId: prev.defaultProxyPresetId }
             : {}),
     };
-    return this.commit({ revision: this.file.revision + 1, settings: { ...this.get().settings, desktop: nextDesktop } });
+    return this.commit({ revision: this.file.revision + 1, settings: { ...this.own, desktop: nextDesktop } });
   }
 
   /** 批量替换云桌面出口代理预设（仅非敏感字段，凭据在 secrets.json）。 */
   setDesktopProxyPresets(revision: number, presets: unknown): SettingsFile | undefined {
     if (revision !== this.file.revision) return undefined;
     const normalized = normalizeDesktopProxyPresets(presets);
-    const prev = this.get().settings.desktop ?? { url: "", enabled: false };
+    const prev = this.own.desktop ?? { url: "", enabled: false };
     const nextDesktop: NonNullable<Settings["desktop"]> = {
       url: prev.url,
       enabled: prev.enabled,
       ...(normalized.length ? { proxyPresets: normalized } : {}),
       ...(prev.defaultProxyPresetId ? { defaultProxyPresetId: prev.defaultProxyPresetId } : {}),
     };
-    return this.commit({ revision: this.file.revision + 1, settings: { ...this.get().settings, desktop: nextDesktop } });
+    return this.commit({ revision: this.file.revision + 1, settings: { ...this.own, desktop: nextDesktop } });
   }
 
   /** 新建或更新单个云桌面出口代理预设（同 id 原地替换，新的排到末尾；可选 revision 做 CAS）。 */
   setDesktopProxyPreset(presetInput: DesktopProxyPreset, revision?: number): SettingsFile | undefined {
     if (revision !== undefined && revision !== this.file.revision) return undefined;
     const preset = normalizeDesktopProxyPreset(presetInput);
-    const prev = this.get().settings.desktop ?? { url: "", enabled: false };
+    const prev = this.own.desktop ?? { url: "", enabled: false };
     const existing = normalizeStoredDesktopProxyPresets(prev.proxyPresets);
     const nextPresets = existing.some((item) => item.id === preset.id)
       ? existing.map((item) => (item.id === preset.id ? preset : item))
@@ -759,7 +788,7 @@ export class SettingsStore {
     return this.commit({
       revision: this.file.revision + 1,
       settings: {
-        ...this.get().settings,
+        ...this.own,
         desktop: {
           url: prev.url,
           enabled: prev.enabled,
@@ -772,14 +801,14 @@ export class SettingsStore {
 
   /** 删除指定 id 的出口代理预设；不存在返回 false。 */
   removeDesktopProxyPreset(id: string): boolean {
-    const prev = this.get().settings.desktop ?? { url: "", enabled: false };
+    const prev = this.own.desktop ?? { url: "", enabled: false };
     const existing = normalizeStoredDesktopProxyPresets(prev.proxyPresets);
     if (!existing.some((item) => item.id === id)) return false;
     const remaining = existing.filter((item) => item.id !== id);
     this.commit({
       revision: this.file.revision + 1,
       settings: {
-        ...this.get().settings,
+        ...this.own,
         desktop: {
           url: prev.url,
           enabled: prev.enabled,
@@ -794,7 +823,7 @@ export class SettingsStore {
   setSearch(revision: number, search: unknown): SettingsFile | undefined {
     if (revision !== this.file.revision) return undefined;
     if (!Array.isArray(search)) throw new Error("联网搜索配置无效。");
-    return this.commit({ revision: this.file.revision + 1, settings: { ...this.get().settings, search: normalizeSearch(search) } });
+    return this.commit({ revision: this.file.revision + 1, settings: { ...this.own, search: normalizeSearch(search) } });
   }
 
   setBackup(revision: number, backup: unknown): SettingsFile | undefined {
@@ -818,8 +847,8 @@ export class SettingsStore {
     if (raw.sftp?.port !== undefined && (!Number.isInteger(raw.sftp.port) || raw.sftp.port < 1 || raw.sftp.port > 65535)) {
       throw new Error("SSH 端口须为 1–65535 的整数。");
     }
-    const next = normalizeBackupSettings(raw, this.settings.backup ?? DEFAULT_BACKUP_SETTINGS);
-    return this.commit({ revision: this.file.revision + 1, settings: { ...this.get().settings, backup: next } });
+    const next = normalizeBackupSettings(raw, this.own.backup ?? DEFAULT_BACKUP_SETTINGS);
+    return this.commit({ revision: this.file.revision + 1, settings: { ...this.own, backup: next } });
   }
 
   /**
@@ -829,7 +858,7 @@ export class SettingsStore {
   setThinking(ref: string, levels: unknown): SettingsFile {
     const key = ref.trim();
     if (!key) throw new Error("未指定模型。");
-    const models = { ...this.settings.models };
+    const models = { ...this.own.models };
     if (levels === null) {
       const next = { ...(models.thinking ?? {}) };
       delete next[key];
@@ -840,7 +869,7 @@ export class SettingsStore {
     }
     return this.commit({
       revision: this.file.revision + 1,
-      settings: { ...this.get().settings, models },
+      settings: { ...this.own, models },
     });
   }
 
@@ -849,10 +878,10 @@ export class SettingsStore {
     if (revision !== this.file.revision) return undefined;
     const id = model.trim();
     if (!id) throw new Error("未指定模型。");
-    const prices = { ...(this.settings.usage?.prices ?? {}) };
+    const prices = { ...(this.own.usage?.prices ?? {}) };
     if (price === null) delete prices[id];
     else prices[id] = checkPrice(price);
-    const settings = { ...this.settings };
+    const settings = { ...this.own };
     if (Object.keys(prices).length) settings.usage = { prices };
     else delete settings.usage;
     return this.commit({ revision: this.file.revision + 1, settings });
@@ -861,23 +890,23 @@ export class SettingsStore {
   /** 新建或改一个服务商（Key 不在这里，见 secrets.json）。先落盘成功再发布内存状态。 */
   setProvider(provider: ProviderSettings): SettingsFile {
     // 改已有的原地替换（列表顺序不跳），新的排到最后
-    const providers = this.settings.providers;
+    const providers = this.own.providers;
     const next = providers.some((item) => item.id === provider.id)
       ? providers.map((item) => (item.id === provider.id ? provider : item))
       : [...providers, provider];
     return this.commit({
       revision: this.file.revision + 1,
-      settings: { ...this.get().settings, providers: next },
+      settings: { ...this.own, providers: next },
     });
   }
 
   /** 删服务商；不在里面就返回 false。先落盘成功再发布内存状态。 */
   removeProvider(id: string): boolean {
-    const providers = this.settings.providers;
+    const providers = this.own.providers;
     if (!providers.some((provider) => provider.id === id)) return false;
     this.commit({
       revision: this.file.revision + 1,
-      settings: { ...this.get().settings, providers: providers.filter((provider) => provider.id !== id) },
+      settings: { ...this.own, providers: providers.filter((provider) => provider.id !== id) },
     });
     return true;
   }
@@ -888,7 +917,7 @@ export class SettingsStore {
     removeProviderIds?: readonly string[];
     thinkingPatch?: Record<string, ThinkingLevelMapSetting | undefined>;
   }): SettingsFile {
-    const currentSettings = this.get().settings;
+    const currentSettings = this.own;
     let providers = [...currentSettings.providers];
     if (options.removeProviderIds?.length) {
       const removeSet = new Set(options.removeProviderIds);

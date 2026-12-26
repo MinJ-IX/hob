@@ -8,6 +8,7 @@ import {
   isForbiddenAppEnvKey,
   isValidAppEnvKey,
 } from "../../shared/app-env.ts";
+import { parseComputerPlace } from "../../shared/computers.ts";
 import { t } from "../../shared/i18n.ts";
 import type {
   AppConfigFieldState,
@@ -16,7 +17,7 @@ import type {
   AppConfigView,
   AppCustomEnvItem,
 } from "../../shared/types.ts";
-import { engineDir } from "./config.ts";
+import { assistantDir, engineDir } from "./config.ts";
 import { proxyEnvironment } from "./network-proxy.ts";
 import {
   parseConfigSchema,
@@ -216,6 +217,11 @@ export function clearAppSchemaCache(): void {
   schemaCache.clear();
 }
 
+/** 从哪个目录读 app.json：代码在用户电脑上的，读启动时抄过来的那一份（见 AppHost.copyManifest） */
+export function manifestDir(home: string, rec: Pick<AppEnvRecord, "id" | "assistantId" | "dir">): string {
+  return parseComputerPlace(rec.dir) ? join(assistantDir(home, rec.assistantId), "app-manifests", rec.id) : rec.dir;
+}
+
 /** 读取并缓存应用目录的 app.json.config 定义；无 app.json 返回空 schema，损坏时返回 schemaError 而不抛错。 */
 export function loadAppConfigSchema(dir: string): { schema: PluginConfig; schemaError?: string } {
   const manifestPath = join(dir, "app.json");
@@ -295,10 +301,10 @@ function readDeclaredValues(
 /** 计算当前应用缺失（或已失效）的 app.json 必填配置项。 */
 export function missingAppConfig(
   home: string,
-  rec: Pick<AppEnvRecord, "id" | "dir" | "config">,
+  rec: Pick<AppEnvRecord, "id" | "assistantId" | "dir" | "config">,
   opts?: { schema?: PluginConfig; secrets?: Secrets },
 ): { missing: string[]; labels: string[]; schema: PluginConfig; schemaError?: string } {
-  const loaded = opts?.schema ? { schema: opts.schema } : loadAppConfigSchema(rec.dir);
+  const loaded = opts?.schema ? { schema: opts.schema } : loadAppConfigSchema(manifestDir(home, rec));
   const keys = Object.keys(loaded.schema);
   if (!keys.length) {
     return { missing: [], labels: [], schema: loaded.schema, ...(loaded.schemaError ? { schemaError: loaded.schemaError } : {}) };
@@ -378,7 +384,7 @@ export function redactSecrets(text: string, secrets: readonly string[]): string 
 }
 
 /** 供发布前密钥字面量扫描用：收集当前应用所有已存敏感值（声明 + 自定义，长度 >= 8 及多行密钥行 >= 8）。 */
-export function collectAppSecretsForPublish(home: string, rec: Pick<AppEnvRecord, "id" | "dir" | "config" | "env">): string[] {
+export function collectAppSecretsForPublish(home: string, rec: Pick<AppEnvRecord, "id" | "assistantId" | "dir" | "config" | "env">): string[] {
   const rawSecrets: string[] = [];
   const secrets = readSecrets(home);
   const configPrefix = `app:${rec.id}:config:`;
@@ -391,7 +397,7 @@ export function collectAppSecretsForPublish(home: string, rec: Pick<AppEnvRecord
       if (raw) rawSecrets.push(raw);
     }
   }
-  const { schema } = loadAppConfigSchema(rec.dir);
+  const { schema } = loadAppConfigSchema(manifestDir(home, rec));
   for (const field of Object.values(schema)) {
     if (field.sensitive && field.default !== undefined) {
       const formatted = formatConfigEnvValue(field.default);
@@ -403,7 +409,7 @@ export function collectAppSecretsForPublish(home: string, rec: Pick<AppEnvRecord
 
 /** 构造 GET /api/apps/:id/config 响应视图（绝不包含任何敏感明文）。 */
 export function buildAppConfigView(home: string, rec: AppEnvRecord): AppConfigView {
-  const { schema, schemaError } = loadAppConfigSchema(rec.dir);
+  const { schema, schemaError } = loadAppConfigSchema(manifestDir(home, rec));
   const secrets = readSecrets(home);
   const schemaKeysUpper = new Set(Object.keys(schema).map((k) => k.toUpperCase()));
 
@@ -460,7 +466,7 @@ export function buildAppConfigView(home: string, rec: AppEnvRecord): AppConfigVi
 /** 校验并计算应用配置/环境变量的目标落盘数据与 secrets.json 变更（纯计算，不直接写盘；安装、更新与配置页共用）。 */
 export function computeAppConfigUpdate(
   home: string,
-  rec: Pick<AppEnvRecord, "id" | "dir" | "config" | "env">,
+  rec: Pick<AppEnvRecord, "id" | "assistantId" | "dir" | "config" | "env">,
   req: Omit<AppConfigUpdateRequest, "config"> & { config?: Record<string, unknown> },
   options?: { allowMissingRequired?: boolean; schema?: PluginConfig },
 ): {
@@ -474,7 +480,7 @@ export function computeAppConfigUpdate(
     schema = options.schema;
     assertAllowedAppConfigKeys(schema);
   } else {
-    const loaded = loadAppConfigSchema(rec.dir);
+    const loaded = loadAppConfigSchema(manifestDir(home, rec));
     schema = loaded.schema;
     schemaError = loaded.schemaError;
   }
@@ -677,10 +683,10 @@ export interface ResolveAppRuntimeEnvOptions {
 /** 解析运行期用户层环境变量与待脱敏敏感片段：按优先级合并后，在装配出口统一用 isAllowedAppEnvKey 过滤一次为准。 */
 export function resolveAppRuntimeEnv(
   home: string,
-  rec: Pick<AppEnvRecord, "id" | "dir" | "config" | "env">,
+  rec: Pick<AppEnvRecord, "id" | "assistantId" | "dir" | "config" | "env">,
   opts?: ResolveAppRuntimeEnvOptions,
 ): { env: Record<string, string>; secrets: string[] } {
-  const schema = opts?.schema ?? loadAppConfigSchema(rec.dir).schema;
+  const schema = opts?.schema ?? loadAppConfigSchema(manifestDir(home, rec)).schema;
   const activeConfig = opts?.configOverride ?? rec.config ?? {};
   const secrets: Secrets = { ...readSecrets(home) };
   if (opts?.secretChanges) {

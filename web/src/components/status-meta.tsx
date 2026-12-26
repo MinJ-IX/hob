@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import type { Delegation, Job, JobStatus, SedimentStatus, TodoItem } from "../../../shared/types.ts";
+import { waitingText } from "../../../shared/activity-text.ts";
 import { t } from "../../../shared/i18n.ts";
 import { Icon, type IconName } from "../icons.tsx";
 import { todoProgress } from "./Todos.tsx";
@@ -46,10 +47,8 @@ export const DELEGATION_STATUS: Record<Delegation["status"], StatusMeta> = {
 
 /** 排队里的任务在等前面的任务：写等谁；多个写等几个。 */
 export function jobStatusMeta(job: Job, jobs: Record<string, Job>): StatusMeta {
-  if (job.status !== "queued" || !job.after?.length) return JOB_STATUS[job.status];
-  if (job.after.length > 1) return { ...JOB_STATUS.queued, text: t("等 {n} 个任务", { n: job.after.length }) };
-  const title = jobs[job.after[0]!]?.title;
-  return { ...JOB_STATUS.queued, text: title ? t("等「{title}」", { title }) : t("等前面的任务") };
+  const text = waitingText(job, (id) => jobs[id]?.title);
+  return text ? { ...JOB_STATUS.queued, text } : JOB_STATUS[job.status];
 }
 
 export function jobStatusIcon(status: JobStatus, size: number, w?: number) {

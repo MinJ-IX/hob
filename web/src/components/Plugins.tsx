@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from
 import { t } from "../../../shared/i18n.ts";
 import { newerPluginVersion } from "../../../shared/plugin-version.ts";
 import type { CatalogAppItem, PluginCatalogView, PluginServiceStatus, PluginUpdate, PluginsView } from "../../../shared/types.ts";
+import vaultIcon from "../../../server/mcp/vault/icon.svg?url";
 import { BrandIcon } from "../brand-icons.tsx";
 import type { Brand } from "../brand-recognition.ts";
 import { SetNavHead, UpdateDot } from "./SettingsParts.tsx";
@@ -9,6 +10,7 @@ import { Icon, type IconName } from "../icons.tsx";
 import { appUrl } from "../base-url.ts";
 import { prefersReducedMotion } from "../motion.ts";
 import { fmtWhen } from "../util.ts";
+import { canHost, hasAccount } from "../account.ts";
 import { addCustomPlugin, addPluginSource, cancelAppUpload, clearPluginInstallProgress, deletePluginSource, installLocalApp, refreshPluginSources, closePlugins, installMarketApp, installPlugin, updatePlugin, loadPluginCatalog, loadPlugins, openApp, openPlugins, uploadPluginZip, useApp, MOCK, type PluginPage } from "../store.ts";
 import type { AppUploadPreview } from "../../../shared/types.ts";
 import { DialogShell } from "./DialogShell.tsx";
@@ -18,17 +20,9 @@ import { PluginDetail } from "./PluginDetail.tsx";
 import { AppMarketCard, AppMarketDetail, PluginInstallView, PluginPreInstallDetail, type CatalogPluginItem } from "./PluginMarketViews.tsx";
 import { Select } from "./Select.tsx";
 import { DelayedSkeleton } from "./Skeleton.tsx";
-import { hasProviderContribution, hobExtension, isUnofficialPlugin, pluginOverallStatus, pluginPublisher, pluginSummaryText, pluginUpdateVersion, type PluginBadgeStatus } from "./plugin-meta.ts";
+import { categoryName, hasProviderContribution, hobExtension, isUnofficialPlugin, needsOwnMachine, pluginDescription, pluginName, pluginOverallStatus, pluginPublisher, pluginSummaryText, pluginUpdateVersion, type PluginBadgeStatus } from "./plugin-meta.ts";
 import { MARKET_PAGE_SIZE, filterMarket, pluginCategories } from "./plugin-market.ts";
 import "./plugins.css";
-
-export function pluginName(manifest: Record<string, unknown>, id: string) {
-  return typeof manifest.displayName === "string" ? manifest.displayName : typeof manifest.name === "string" ? manifest.name : id;
-}
-
-export function pluginDescription(manifest: Record<string, unknown>, id: string): string {
-  return id === "vault" ? t("存网站的账号和密码。助手只看得到存了哪些账号，看不到密码；要登录、注册时，由 Hob 核对网址、请你批准后直接填进网页。") : String(manifest.description ?? "");
-}
 
 export function pluginStatus(status: PluginServiceStatus) {
   return ({ pending_config: t("待配置"), connecting: t("连接中"), idle: t("已连接"), connected: t("已连接"), needs_login: t("需要登录"), needs_relogin: t("需要重新登录"), error: t("出错") })[status];
@@ -42,14 +36,21 @@ export function PluginBadge({ badge }: { badge: PluginBadgeStatus }) {
   return <span className={`plugin-state ${badge.tone}`}><span className="plugin-state-dot" />{badge.label}</span>;
 }
 
+/** 自带密码库现在作为「设置 → 密码」管理，不再出现在插件列表和市场里。 */
+function isBuiltinVault(id: string, source?: string): boolean {
+  return id === "vault" && source === "builtin";
+}
+
 /** 需要处理的排在前面，停用的排最后。 */
 function sortInstalled(plugins: PluginsView["plugins"]) {
   const rank = (item: PluginsView["plugins"][number]) => pluginOverallStatus(item)?.rank ?? 9;
-  return [...plugins].sort((a, b) => rank(a) - rank(b));
+  return plugins.filter((item) => !isBuiltinVault(item.plugin.id, item.plugin.source)).sort((a, b) => rank(a) - rank(b));
 }
 
 export function PluginIcon({ name: _name, id, manifest, source }: { name: string; id: string; manifest: Record<string, unknown>; source?: string }) {
   const [failed, setFailed] = useState(false);
+  // 自带密码库的图标自己带底色，占满整格
+  if (id === "vault") return <img className="plugin-icon" alt="" src={vaultIcon} />;
   const hob = hobExtension(manifest);
   const mockBrand = MOCK && typeof manifest.mockBrand === "string" ? manifest.mockBrand : "";
   const src = MOCK && typeof manifest.mockIcon === "string" ? appUrl(manifest.mockIcon) : typeof hob?.icon === "string" ? appUrl(`api/plugins/${encodeURIComponent(id)}/icon${source ? `?source=${encodeURIComponent(source)}` : ""}`) : "";
@@ -59,13 +60,15 @@ export function PluginIcon({ name: _name, id, manifest, source }: { name: string
   if (mockBrand) {
     return <div className="plugin-icon plugin-icon-brand"><BrandIcon brand={mockBrand as Brand} size={22} plain /></div>;
   }
-  return <div className="plugin-icon">{src && !failed ? <img alt="" src={src} onError={() => setFailed(true)} /> : <Icon name={id === "vault" ? "key" : "plugin"} size={22} />}</div>;
+  return <div className="plugin-icon">{src && !failed ? <img alt="" src={src} onError={() => setFailed(true)} /> : <Icon name="plugin" size={22} />}</div>;
 }
 
 export function PluginNav({ narrow, page, pluginId, view, catalog, marketCount, pluginUpdates, onSelectMarket }: { narrow: boolean; page: PluginPage; pluginId: string | null; view: PluginsView | null; catalog?: PluginCatalogView | null; marketCount?: number | null; pluginUpdates?: PluginUpdate[]; onSelectMarket?: () => void }) {
   const choose = (next: PluginPage) => { onSelectMarket?.(); openPlugins(null, next); };
-  const installedCount = view?.plugins.length ?? 0;
-  const shownMarketCount = marketCount ?? ((catalog?.plugins.length ?? 0) + (catalog?.apps?.length ?? 0));
+  const visiblePlugins = sortInstalled(view?.plugins ?? []);
+  const installedCount = visiblePlugins.length;
+  const visibleCatalogPlugins = (catalog?.plugins ?? []).filter((item) => !isBuiltinVault(item.id, item.source));
+  const shownMarketCount = marketCount ?? (visibleCatalogPlugins.length + (catalog?.apps?.length ?? 0));
   if (narrow) return <nav className="hob-chips plugin-categories" aria-label={t("插件分类")}>
     <button className={`hob-chip${page === "installed" ? " on" : ""}`} onClick={() => choose("installed")}>
       {t("已安装")}{view ? <span className="plugin-chip-count">{installedCount}</span> : null}
@@ -79,7 +82,7 @@ export function PluginNav({ narrow, page, pluginId, view, catalog, marketCount, 
     <div className="setnav-scroll">
     <button className={`navrow plugin-market-nav${!pluginId && page !== "new" ? " sel" : ""}`} onClick={() => choose("market")}><Icon name="plugin" size={18} />{t("市场")}</button>
     <div className="knowledge-label">{t("已安装的插件")}{view ? <span className="plugin-label-count">{installedCount}</span> : null}</div>
-    {sortInstalled(view?.plugins ?? []).map((item) => {
+    {visiblePlugins.map((item) => {
       const name = pluginName(item.manifest, item.plugin.id);
       const badge = pluginOverallStatus(item);
       const updateVersion = pluginUpdateVersion(item, catalog, pluginUpdates);
@@ -177,16 +180,13 @@ export function PluginRow({
   );
 }
 
-function categoryName(slug: string): string {
-  return ({ providers: t("供应商"), communication: t("沟通"), productivity: t("效率"), development: t("开发工具"), data: t("数据"), search: t("搜索"), design: t("设计"), media: t("媒体"), finance: t("财务"), home: t("家居"), other: t("其他") } as Record<string, string>)[slug] ?? slug;
-}
-
 function PluginCard({ item, sourceLabel, update, onOpen, onInstall, onUpdate }: { item: CatalogPluginItem; sourceLabel?: string; update: boolean; onOpen?: () => void; onInstall: () => void; onUpdate: () => void }) {
   const name = pluginName(item.manifest, item.id);
   const publisher = pluginPublisher(item.manifest);
   const meta = [publisher, sourceLabel].filter(Boolean).join(" · ");
   const categories = pluginCategories(item.manifest, item.hasProviders).map(categoryName).join(" · ");
   const unofficial = isUnofficialPlugin(item.manifest, item.hasProviders);
+  const away = hasAccount(useApp().me) && needsOwnMachine(item.manifest, item.hasProviders);
   const button = (label: string, onClick: () => void) => <button type="button" className="hob-btn plugin-install" onClick={onClick}>{label}</button>;
   const head = (
     <>
@@ -201,10 +201,11 @@ function PluginCard({ item, sourceLabel, update, onOpen, onInstall, onUpdate }: 
       ) : (
         <div className="plugin-card-open-static">{head}</div>
       )}
-      {item.error ? null : update ? button(t("更新"), onUpdate) : item.installed ? <span className="plugin-state">{t("已安装")}</span> : button(t("安装"), onInstall)}
+      {item.error ? null : update ? button(t("更新"), onUpdate) : item.installed ? <span className="plugin-state">{t("已安装")}</span> : button(t("安装"), away && onOpen ? onOpen : onInstall)}
     </div>
     <div className="plugin-card-desc">{pluginSummaryText(item.manifest, pluginDescription(item.manifest, item.id))}</div>
     {item.error && <div className="badline">{item.error}</div>}
+    {away ? <div className="plugin-card-meta">{t("无法使用本地电脑上的程序和登录")}</div> : null}
     {(categories || unofficial) ? (
       <div className="plugin-card-foot">
         <span className="plugin-card-cats">{categories}</span>
@@ -385,16 +386,17 @@ export function Plugins({ narrow, leaving }: { narrow: boolean; leaving: boolean
     }
   };
   const installed = sortInstalled(view?.plugins ?? []);
-  const available = (catalog?.plugins ?? []).filter(item => !item.installed && !item.error);
+  const catalogPlugins = (catalog?.plugins ?? []).filter((item) => !isBuiltinVault(item.id, item.source));
+  const available = catalogPlugins.filter(item => !item.installed && !item.error);
   const sources = catalog?.sources ?? [];
-  const installedMarketCount = (catalog?.plugins ?? []).filter((item) => item.installed).length + (catalog?.apps ?? []).filter((item) => item.installedAssistants.length > 0).length;
+  const installedMarketCount = catalogPlugins.filter((item) => item.installed).length + (catalog?.apps ?? []).filter((item) => item.installedAssistants.length > 0).length;
   const marketTabCount = catalog
     ? (showInstalled
-      ? catalog.plugins.length + (catalog.apps?.length ?? 0)
-      : catalog.plugins.filter((item) => !item.installed).length + (catalog.apps ?? []).filter((item) => item.installedAssistants.length === 0).length)
+      ? catalogPlugins.length + (catalog.apps?.length ?? 0)
+      : catalogPlugins.filter((item) => !item.installed).length + (catalog.apps ?? []).filter((item) => item.installedAssistants.length === 0).length)
     : null;
   const { categories, shownPlugins: shown, shownApps, typeCounts, categoryCounts, sourceCounts } = filterMarket({
-    plugins: catalog?.plugins ?? [],
+    plugins: catalogPlugins,
     apps: catalog?.apps ?? [],
     sources,
     query,
@@ -490,7 +492,7 @@ export function Plugins({ narrow, leaving }: { narrow: boolean; leaving: boolean
     }
   };
   const check = <button className="hob-icon-btn" title={t("检查更新")} aria-label={t("检查更新")} disabled={checking} onClick={() => { setChecking(true); run(() => refreshPluginSources().finally(() => setChecking(false))); }}><Icon name={checking ? "spin" : "retry"} size={18} className={checking ? "spin" : undefined} /></button>;
-  const plus = <span className="plugin-head-actions">{check}<button className="hob-icon-btn" title={t("添加插件源")} aria-label={t("添加插件源")} onClick={() => setSourceDialog(true)}><Icon name="plus" size={18} /></button></span>;
+  const plus = <span className="plugin-head-actions">{check}{canHost(s.me) ? <button className="hob-icon-btn" title={t("添加插件源")} aria-label={t("添加插件源")} onClick={() => setSourceDialog(true)}><Icon name="plus" size={18} /></button> : null}</span>;
   const zipInput = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
   const uploadZip = async (file: File | undefined) => {
@@ -626,7 +628,7 @@ export function Plugins({ narrow, leaving }: { narrow: boolean; leaving: boolean
       ) : (
         <EmptyState
           icon="plugin"
-          title={t("还没有可安装的插件")}
+          title={t("暂无可安装的插件")}
           action={{ label: t("检查更新"), onClick: () => { setChecking(true); run(() => refreshPluginSources().finally(() => setChecking(false))); } }}
         />
       )
@@ -712,7 +714,7 @@ export function Plugins({ narrow, leaving }: { narrow: boolean; leaving: boolean
     ) : view && !installed.length ? (
       <EmptyState
         icon="plugin"
-        title={t("还没有安装插件")}
+        title={t("尚未安装插件")}
         action={{ label: t("去市场看看"), onClick: () => openPlugins(null, "market") }}
         secondaryAction={{ label: t("添加自定义 MCP"), onClick: () => openPlugins(null, "new") }}
       />

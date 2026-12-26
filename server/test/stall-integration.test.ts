@@ -1,7 +1,8 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { call, makeHob, text, waitFor } from "./helpers.ts";
+import { fileOf, readFileSync, writeFileSync } from "./stored-files.ts";
 
 function messages(path: string) {
   return readFileSync(path, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line).message).filter(Boolean);
@@ -228,7 +229,7 @@ describe("工具限时和任务看门狗", () => {
       await hob.runtime.jobs.waitIdle(5000);
       expect(hob.runtime.store.job(job.id)?.status).toBe("done");
       expect(hob.runtime.store.approvals().find(item => item.jobId === job.id)?.status).toBe("answered");
-      const history = messages(hob.runtime.store.workerFile(job.id));
+      const history = messages(fileOf(hob.runtime.store.workerLog(job.id)));
       expect(history.find(m => m.role === "toolResult" && m.toolName === name)?.content[0].text).toContain("按第一项处理");
     } finally { hob.close(); }
   }, 10000);

@@ -1,6 +1,6 @@
 // 应用：路由（三种地址方式）、登录握手、cookie 删改、访问密钥（带密钥的链接、填密钥、换密钥、限速）、Origin 检查、进程守护、工具返回、通知限流、谁能打开的确认。
 // 不碰真实模型；应用进程是几行 node 脚本，端口都在 127.0.0.1。
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,7 +9,6 @@ import { WebSocket } from "ws";
 import { appsResponse } from "../src/apps-serve.ts";
 import { appScriptTools, appTools } from "../src/apps-tools.ts";
 import { AppHost, deriveAppId, type AppRecord } from "../src/apps.ts";
-import { assistantAppsPath } from "../src/config.ts";
 import { answerApproval } from "../src/actions.ts";
 import { deliverApprovalAnswer } from "../src/approval-answer.ts";
 import { createApp, crossOrigin } from "../src/http.ts";
@@ -18,6 +17,7 @@ import { buildRouterTools } from "../src/router-tools.ts";
 import { createRuntime } from "../src/runtime.ts";
 import type { AppAccess, Approval } from "../../shared/types.ts";
 import { makeHob, text, waitFor, type TestHob } from "./helpers.ts";
+import { existsSync, fileOf, readFileSync, rmSync, writeFileSync } from "./stored-files.ts";
 
 const HOB = "http://127.0.0.1:31877";
 const APPS = "http://127.0.0.1:31878";
@@ -455,7 +455,7 @@ describe("自动启动", () => {
 
   it("旧记录没有 autostart 时当作 true", async () => {
     await run("start_app", stay("legacy"));
-    const file = assistantAppsPath(hob.home, "hob");
+    const file = join(hob.home, "assistants", "hob", "apps.json");
     const stored = JSON.parse(readFileSync(file, "utf8")) as AppRecord[];
     delete stored[0]!.autostart;
     writeFileSync(file, JSON.stringify(stored));
@@ -477,7 +477,7 @@ describe("自动启动", () => {
     expect(rec.running).toBe(false);
     expect(rec.status).toBe("stopped");
     expect(event).not.toHaveBeenCalled();
-    const stored = JSON.parse(readFileSync(assistantAppsPath(hob.home, "hob"), "utf8")) as AppRecord[];
+    const stored = JSON.parse(readFileSync(join(hob.home, "assistants", "hob", "apps.json"), "utf8")) as AppRecord[];
     expect(stored.find((entry) => entry.id === "manual")).toMatchObject({ running: false, status: "stopped", autostart: false });
     // 用户要用时手动启动，照常起来
     await hob.runtime.apps.run(rec);
@@ -513,7 +513,7 @@ describe("自动启动", () => {
     const ok = await app.request(`${HOB}/api/apps/toggle/autostart`, put({ autostart: false }));
     expect(ok.status).toBe(200);
     expect(((await ok.json()) as { app: { autostart: boolean } }).app.autostart).toBe(false);
-    const stored = JSON.parse(readFileSync(assistantAppsPath(hob.home, "hob"), "utf8")) as AppRecord[];
+    const stored = JSON.parse(readFileSync(join(hob.home, "assistants", "hob", "apps.json"), "utf8")) as AppRecord[];
     expect(stored.find((entry) => entry.id === "toggle")!.autostart).toBe(false);
   });
 });
@@ -558,7 +558,7 @@ describe("归属", () => {
     expect(events).not.toContain("elsewhere");
     expect(apps.alive("in-group")).toBe(true);
     expect(apps.summary(apps.get("in-group")!)).not.toHaveProperty("place");
-    const stored = JSON.parse(readFileSync(assistantAppsPath(hob.home, "hob"), "utf8")) as AppRecord[];
+    const stored = JSON.parse(readFileSync(join(hob.home, "assistants", "hob", "apps.json"), "utf8")) as AppRecord[];
     expect(stored.find((entry) => entry.id === "in-group")).not.toHaveProperty("place");
     // 之后的出错事件去主对话（place 没有了）
     const event = vi.spyOn(hob.runtime.router, "event").mockResolvedValue(true);
@@ -587,6 +587,20 @@ describe("start_app 的返回", () => {
     // 重启没发卡片，返回不能再说「已经发了」，要指给它在这个对话里出卡片的办法
     expect(textOf(again)).not.toContain("对话里已经发了这个应用的卡片");
     expect(textOf(again)).toContain("show_app 带 app 和 card");
+  });
+
+  it("开着云桌面时给助手一个带登录的地址自己打开看：只能用一次，不用登录的应用不给", async () => {
+    const rec = await staticSite("look");
+    const link = async () => /用这个地址：(\S+)（/.exec(textOf(await run("show_app", { app: "look" })))?.[1];
+    expect(await link()).toBeUndefined();
+    vi.spyOn(hob.runtime.desktop, "view").mockReturnValue({ enabled: true, url: "http://127.0.0.1:6080", tokenConfigured: true } as never);
+    const url = (await link())!;
+    const signedIn = await serve(get(url));
+    expect(signedIn!.headers.get("location")).toBe(`${APPS}/look/`);
+    expect((await serve(get(`${APPS}/look/`, { cookie: signedIn!.headers.get("set-cookie")!.split(";")[0]! })))!.status).toBe(200);
+    expect((await serve(get(url)))!.status).toBe(403);
+    hob.runtime.apps.setAccess(rec, "public");
+    expect(await link()).toBeUndefined();
   });
 
   it("show_app 带 card：把应用卡片发到当前对话；不带就不发", async () => {
@@ -679,7 +693,7 @@ describe("start_app 的返回", () => {
     const real = hob.runtime.store.saveApproval.bind(hob.runtime.store);
     vi.spyOn(hob.runtime.store, "saveApproval").mockImplementation((approval) => { saved.push(approval); real(approval); });
     await staticSite("gate");
-    const file = hob.runtime.store.routerFile("hob");
+    const file = fileOf(hob.runtime.store.routerLog("hob"));
 
     // B：先不用，访问方式没改
     await run("start_app", { name: "gate", summary: "静态网页", dir: join(work, "gate"), web: true, access: "key", app: "gate" });
@@ -742,14 +756,14 @@ describe("start_app 的返回", () => {
     hob.faux.setResponses([text("好，改成公开。")]);
     expect((await answerApproval(hob.runtime, approval.id, { key: "A" })).status).toBe(200);
     expect(hob.runtime.apps.get("team")!.access).toBe("public");
-    const memberFile = hob.runtime.store.groupMemberFile(grp.id, "hob");
+    const memberFile = fileOf(hob.runtime.store.groupMemberLog(grp.id, "hob"));
     await waitFor(() => existsSync(memberFile) && readFileSync(memberFile, "utf8").includes("用户选择了 A：公开"));
     const body = readFileSync(memberFile, "utf8");
     expect(body).toContain("用户选择了 A：公开（确认卡「公开应用「team」吗？」）");
     expect(body).toContain("Hob 已把应用「team」（team）改成任何拿到地址的人都能打开，不用登录。");
     expect(body).toContain("地址：");
     // 回到的是群会话，不进单聊
-    expect(events(hob.runtime.store.routerFile("hob"))).toEqual([]);
+    expect(events(fileOf(hob.runtime.store.routerLog("hob")))).toEqual([]);
   });
 
   it("地址算不出来（反代后面没配 apps.url）：返回里照实说，不给猜的地址", async () => {
@@ -1007,10 +1021,10 @@ describe("工具的可见性和 id", () => {
     expect(names(work)).not.toContain("start_app");
   });
 
-  it("id 由名字推出（小写字母数字连字符，≤63）；名字推不出来就随机；重名加序号", async () => {
+  it("id 由名字推出（小写字母数字连字符，≤48）；名字推不出来就随机；重名加序号", async () => {
     expect(deriveAppId("My App 2!")).toBe("my-app-2");
     expect(deriveAppId("每日打卡")).toMatch(/^app-[0-9a-f]{6}$/);
-    expect(deriveAppId("a".repeat(80))).toHaveLength(63);
+    expect(deriveAppId("a".repeat(80))).toHaveLength(48);
     await staticSite("site");
     expect(hob.runtime.apps.uniqueId("site")).toBe("site-2");
   });
@@ -1019,14 +1033,14 @@ describe("工具的可见性和 id", () => {
     const rec = await staticSite("pub");
     hob.runtime.apps.setAccess(rec, "public");
     expect(hob.runtime.apps.summary(rec).web).toEqual({ access: "public" });
-    const stored = JSON.parse(readFileSync(assistantAppsPath(hob.home, "hob"), "utf8")) as AppRecord[];
+    const stored = JSON.parse(readFileSync(join(hob.home, "assistants", "hob", "apps.json"), "utf8")) as AppRecord[];
     expect(stored.find((entry) => entry.id === "pub")?.access).toBe("public");
     expect(stored.find((entry) => entry.id === "pub")).not.toHaveProperty("public");
   });
 
   it("老数据的 public 布尔值读进来换成 access：true 是 public，其余 private；下次保存就是新格式", async () => {
     await staticSite("old");
-    const file = assistantAppsPath(hob.home, "hob");
+    const file = join(hob.home, "assistants", "hob", "apps.json");
     const now = new Date().toISOString();
     const base = { name: "x", summary: "", assistantId: "hob", dir: work, web: true, running: false, status: "stopped", since: now, createdAt: now };
     writeFileSync(file, JSON.stringify([{ ...base, id: "was-public", public: true }, { ...base, id: "was-private", public: false }, { ...base, id: "no-field" }]));

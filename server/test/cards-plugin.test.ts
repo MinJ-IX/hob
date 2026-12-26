@@ -1,4 +1,3 @@
-import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -7,6 +6,7 @@ import { answerCard } from "../src/actions.ts";
 import { createApp } from "../src/http.ts";
 import { pluginToolDisplayNames, pluginToolsForAssistant } from "../src/plugin-host.ts";
 import { call, makeHob, seedPluginSource, text } from "./helpers.ts";
+import { readFileSync, writeFileSync } from "./stored-files.ts";
 
 describe("plugin cards", () => {
   it("keeps app-only callback tools out of model tools and displays/callbacks plugin cards", async () => {
@@ -81,7 +81,7 @@ describe("plugin cards", () => {
       await host.reload("github");
       const offline = await answerCard(hob.runtime, "c-offline", { action: { tag: "button" }, button_text: "保存" });
       expect(offline.status).toBe(409);
-      expect(hob.runtime.store.card("c-offline")?.feedback?.unavailable).toBe("GitHub 现在用不了");
+      expect(hob.runtime.store.card("c-offline")?.feedback?.unavailable).toBe("GitHub 当前不可用");
 
       host.store.patch("github", { enabled: true });
       await host.reload("github");

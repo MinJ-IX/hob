@@ -1,4 +1,3 @@
-import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { Approval, Assistant, Group, GroupItem, Item } from "../../shared/types.ts";
@@ -7,6 +6,7 @@ import { buildSystemPrompt } from "../src/prompt.ts";
 import { buildRouterTools } from "../src/router-tools.ts";
 import { askOptions } from "../src/worker-tools.ts";
 import { makeHob, text, waitFor, type TestHob } from "./helpers.ts";
+import { existsSync, fileOf, readFileSync } from "./stored-files.ts";
 
 // 定稿只在开发仓库里（.scratch 不随公开版发布），没有就跳过逐字对照
 const DOC = ".scratch/v2/design-projects.md";
@@ -247,8 +247,8 @@ describe("一张卡问几个问题", () => {
 
       hob.faux.setResponses([text("好，按这个清。")]);
       expect((await answerApproval(hob.runtime, approval.id, { answers: [{ key: "A" }, { key: "B" }] })).status).toBe(200);
-      await waitFor(() => userTexts(hob.runtime.store.groupMemberFile(group.id, "hob")).length > 0);
-      expect(userTexts(hob.runtime.store.groupMemberFile(group.id, "hob")).at(-1)).toContain(
+      await waitFor(() => userTexts(fileOf(hob.runtime.store.groupMemberLog(group.id, "hob"))).length > 0);
+      expect(userTexts(fileOf(hob.runtime.store.groupMemberLog(group.id, "hob"))).at(-1)).toContain(
         "1. 筛选放在哪？：选了 A：导出对话框",
       );
       await waitFor(() => hob.runtime.groups.items(group.id).items.some((item: Item) => item.kind === "assistant"));

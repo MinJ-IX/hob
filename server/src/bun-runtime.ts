@@ -9,6 +9,7 @@ import { inflateRawSync } from "node:zlib";
 import type { PluginInstallProgress, PluginProviderSpec } from "../../shared/types.ts";
 import { systemDir } from "./config.ts";
 import { proxyEnvironment, type ProxyEnvironmentSettings } from "./network-proxy.ts";
+import { runInSandbox, sandboxFor } from "./sandbox/index.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -397,8 +398,18 @@ export class BunRuntime {
         for (const { spec } of localTarballs) {
           onProgress?.({ stage: "installing_package", package: spec.package, message: `正在安装 ${spec.package}@${spec.version}…` });
         }
+        const args = ["install", "--frozen-lockfile", "--ignore-scripts", "--no-progress"];
+        const sandbox = sandboxFor(this.options.home);
         try {
-          await execFileAsync(bun, ["install", "--frozen-lockfile", "--ignore-scripts", "--no-progress"], {
+          // 锁文件是插件作者写的，可以指到任何地址和本机路径：服务器版在用户自己的沙箱里装，装完整份拿出来
+          if (sandbox.kind === "container") {
+            const inside = `/tmp/providers-${randomUUID()}`;
+            try {
+              await sandbox.copyIn(staging, inside);
+              await runInSandbox(this.options.home, bun, args, { cwd: inside, env: { ...env, BUN_INSTALL_CACHE_DIR: join(this.options.home, "cache/tools/bun") }, timeoutMs: BUN_INSTALL_TIMEOUT_MS, maxBytes: 4 * 1024 * 1024 });
+              await sandbox.copyOut(inside, staging);
+            } finally { await sandbox.remove(inside); }
+          } else await execFileAsync(bun, args, {
             cwd: staging,
             env,
             timeout: BUN_INSTALL_TIMEOUT_MS,

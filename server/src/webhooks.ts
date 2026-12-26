@@ -4,14 +4,14 @@
 //   MAUS → 助手（assistantId）；runOn(maus/cloud) → 走 Hob 自己的 job 机制（jobs.start）；
 //   群/话题投递 → delivery: "message" + groupId/topicId（往那个会话打一条消息）。
 // Bearer 和 HMAC 模式的密钥均采用 AES-256-GCM 加密保存（sealedSecret），同时保留 sha256 哈希和末 4 位掩码；
-// 加密主密钥保存在同目录 webhook-key（0600），webhooks.json 绝不落明文。
+// 加密主密钥保存在 HOB_HOME/system/webhook-key（0600），数据库里绝不落明文。
 //
-// 文件：HOB_HOME/system/webhooks.json（0600，原子写），形如
+// 数据库里的 system/webhooks.json 形如
 //   { version: 1, webhooks: [...], attempts: [...], assistantLimits?: { ... } }
 // 存的是 WebhookRecord，对外只给 WebhookView（永不暴露哈希或密文）。
 
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { chmodSync, existsSync, linkSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, linkSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type {
   AssistantWebhookLimitResult,
@@ -50,6 +50,7 @@ import {
 } from "../../shared/webhooks.ts";
 import { redactWebhookSecrets, registerWebhookSecretProvider } from "../../shared/redact.ts";
 import { resolveHome, systemDir } from "./config.ts";
+import { userDb } from "./db.ts";
 import { newId } from "./ids.ts";
 
 const WEBHOOK_MAX_AUTH_ATTEMPTS = 200;
@@ -97,12 +98,12 @@ export interface WebhookHost {
   pendingRunsForAssistant?: (assistantId: string) => number;
   now?: () => number;
   onChange?: () => void;
-  /** Hob 数据目录；用于推导 system/webhooks.json。 */
+  /** Hob 数据目录。 */
   home?: string;
-  /** 存盘位置；不填就是 HOB_HOME/system/webhooks.json。 */
-  file?: string;
   /** 有 HTTP 请求时传入它的公开基址，助手工具调用时留空。 */
   baseUrl?: (requestBase?: string) => string;
+  /** 显式配置的固定基址（HOB_WEBHOOK_BASE_URL），未配置时返回 undefined。 */
+  fixedBaseUrl?: () => string | undefined;
 }
 
 interface WebhookFile {
@@ -241,18 +242,10 @@ function readAssistantLimits(raw: unknown): Record<string, number> {
   return out;
 }
 
-function readFile(path: string): WebhookFile {
-  if (!existsSync(path)) return { version: 1, webhooks: [], attempts: [], assistantLimits: {} };
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(readFileSync(path, "utf8"));
-  } catch {
-    // 坏文件按空处理（不覆盖：下次 save 会用新内容替换，所以先把它留一份）
-    console.error(`webhooks: ${path} 读不出来，按空处理`);
-    try { renameSync(path, `${path}.broken-${Date.now()}`); } catch { /* 留不下来也照样跑 */ }
-    return { version: 1, webhooks: [], attempts: [], assistantLimits: {} };
-  }
-  const file = parsed as Partial<WebhookFile>;
+const WEBHOOKS = "system/webhooks.json";
+
+function readStored(home: string): WebhookFile {
+  const file = userDb(home).read<Partial<WebhookFile>>(WEBHOOKS, {});
   const records = Array.isArray(file.webhooks) ? file.webhooks.filter(isValidRecord) : [];
   const attempts = Array.isArray(file.attempts) ? file.attempts.filter(isValidAttempt) : [];
   const assistantLimits = readAssistantLimits(file.assistantLimits);
@@ -271,7 +264,7 @@ type CleanTrigger = Omit<
  */
 export class WebhookManager {
   private readonly host: WebhookHost;
-  private readonly file: string;
+  private readonly home: string;
   private readonly keyFile: string;
   private records: WebhookRecord[] = [];
   private attempts: WebhookAttempt[] = [];
@@ -299,9 +292,8 @@ export class WebhookManager {
 
   constructor(host: WebhookHost) {
     this.host = host;
-    const home = host.home?.trim() || resolveHome();
-    this.file = host.file ?? join(systemDir(home), "webhooks.json");
-    this.keyFile = join(dirname(this.file), WEBHOOK_KEY_FILE);
+    this.home = host.home?.trim() || resolveHome();
+    this.keyFile = join(systemDir(this.home), WEBHOOK_KEY_FILE);
     this.unregisterSecretProvider = registerWebhookSecretProvider(() => [
       ...this.activeSecrets,
       ...this.retiredSecrets,
@@ -318,7 +310,7 @@ export class WebhookManager {
   }
 
   private loadFromDisk(): void {
-    const loaded = readFile(this.file);
+    const loaded = readStored(this.home);
     this.records = loaded.webhooks;
     this.attempts = loaded.attempts;
     this.assistantLimits = new Map(Object.entries(loaded.assistantLimits ?? {}));
@@ -357,7 +349,7 @@ export class WebhookManager {
     return unsealFailed;
   }
 
-  /** 读取或排他创建 AES-256-GCM 主密钥（0600 权限，位于 webhooks.json 同目录 webhook-key）。 */
+  /** 读取或排他创建 AES-256-GCM 主密钥（0600 权限，system/webhook-key）。 */
   private sealKey(create: boolean): Buffer | null {
     let raw: string | undefined;
     try {
@@ -510,7 +502,7 @@ export class WebhookManager {
         webhook: this.view(record),
         url,
         secret: null,
-        unavailableReason: "这条 Webhook 创建于本机加密保存密钥之前（或密钥文件缺失），无法找回原密钥；请换密钥后再取回。",
+        unavailableReason: "这条 Webhook 创建于本机加密保存密钥之前（或密钥文件缺失），无法找回原密钥；请更换密钥后再取回。",
       };
     }
     this.activeSecrets.add(plain);
@@ -552,6 +544,11 @@ export class WebhookManager {
     return (this.host.baseUrl?.(requestBase) ?? requestBase ?? "http://127.0.0.1:30148").replace(/\/+$/, "");
   }
 
+  fixedBaseUrl(): string | undefined {
+    const fixed = this.host.fixedBaseUrl?.();
+    return fixed ? fixed.replace(/\/+$/, "") : undefined;
+  }
+
   snapshot(baseUrl?: string): WebhooksView {
     const assistantIds = new Set<string>([
       ...this.records.map((record) => record.assistantId),
@@ -588,14 +585,14 @@ export class WebhookManager {
     // 换了投递方式时，原来没跟着改的群/话题要重新校验
     const groupId = (input.groupId === undefined ? existing?.groupId : input.groupId) || undefined;
     const topicId = (input.topicId === undefined ? existing?.topicId : input.topicId) || undefined;
-    if (delivery === "job" && (groupId || topicId)) throw webhookError(400, "起任务时不用选群或话题。");
+    if (delivery === "job" && (groupId || topicId)) throw webhookError(400, "创建任务时无需选择群或话题。");
     if (groupId && topicId) throw webhookError(400, "群和助手话题只能选一个。");
     if (groupId && this.host.groupMember && !this.host.groupMember(assistantId, groupId)) throw webhookError(400, "这个助手不在那个群里。");
     if (topicId && this.host.topicExists && !this.host.topicExists(assistantId, topicId)) throw webhookError(400, "这个助手没有这个话题。");
     const rawMax = input.maxPendingRuns === undefined ? existing?.maxPendingRuns : input.maxPendingRuns;
     const maxPendingRuns = rawMax === null ? undefined : rawMax;
     if (maxPendingRuns !== undefined && (!Number.isInteger(maxPendingRuns) || maxPendingRuns < 1 || maxPendingRuns > MAX_PENDING_RUNS_LIMIT)) {
-      throw webhookError(400, `同时没做完的任务数要在 1 到 ${MAX_PENDING_RUNS_LIMIT} 之间。`);
+      throw webhookError(400, `未完成任务数上限须在 1 到 ${MAX_PENDING_RUNS_LIMIT} 之间。`);
     }
     const eventTypes = cleanEventTypes(input.eventTypes === undefined ? existing?.eventTypes : input.eventTypes);
     const payloadFilter = cleanFilter(input.payloadFilter === undefined ? existing?.payloadFilter : input.payloadFilter);
@@ -708,7 +705,7 @@ export class WebhookManager {
 
   /**
    * 建完 / 换完密钥 / 切换鉴权方式时的完整地址和一条 curl 示例。
-   * 密钥以 AES-256-GCM 密文保存在本机 webhooks.json 中，界面仅在新建、换密钥或切换鉴权方式时展示这一次。
+   * 密钥以 AES-256-GCM 密文保存在本机 webhooks.json 中，界面仅在新建、更换密钥或切换鉴权方式时展示这一次。
    */
   credential(record: WebhookRecord, secret: string, baseUrl?: string): WebhookCredential {
     const url = `${(baseUrl ?? this.baseUrl()).replace(/\/+$/, "")}${endpointPath(record.endpointId)}`;
@@ -1056,9 +1053,6 @@ export class WebhookManager {
   }
 
   private save(): void {
-    const dir = dirname(this.file);
-    mkdirSync(dir, { recursive: true });
-    const tmp = `${this.file}.${process.pid}.${Date.now()}.${randomBytes(4).toString("hex")}.tmp`;
     const limits = Object.fromEntries(this.assistantLimits);
     const body: WebhookFile = {
       version: 1,
@@ -1066,13 +1060,6 @@ export class WebhookManager {
       attempts: this.attempts.slice(-WEBHOOK_MAX_ATTEMPTS),
       ...(Object.keys(limits).length ? { assistantLimits: limits } : {}),
     };
-    try {
-      writeFileSync(tmp, `${JSON.stringify(body, null, 2)}\n`, { mode: 0o600 });
-      chmodSync(tmp, 0o600);
-      renameSync(tmp, this.file);
-    } catch (error) {
-      try { unlinkSync(tmp); } catch { /* 清理失败忽略 */ }
-      throw error;
-    }
+    userDb(this.home).write(WEBHOOKS, body);
   }
 }

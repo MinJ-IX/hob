@@ -4,7 +4,8 @@ import { t } from "../../../shared/i18n.ts";
 import type { UpdateCheck } from "../../../shared/types.ts";
 import { Icon, type IconName } from "../icons.tsx";
 import { PALETTE_SWATCHES, type Palette } from "../palette.ts";
-import { closeSub } from "../store.ts";
+import { copyText } from "../clipboard.ts";
+import { closeSub, setNotice } from "../store.ts";
 
 /** 有新版本时返回最新版本号，其余情况（最新、失败、未查）返回 null。 */
 export function availableVersion(update: UpdateCheck | null | undefined): string | null {
@@ -49,6 +50,7 @@ export function Seg<K extends string>({
     <div className="seg" role="radiogroup" aria-label={ariaLabel} aria-labelledby={ariaLabelledBy} style={{ "--seg-count": items.length, "--seg-index": Math.max(0, items.findIndex((item) => item.key === value)) } as CSSProperties}>
       {items.map((item) => (
         <button
+          type="button"
           key={item.key}
           role="radio"
           aria-checked={value === item.key}
@@ -91,6 +93,7 @@ export function PalettePicker({
         const on = item.key === value;
         return (
           <button
+            type="button"
             key={item.key}
             role="radio"
             aria-checked={on}
@@ -176,4 +179,16 @@ export function SetNavHead({ title, onBack }: { title: string; onBack?: () => vo
     ) : null}
     <span className="setnav-title">{title}</span>
   </div>;
+}
+
+export const copyCommand = (value: string): void => void copyText(value).then((ok) => setNotice(ok ? t("已复制") : t("复制失败：浏览器不允许写入剪贴板")));
+
+/** 要用户拿到自己的终端里运行的一条命令，带复制 */
+export function Command({ value, disabled }: { value: string; disabled?: boolean }) {
+  return (
+    <div className="wh-code-block">
+      <div className="wh-code-head"><span>{t("终端命令")}</span><button type="button" className="hob-icon-btn" title={t("复制")} aria-label={t("复制")} disabled={disabled} onClick={() => copyCommand(value)}><Icon name="copy" size={14} /></button></div>
+      <pre className="wh-code-pre">{value}</pre>
+    </div>
+  );
 }

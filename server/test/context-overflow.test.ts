@@ -169,12 +169,13 @@ describe("溢出与空截断回复的用户提示", () => {
       const state = await hob.runtime.router.ensure("hob");
       onSessionEvent(hob, state, { type: "message_end", message: fauxAssistantMessage("", { stopReason: "length" }) });
       onSessionEvent(hob, state, { type: "agent_settled" });
-      await waitFor(() => notes(hob.runtime.router.items("hob").items).some((item) => item.kind === "note" && item.text.includes("输出被截断")));
+      await waitFor(() => notes(hob.runtime.router.items("hob").items).some((item) => item.kind === "note" && item.text.includes("「单次最多输出」上限")));
       const last = notes(hob.runtime.router.items("hob").items).at(-1);
       expect(last?.kind).toBe("note");
       if (last?.kind === "note") {
         expect(last.text).toContain("未能回复");
         expect(last.text).toContain("可重新发送");
+        expect(last.text).toContain("设置 → 服务商");
       }
     } finally {
       hob.close();
@@ -190,7 +191,7 @@ describe("溢出与空截断回复的用户提示", () => {
       onSessionEvent(hob, state, { type: "message_end", message });
       onSessionEvent(hob, state, { type: "agent_settled" });
       await new Promise((resolve) => setTimeout(resolve, 200));
-      expect(notes(hob.runtime.router.items("hob").items).some((item) => item.kind === "note" && item.text.includes("输出被截断"))).toBe(false);
+      expect(notes(hob.runtime.router.items("hob").items).some((item) => item.kind === "note" && item.text.includes("「单次最多输出」上限"))).toBe(false);
     } finally {
       hob.close();
     }
@@ -212,7 +213,7 @@ describe("溢出与空截断回复的用户提示", () => {
       const last = notes(hob.runtime.router.items("hob").items).at(-1);
       expect(last?.kind).toBe("note");
       if (last?.kind === "note") {
-        expect(last.text).not.toContain("输出被截断");
+        expect(last.text).not.toContain("「单次最多输出」上限");
         expect(last.text).toContain("自动整理未能完成");
       }
     } finally {

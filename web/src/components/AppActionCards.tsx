@@ -1,6 +1,6 @@
 // 对话流中的系统安全卡：市场应用安装确认卡（AppInstallCard）与应用敏感环境变量安全填写卡（AppEnvCard）。
 // 沿用 simple-intelligent-ui 的 .hob-card.hc 外壳、表单字段（.hc-field / .hc-input-wrap）、折叠区（.hc-collapse）与 50/50 底栏（.hc-actions）。
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode, type SyntheticEvent } from "react";
 import { t, tIn } from "../../../shared/i18n.ts";
 import type {
   AppConfigFieldView,
@@ -21,7 +21,7 @@ import { Disclosure } from "./Disclosure.tsx";
 import { FileField } from "./PluginDetail.tsx";
 import { Select } from "./Select.tsx";
 
-interface AppActionCardProps {
+export interface AppActionCardProps {
   record: CardRecord;
   fresh: boolean;
   itemId?: string;
@@ -31,16 +31,16 @@ interface AppActionCardProps {
   className?: string;
 }
 
-function submitFailureText(error: unknown): string {
+export function submitFailureText(error: unknown): string {
   if (error instanceof ApiError) {
-    if (error.status === 409) return error.message || t("卡片已经交过了，这次操作没交上");
+    if (error.status === 409) return error.message || t("卡片已提交，此次操作未提交");
     if (error.status === 0) return t("网络断了，请稍后重试");
     return error.message || t("提交失败，请稍后重试");
   }
   return error instanceof Error ? error.message : t("提交失败，请稍后重试");
 }
 
-function wrapCard(
+export function wrapCard(
   body: ReactNode,
   opts: { bare: boolean; fresh: boolean; itemId?: string },
 ) {
@@ -93,14 +93,26 @@ interface CardConfigFieldProps {
   clearing?: boolean;
   onToggleClear?: () => void;
   clearActionLabel?: { clear: string; undo: string; pending: string };
-  showKeyInHint?: boolean;
-  extraNote?: string;
   error?: string;
+  /** 说明显示在框下面 */
+  hinted?: boolean;
   disabled?: boolean;
   onChange: (next: unknown) => void;
 }
 
-/** 对话卡片内的统一配置字段：复用 .hc-field / .hc-input / .hc-input-wrap，去掉多余徽标和嵌套灰盒。 */
+/** 最后点进去的是哪一项，说明显示在它下面。离开输入框不收：一收，下面的按钮就往上跑，正要点的那一下会点空。 */
+function useHintedField() {
+  const [key, setKey] = useState<string>();
+  const hint = (event: SyntheticEvent<HTMLElement>) => {
+    const target = event.target as HTMLElement;
+    // 按钮按下去就算聚焦，也是等点完了再换
+    if (event.type === "focus" && target.closest("button")) return;
+    setKey((cur) => target.closest<HTMLElement>("[data-env-key]")?.dataset.envKey ?? cur);
+  };
+  return [key, { onFocus: hint, onClick: hint }] as const;
+}
+
+/** 对话卡片内的统一配置字段：只有名字和输入框。没填时说明写在框里，点进去移到框下面，填的时候也看得全；变量名在卡片的「详情」里。 */
 function CardConfigField({
   idPrefix,
   envKey,
@@ -111,14 +123,12 @@ function CardConfigField({
   clearing = false,
   onToggleClear,
   clearActionLabel,
-  showKeyInHint = false,
-  extraNote,
   error,
+  hinted = false,
   disabled = false,
   onChange,
 }: CardConfigFieldProps) {
   const title = field.title?.trim() || envKey;
-  const showKey = showKeyInHint && title !== envKey;
   const inputId = `${idPrefix}-${envKey}`;
   const errorId = `${inputId}-error`;
   const hintId = `${inputId}-hint`;
@@ -141,30 +151,19 @@ function CardConfigField({
       </span>
     ) : null;
 
-  const hintParts: ReactNode[] = [];
-  if (showKey) hintParts.push(<span className="aac-hint-key" key="k">{envKey}</span>);
-  if (field.description) hintParts.push(<span key="d">{field.description}</span>);
-  if (extraNote) hintParts.push(<span key="e">{extraNote}</span>);
+  const notes = (
+    <>
+      {field.description ? <div id={hintId} className={`aac-hint${hinted ? " open" : ""}`}>{field.description}</div> : null}
+      {error ? (
+        <div id={errorId} className="hc-error" role="alert">
+          <Icon name="alert" size={14} />
+          <span>{error}</span>
+        </div>
+      ) : null}
+    </>
+  );
 
-  const hintEl = hintParts.length ? (
-    <div id={hintId} className="hc-hint aac-hint">
-      {hintParts.map((part, idx) => (
-        <span key={idx}>
-          {idx > 0 ? " · " : null}
-          {part}
-        </span>
-      ))}
-    </div>
-  ) : null;
-
-  const errorEl = error ? (
-    <div id={errorId} className="hc-error" role="alert">
-      <Icon name="alert" size={14} />
-      <span>{error}</span>
-    </div>
-  ) : null;
-
-  const describedBy = [error ? errorId : "", hintParts.length ? hintId : ""].filter(Boolean).join(" ") || undefined;
+  const describedBy = [field.description && hintId, error && errorId].filter(Boolean).join(" ") || undefined;
   const isRequired = Boolean(field.required) || undefined;
   const isInvalid = error ? true : undefined;
 
@@ -189,8 +188,7 @@ function CardConfigField({
             onChange={(e) => onChange(e.target.checked)}
           />
         </label>
-        {errorEl}
-        {hintEl}
+        {notes}
       </div>
     );
   }
@@ -243,8 +241,7 @@ function CardConfigField({
             );
           })}
         </div>
-        {errorEl}
-        {hintEl}
+        {notes}
       </div>
     );
   }
@@ -276,8 +273,7 @@ function CardConfigField({
           }}
           options={options}
         />
-        {errorEl}
-        {hintEl}
+        {notes}
       </div>
     );
   }
@@ -301,8 +297,7 @@ function CardConfigField({
           aria-describedby={describedBy}
           onChange={(text) => onChange(text)}
         />
-        {errorEl}
-        {hintEl}
+        {notes}
       </div>
     );
   }
@@ -325,8 +320,7 @@ function CardConfigField({
           placeholder={t("多项用逗号分隔")}
           onChange={(e) => onChange(e.target.value)}
         />
-        {errorEl}
-        {hintEl}
+        {notes}
       </div>
     );
   }
@@ -339,7 +333,7 @@ function CardConfigField({
         ? clearing
           ? pendingText
           : t("已设置，留空不改")
-        : t("加密保存在本机");
+        : field.description || t("加密保存在本机");
     return (
       <div className={`hc-field${error ? " has-error" : ""}`} data-env-key={envKey}>
         {labelRow}
@@ -360,14 +354,13 @@ function CardConfigField({
             onChange={(e) => onChange(e.target.value)}
           />
         </div>
-        {errorEl}
-        {hintEl}
+        {notes}
       </div>
     );
   }
 
   const inputType = field.type === "number" ? "number" : "text";
-  const placeholder =
+  const placeholder = field.description ? field.description :
     field.type === "directory"
       ? (field.default !== undefined ? String(field.default) : t("填写目录路径"))
       : field.default !== undefined
@@ -403,10 +396,30 @@ function CardConfigField({
           }
         }}
       />
-      {errorEl}
-      {hintEl}
+      {notes}
     </div>
   );
+}
+
+/** 不影响填写的都收在这里：为什么要、从哪来、会运行什么、每个变量是什么。 */
+function Details({ fields, children }: { fields: readonly { key: string; field: AppConfigFieldView; note?: string }[]; children: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <Disclosure className="hc-collapse aac-details" label={t("详情")} open={open} onToggle={() => setOpen((v) => !v)}>
+      <div className="hc-collapse-body aac-detail-list">
+        {children}
+        {fields.map(({ key, field, note }) => (
+          <DetailRow key={key} label={field.title?.trim() || key}>
+            <code className="aac-detail-keys">{key}</code>
+            {[field.description, field.sensitive ? t("敏感项仅保存在本机，助手无法查看") : "", note].filter(Boolean).map((line) => <span className="aac-detail-sub" key={line}>{line}</span>)}
+          </DetailRow>
+        ))}
+      </div>
+    </Disclosure>
+  );
+}
+function DetailRow({ label, children }: { label: string; children: ReactNode }) {
+  return <div className="aac-detail-row"><span className="aac-detail-k">{label}</span><span className="aac-detail-v">{children}</span></div>;
 }
 
 // ============================================================================
@@ -438,9 +451,9 @@ export function AppInstallCard({
     return init;
   });
   const [startAfter, setStartAfter] = useState<boolean>(spec.defaultStart);
-  const [detailsOpen, setDetailsOpen] = useState(false);
   const [showValidation, setShowValidation] = useState(false);
   const [focusErrorTick, setFocusErrorTick] = useState(0);
+  const [hintedKey, hintEvents] = useHintedField();
   const [localError, setLocalError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState<"install" | "cancel" | null>(null);
   const cardRef = useRef<HTMLDivElement>(null);
@@ -455,7 +468,6 @@ export function AppInstallCard({
     }
     setValues(init);
     setStartAfter(spec.defaultStart);
-    setDetailsOpen(false);
     setShowValidation(false);
     setLocalError(null);
     setSubmitting(null);
@@ -464,7 +476,6 @@ export function AppInstallCard({
   const isDone = record.status !== "open";
   const isDisabledCard = isDone && (spec.outcome === "cancelled" || spec.outcome === "expired");
   const busy = Boolean(record.processing || submitting);
-  const hasSecretField = spec.fields.some(({ field }) => Boolean(field.sensitive));
   const serverErrors = record.feedback?.errors ?? {};
   const serverToast = record.feedback?.toast?.content;
   const unavailableText = record.feedback?.unavailable || (spec.outcome === "expired" ? spec.resultSummary : undefined);
@@ -611,31 +622,18 @@ export function AppInstallCard({
         </span>
       </div>
 
-      {spec.description ? <div className="qs">{spec.description}</div> : null}
-
       <div className="hc-elements">
-        {spec.reason && spec.reason !== spec.description ? (
-          <div className="aac-reason-line">{spec.reason}</div>
-        ) : null}
-
-        {!spec.official ? (
-          <div className="aac-third-party-note">
-            <Icon name="alert" size={14} />
-            <span>{t("第三方应用会以 Hob 的权限运行，可读写这台机器上 Hob 能读的文件。")}</span>
-          </div>
-        ) : null}
-
         {spec.fields.length > 0 ? (
-          <div className="hc-form">
+          <div className="hc-form" {...hintEvents}>
             {spec.fields.map(({ key, field }) => (
               <CardConfigField
                 key={key}
+                hinted={hintedKey === key}
                 idPrefix={record.id}
                 envKey={key}
                 field={field}
                 value={values[key] ?? (field.sensitive ? "" : field.default ?? "")}
                 mode="install"
-                showKeyInHint={false}
                 disabled={busy || readOnly}
                 error={(showValidation ? localFieldErrors[key] : undefined) ?? serverErrors[key]}
                 onChange={(next) => {
@@ -647,61 +645,26 @@ export function AppInstallCard({
           </div>
         ) : null}
 
-        <Disclosure
-          className="hc-collapse aac-details"
-          label={t("会运行什么")}
-          open={detailsOpen}
-          onToggle={() => setDetailsOpen((v) => !v)}
-        >
-          <div className="hc-collapse-body aac-detail-list">
-            <div className="aac-detail-row">
-              <span className="aac-detail-k">{t("来源")}</span>
-              <span className="aac-detail-v">
-                <span>{spec.official ? t("官方仓库") : spec.sourceName}</span>
-                {spec.sourceSubtitle || spec.sourceUrl ? (
-                  <span className="aac-detail-sub">{spec.sourceSubtitle || spec.sourceUrl}</span>
-                ) : null}
-              </span>
-            </div>
-            <div className="aac-detail-row">
-              <span className="aac-detail-k">{t("安装到")}</span>
-              <span className="aac-detail-v">{assistant?.name ?? spec.assistantName}</span>
-            </div>
-            {spec.setup ? (
-              <div className="aac-detail-row">
-                <span className="aac-detail-k">{t("准备命令")}</span>
-                <span className="aac-detail-v"><code className="aac-cmd">{spec.setup}</code></span>
-              </div>
-            ) : null}
-            <div className="aac-detail-row">
-              <span className="aac-detail-k">{t("启动命令")}</span>
-              <span className="aac-detail-v">
-                {spec.run ? <code className="aac-cmd">{spec.run}</code> : t("静态网页")}
-              </span>
-            </div>
-            {spec.fields.length > 0 ? (
-              <div className="aac-detail-row">
-                <span className="aac-detail-k">{t("环境变量")}</span>
-                <span className="aac-detail-v aac-detail-keys">{spec.fields.map((f) => f.key).join(" · ")}</span>
-              </div>
-            ) : null}
-          </div>
-        </Disclosure>
+        <label className="aac-check-inline">
+          <input type="checkbox" checked={startAfter} disabled={busy || readOnly} onChange={(e) => setStartAfter(e.target.checked)} />
+          <span>{t("安装后启动")}</span>
+        </label>
 
-        <div className="aac-meta-row">
-          <label className="aac-check-inline">
-            <input
-              type="checkbox"
-              checked={startAfter}
-              disabled={busy || readOnly}
-              onChange={(e) => setStartAfter(e.target.checked)}
-            />
-            <span>{t("装完就启动")}</span>
-          </label>
-          {hasSecretField ? (
-            <span className="aac-secret-note">{t("敏感项仅存本机，助手看不到")}</span>
+        <Details fields={spec.fields}>
+          {spec.description || spec.reason ? (
+            <DetailRow label={t("用途")}>
+              {spec.description ? <span>{spec.description}</span> : null}
+              {spec.reason && spec.reason !== spec.description ? <span>{spec.reason}</span> : null}
+            </DetailRow>
           ) : null}
-        </div>
+          <DetailRow label={t("来源")}>
+            <span>{spec.official ? t("官方仓库") : spec.sourceName}</span>
+            {spec.sourceSubtitle || spec.sourceUrl ? <span className="aac-detail-sub">{spec.sourceSubtitle || spec.sourceUrl}</span> : null}
+          </DetailRow>
+          <DetailRow label={t("安装到")}>{assistant?.name ?? spec.assistantName}</DetailRow>
+          {spec.setup ? <DetailRow label={t("准备命令")}><code className="aac-cmd">{spec.setup}</code></DetailRow> : null}
+          <DetailRow label={t("启动命令")}>{spec.run ? <code className="aac-cmd">{spec.run}</code> : t("静态网页")}</DetailRow>
+        </Details>
 
         {(localError || serverToast) ? (
           <div className="hc-error" role="alert">
@@ -709,6 +672,8 @@ export function AppInstallCard({
             <span>{localError ?? serverToast}</span>
           </div>
         ) : null}
+
+        {spec.official ? null : <p className="aac-risk">{t("应用以 Hob 的权限运行，可读写 Hob 有权访问的文件。")}</p>}
 
         <div className="hc-actions">
           <button
@@ -769,6 +734,7 @@ export function AppEnvCard({
   const [startAfterSave, setStartAfterSave] = useState<boolean>(spec.defaultStartAfterSave);
   const [showValidation, setShowValidation] = useState(false);
   const [focusErrorTick, setFocusErrorTick] = useState(0);
+  const [hintedKey, hintEvents] = useHintedField();
   const [localError, setLocalError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState<"save" | "cancel" | null>(null);
   const envCardRef = useRef<HTMLDivElement>(null);
@@ -792,7 +758,6 @@ export function AppEnvCard({
   const isDone = record.status !== "open";
   const isDisabledCard = isDone && (spec.outcome === "cancelled" || spec.outcome === "expired");
   const busy = Boolean(record.processing || submitting);
-  const hasSecretField = spec.fields.some((item) => Boolean(item.field.sensitive));
   const serverErrors = record.feedback?.errors ?? {};
   const serverToast = record.feedback?.toast?.content;
   const unavailableText = record.feedback?.unavailable || (spec.outcome === "expired" ? spec.resultSummary : undefined);
@@ -983,16 +948,15 @@ export function AppEnvCard({
         </span>
       </div>
 
-      {spec.reason ? <div className="qs">{spec.reason}</div> : null}
-
       <div className="hc-elements">
-        <div className="hc-form">
+        <div className="hc-form" {...hintEvents}>
           {spec.fields.map((item) => {
             const isCleared = cleared.has(item.key);
             const isCustom = item.kind === "custom";
             return (
               <CardConfigField
                 key={item.key}
+                hinted={hintedKey === item.key}
                 idPrefix={record.id}
                 envKey={item.key}
                 field={item.field}
@@ -1020,8 +984,6 @@ export function AppEnvCard({
                     ? { clear: t("删除"), undo: t("取消删除"), pending: t("保存后删除") }
                     : undefined
                 }
-                showKeyInHint
-                extraNote={item.upgradingFromPlain ? t("保存后将转为加密保存并替换原明文值") : undefined}
                 mode="edit"
                 disabled={busy || readOnly}
                 error={(showValidation ? localFieldErrors[item.key] : undefined) ?? serverErrors[item.key]}
@@ -1041,24 +1003,16 @@ export function AppEnvCard({
           })}
         </div>
 
-        {!liveRunning || hasSecretField ? (
-          <div className="aac-meta-row">
-            {!liveRunning ? (
-              <label className="aac-check-inline">
-                <input
-                  type="checkbox"
-                  checked={startAfterSave}
-                  disabled={busy || readOnly}
-                  onChange={(e) => setStartAfterSave(e.target.checked)}
-                />
-                <span>{t("保存后启动")}</span>
-              </label>
-            ) : null}
-            {hasSecretField ? (
-              <span className="aac-secret-note">{t("敏感项仅存本机，助手看不到")}</span>
-            ) : null}
-          </div>
+        {!liveRunning ? (
+          <label className="aac-check-inline">
+            <input type="checkbox" checked={startAfterSave} disabled={busy || readOnly} onChange={(e) => setStartAfterSave(e.target.checked)} />
+            <span>{t("保存后启动")}</span>
+          </label>
         ) : null}
+
+        <Details fields={spec.fields.map((item) => ({ key: item.key, field: item.field, ...(item.upgradingFromPlain ? { note: t("保存后将转为加密保存并替换原明文值") } : {}) }))}>
+          {spec.reason ? <DetailRow label={t("用途")}>{spec.reason}</DetailRow> : null}
+        </Details>
 
         {(localError || serverToast) ? (
           <div className="hc-error" role="alert">

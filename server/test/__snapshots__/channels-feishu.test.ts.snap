@@ -1,0 +1,239 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`一问一答：正文是富文本，特殊符号不会变成格式，表格和图片放在它原来的位置；等的时候贴一个打字的表情，回了就拿掉 1`] = `
+"### 结论
+
+**周六**去，见[天气](https://a.example/w)，3&#42;4&#60;5 &#38; \`a*b\`。
+
+1. 带伞
+2. 带水
+
+![](img_1)
+
+> 早点出门
+
+\`\`\`sh
+echo "*"
+\`\`\`
+
+&#60;at id=all>&#60;/at>"
+`;
+
+exports[`卡片：表单一次填完交上来，漏填弹提示，原消息换成结果；提示过了时限就发一条 1`] = `
+{
+  "body": {
+    "elements": [
+      {
+        "content": "### 订座
+
+靠窗",
+        "tag": "markdown",
+      },
+      {
+        "elements": [
+          {
+            "content": "**名字** <font color='red'>&#42;</font>",
+            "tag": "markdown",
+          },
+          {
+            "default_value": "",
+            "max_length": 1000,
+            "name": "f_who",
+            "placeholder": {
+              "content": "请输入",
+              "tag": "plain_text",
+            },
+            "tag": "input",
+            "width": "fill",
+          },
+          {
+            "content": "**哪天**",
+            "tag": "markdown",
+          },
+          {
+            "name": "f_day",
+            "placeholder": {
+              "content": "选择日期",
+              "tag": "plain_text",
+            },
+            "tag": "date_picker",
+            "width": "fill",
+          },
+          {
+            "content": "**位置**",
+            "tag": "markdown",
+          },
+          {
+            "initial_index": 0,
+            "name": "f_seat",
+            "options": [
+              {
+                "text": {
+                  "content": "窗边",
+                  "tag": "plain_text",
+                },
+                "value": "窗边",
+              },
+              {
+                "text": {
+                  "content": "里间",
+                  "tag": "plain_text",
+                },
+                "value": "里间",
+              },
+              {
+                "text": {
+                  "content": "自己写",
+                  "tag": "plain_text",
+                },
+                "value": "__custom__",
+              },
+            ],
+            "placeholder": {
+              "content": "请选择",
+              "tag": "plain_text",
+            },
+            "tag": "select_static",
+            "width": "fill",
+          },
+          {
+            "name": "f_seat__custom",
+            "placeholder": {
+              "content": "选择「自己写」时，请在此输入",
+              "tag": "plain_text",
+            },
+            "tag": "input",
+            "width": "fill",
+          },
+          {
+            "content": "**另外要**",
+            "tag": "markdown",
+          },
+          {
+            "name": "f_more",
+            "options": [
+              {
+                "text": {
+                  "content": "蜡烛",
+                  "tag": "plain_text",
+                },
+                "value": "蜡烛",
+              },
+              {
+                "text": {
+                  "content": "插座",
+                  "tag": "plain_text",
+                },
+                "value": "插座",
+              },
+            ],
+            "placeholder": {
+              "content": "可多选",
+              "tag": "plain_text",
+            },
+            "selected_values": [],
+            "tag": "multi_select_static",
+            "width": "fill",
+          },
+          {
+            "checked": false,
+            "name": "f_kid",
+            "tag": "checker",
+            "text": {
+              "content": "有孩子",
+              "tag": "plain_text",
+            },
+          },
+          {
+            "columns": [
+              {
+                "elements": [
+                  {
+                    "behaviors": [
+                      {
+                        "type": "callback",
+                        "value": {
+                          "token": "c-1.a0",
+                        },
+                      },
+                    ],
+                    "form_action_type": "submit",
+                    "name": "c-1.a0",
+                    "tag": "button",
+                    "text": {
+                      "content": "就订这个",
+                      "tag": "plain_text",
+                    },
+                    "type": "danger",
+                  },
+                ],
+                "tag": "column",
+                "width": "auto",
+              },
+            ],
+            "flex_mode": "flow",
+            "tag": "column_set",
+          },
+        ],
+        "name": "form",
+        "tag": "form",
+      },
+      {
+        "columns": [
+          {
+            "elements": [
+              {
+                "behaviors": [
+                  {
+                    "default_url": "https://a.example/menu",
+                    "type": "open_url",
+                  },
+                ],
+                "tag": "button",
+                "text": {
+                  "content": "看菜单",
+                  "tag": "plain_text",
+                },
+                "type": "default",
+              },
+            ],
+            "tag": "column",
+            "width": "auto",
+          },
+        ],
+        "flex_mode": "flow",
+        "tag": "column_set",
+      },
+    ],
+  },
+  "config": {
+    "summary": {
+      "content": "订座 靠窗 名字： 哪天： 位置： 另外要： ☐ 有孩子",
+    },
+  },
+  "schema": "2.0",
+}
+`;
+
+exports[`每张示例卡都放得下，不丢内容，表单填完能交上去 1`] = `
+{
+  "buttons": 8,
+  "native": 88,
+  "none": 190,
+}
+`;
+
+exports[`自己填的应用还没发布：先接上，好去飞书后台选长连接；发布以后问得到机器人是谁，群里点名才认得 1`] = `
+"1. 打开[飞书开放平台](https://open.feishu.cn/app)，点击「创建企业自建应用」。应用的名称和图标即机器人的名称和头像。
+2. 进入「添加应用能力」，添加「机器人」。
+3. 进入「权限管理」，点击「批量导入/导出权限」，粘贴以下全部内容，然后点击「申请开通」：
+
+   \`\`\`json
+   {"scopes":{"tenant":["cardkit:card:write","im:message","im:message.p2p_msg:readonly","im:message.group_at_msg:readonly","im:message.group_msg","im:resource","im:chat"],"user":[]}}
+   \`\`\`
+
+4. 进入「凭证与基础信息」，将 App ID 和 App Secret 填写到下方，点击「下一步」。
+5. Hob 显示「在线」后，返回飞书并进入「事件与回调」。在「事件配置」中选择「使用长连接接收事件」并保存，添加事件「接收消息」（im.message.receive_v1）；在「回调配置」中同样选择长连接并保存，添加「卡片回传交互」（card.action.trigger）。
+6. 进入「版本管理与发布」，点击「创建版本」，确认可用范围包含本人，然后发布。如需审批，请等待管理员通过。
+7. 在飞书中搜索该机器人，通过私聊发送 Hob 显示的配对码。"
+`;

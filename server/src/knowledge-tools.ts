@@ -48,7 +48,7 @@ export function searchKnowledgeTool(runtime: HobRuntime, assistantId: string): T
         const bound = await boundKnowledge(runtime, assistantId);
         const selected = bound.find((collection) => collection.name === params.collection);
         const results = await runtime.knowledge.search(params.query, selected ? [selected.id] : bound.map((collection) => collection.id), { limit: 6 });
-        const prefix = runtime.settings.settings.knowledge?.embedding.source === "openai" ? "" : "（只按关键词查）\n";
+        const prefix = (runtime.settings.settings.knowledge?.embedding.source ?? "off") !== "off" ? "" : "（只按关键词查）\n";
         const intro = `${KNOWLEDGE_INTRO}\n`;
         const formatted = formatKnowledge(results, 6000 - [...prefix, ...intro].length);
         return { content: [{ type: "text", text: prefix + (formatted ? intro + formatted : "知识库里没有找到相关内容。") }], details: undefined };

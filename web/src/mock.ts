@@ -1,7 +1,12 @@
 // 浏览器内的假后端：只有 URL 带 ?mock=1 时才会用它。数据照 docs/design/v2 的 6 张效果图。
 import { appUrl } from "./base-url.ts";
+import { mockChannels } from "./mock-channels.ts";
+import { demoAddresses, demoCommandsFor, mockComputers } from "./mock-computers.ts";
+import { setupCardsDemo } from "./mock-setup.ts";
+import { mockMultiUser } from "./mock-multi-user.ts";
 import { addRunScene, isRunScene, RUN_SCENE_UI, type RunSceneId } from "./mock-run.ts";
 import { configuredBackgroundModels, mergeBackgroundModels } from "../../shared/background.ts";
+import { parseComputerPlace } from "../../shared/computers.ts";
 import { feedSettings } from "../../shared/feed.ts";
 import { proactiveSettings } from "../../shared/proactive.ts";
 import type {
@@ -17,6 +22,8 @@ import type {
   BackupView,
   Bootstrap,
   CleanupRunResult,
+  RemoteAccessMode,
+  RemoteAccessView,
   StorageStats,
   AvatarGenAttempt,
   AvatarGenCheck,
@@ -100,7 +107,7 @@ import agyCliIcon from "./mock-plugins/agy-cli.svg?url";
 import emailManifest from "./mock-plugins/email.json";
 import { defaultSearch } from "../../shared/search.ts";
 import { knowledgeGroup, type KnowledgeCollection, type KnowledgeEntry } from "../../shared/knowledge.ts";
-import type { PluginLoginView, PluginUpdate, PluginView } from "../../shared/types.ts";
+import type { PasswordInput, PasswordSecret, PasswordView, PluginLoginView, PluginUpdate, PluginView } from "../../shared/types.ts";
 import type { AssistantSkill } from "../../shared/skills.ts";
 import { ApiError, type DesktopScreenFileEntry, type FeedPost, type HobApi, type ItemsQuery } from "./api.ts";
 import type { WebhookAttempt, WebhookCredential, WebhookView } from "../../shared/webhooks.ts";
@@ -142,13 +149,15 @@ import { DEFAULT_APP_ICON, appIconTint, isAppIconPreset, isAppIconTint } from ".
 import { faceById } from "../../shared/faces.ts";
 import { parseSprite } from "../../shared/sprites.ts";
 import type { AvatarRole } from "../../shared/avatar-roles.ts";
+import { sharedName } from "../../shared/service.ts";
+import { demoMe } from "./account.ts";
 import { DOC_REPORT_CARD, GALLERY, galleryRecords } from "./mock-cards-gallery.ts";
 import { CARDS_V2_ENTRIES, cardsV2Records } from "./mock-cards-v2.ts";
 import { CHARTS_SCENES } from "./mock-cards-charts.ts";
 import { CARD_SHOWCASE_DATA, SHOWCASE_MODEL_LABELS, type ShowcaseModelKey } from "./mock-card-showcase.ts";
-import { demoAppConfigs, demoAppLog, demoApps, demoAppStats, demoAppUpdates, MOCK_APPS_BASE, MOCK_APPS_PORT, MOCK_HOST, mockSubdomainUrl } from "./mock-apps.ts";
+import { demoAppConfigs, demoAppLog, demoApps, demoComputerApps, demoAppStats, demoAppUpdates, MOCK_APPS_BASE, MOCK_APPS_PORT, MOCK_HOST, mockSubdomainUrl } from "./mock-apps.ts";
 
-const mockUpdate: UpdateCheck = { status: "available", latest: "1.34.0" };
+const mockUpdate: UpdateCheck = { status: "available", latest: "2.1.0" };
 
 /** 演示里「让模型写」会给每个助手选的标志物（现编，换不同领域）；主助手没有标志物，不走这里。 */
 const MOCK_LOOKS: Record<string, string> = {
@@ -225,6 +234,8 @@ export type SceneId = "cards-demo" | "cards-gallery" | "cards-gallery-dark" | "c
   | "charts-bars" | "charts-bars-dark" | "charts-timeline" | "charts-timeline-dark"
   | "charts-stat" | "charts-stat-dark" | "charts-stat-mixed"
   | "charts-edge-trend" | "charts-edge-bars" | "charts-edge-timeline"
+  // 宽内容：表格、图示按内容撑开，普通卡片和文字对齐
+  | "wide-cards" | "wide-cards-small"
   // 416：卡片三种状态演示（问题卡、快捷提问、活卡片）
   | "card-states" | "card-states-dark"
   | "choice-kinds" | "choice-kinds-dark"
@@ -235,6 +246,10 @@ export type SceneId = "cards-demo" | "cards-gallery" | "cards-gallery-dark" | "c
   | "card-showcase-qwen" | "card-showcase-qwen-dark"
   | "app-env-demo"
   | "app-market-env-cards" | "app-market-env-cards-dark"
+  // 任务卡、转交卡的各种状态放在一起
+  | "job-cards"
+  // 主助手帮忙接电脑（&card=user / waiting / expired / done / confirm / remove）
+  | "setup-cards"
   // 466：Mermaid 图示卡片与查看器演示（浅色、深色）
   | "mermaid" | "mermaid-dark"
   | "group-delegation" | "group-delegation-dark"
@@ -245,7 +260,8 @@ export type SceneId = "cards-demo" | "cards-gallery" | "cards-gallery-dark" | "c
   // 489：上下文进度条和正在压缩的样子（主会话、任务；浅色/深色）
   | "turn-compact" | "turn-compact-dark" | "job-compact" | "job-compact-dark"
   // 473：SIU 0.4.3 混合图标名条目卡（已知、新增、别名、未知圆点占位）
-  | "card-icons";
+  | "card-icons"
+  | "channels-list" | "channels-bound" | "channels-follow" | "channels-unbound" | "channels-group" | "channels-via";
 
 /** 每个截图场景对应的界面状态（选中哪个助手或群、右栏开什么）。 */
 export const SCENE_UI: Record<
@@ -269,6 +285,8 @@ export const SCENE_UI: Record<
   "share-edge-many": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
   "share-edge-long": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
   "share-edge-dominant": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "wide-cards": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "wide-cards-small": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
   "charts-calc": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
   "charts-survey": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
   "charts-pack": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
@@ -336,6 +354,8 @@ export const SCENE_UI: Record<
   "readme-assistant": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "chat" },
   "readme-apps": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
   "app-env-demo": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "list" },
+  "job-cards": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "setup-cards": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
   "app-market-env-cards": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
   "app-market-env-cards-dark": { sel: "hob", panel: "now", collapsed: true, dark: true, mobile: "chat" },
   mermaid: { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
@@ -439,6 +459,13 @@ export const SCENE_UI: Record<
   "assistant-topics-settings": { sel: "planner", tsel: null, sideHome: false, panel: "assistant", collapsed: false, dark: false, mobile: "chat" },
   "assistant-topics-single-settings": { sel: "house", tsel: null, sideHome: true, panel: "assistant", collapsed: false, dark: false, mobile: "chat" },
   "assistant-topics-draft": { sel: "hob", tsel: null, sideHome: true, panel: "now", collapsed: false, dark: false, mobile: "chat" },
+  // 聊天渠道：设置页、右栏三种状态、左栏和消息上的图标（设置页再加 channelLine=<线路 id> 或 channelAdd=<平台 id>）
+  "channels-list": { sel: "planner", tsel: null, sideHome: true, panel: "now", collapsed: false, dark: false, mobile: "list" },
+  "channels-bound": { sel: "planner", tsel: null, sideHome: false, panel: "now", collapsed: false, dark: false, mobile: "chat" },
+  "channels-follow": { sel: "planner", tsel: "tp-move", sideHome: false, panel: "now", collapsed: false, dark: false, mobile: "chat" },
+  "channels-unbound": { sel: "house", tsel: null, sideHome: true, panel: "now", collapsed: false, dark: false, mobile: "chat" },
+  "channels-group": { sel: null, gsel: "g-home", panel: "now", collapsed: false, dark: false, mobile: "chat" },
+  "channels-via": { sel: "planner", tsel: null, sideHome: false, panel: "now", collapsed: true, dark: false, mobile: "chat" },
   // 票 293：动物系列下的画廊、首页、群对话和手机首页
   "avatar-gallery": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "chat" },
   "avatar-gallery-dark": { sel: "hob", panel: "now", collapsed: false, dark: true, mobile: "chat" },
@@ -674,12 +701,21 @@ function storeCardValues(scene: SceneId, cardId: string, values: Record<string, 
 }
 
 /** 消耗页的假数据：四个模型、三个助手（一个有归档），一年的用量；工作日多、周末少，最近几个月用得更多。 */
+/** 多用户里的普通用户：自己什么都没配，模型是管理员给的 */
+const GIVEN = demoMe.role === "member";
+/** &models=none：服务方的模型一个都用不了 */
+const NO_MODELS = typeof location !== "undefined" && new URLSearchParams(location.search).get("models") === "none";
+const givenModels = () => (NO_MODELS ? [] : MOCK_MODELS.models);
+const given = (ref: string): string => (GIVEN ? `hob-shared/shared/${ref.split("/").at(-1)}` : ref);
+
 const USAGE_MODELS: { id: string; provider: string; input: number; output: number; cache: number; weight: number; price: TokenPrice }[] = [
   { id: "claude-sonnet-4-5", provider: "anthropic", input: 3200, output: 350, cache: 0.68, weight: 1, price: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 } },
   { id: "gpt-5", provider: "openai", input: 2900, output: 320, cache: 0.55, weight: 0.62, price: { input: 1.25, output: 10, cacheRead: 0.125, cacheWrite: 0 } },
   { id: "deepseek-chat", provider: "deepseek", input: 2100, output: 260, cache: 0.71, weight: 0.3, price: { input: 0.28, output: 0.42, cacheRead: 0.028, cacheWrite: 0 } },
   { id: "glm-4.6", provider: "zhipuai", input: 1300, output: 150, cache: 0.4, weight: 0.12, price: { input: 0.6, output: 2.2, cacheRead: 0.11, cacheWrite: 0 } },
 ];
+
+if (GIVEN) for (const model of USAGE_MODELS) Object.assign(model, { id: `shared/${model.id}`, provider: "hob-shared" });
 
 const USAGE_ASSISTANTS: (UsageAssistant & { weight: number; chat: number })[] = [
   { id: "hob", name: "Hob", archived: false, weight: 0.55, chat: 0.61 },
@@ -760,8 +796,8 @@ function mockUsageRows(timezone: string): { rows: UsageRow[]; assistants: UsageA
   return { rows, assistants: USAGE_ASSISTANTS.map(({ id, name, archived }) => ({ id, name, archived })) };
 }
 
-/** 演示模式里的云桌面状态，地址栏 ?desktop=none（缺省）/ ready / deployed / failed，或 ?mock_desktop=multi/keep/keep-legacy/env/legacy/locale-only/proxy-only。 */
-type DesktopScene = "none" | "ready" | "deployed" | "failed";
+/** 演示模式里的云桌面状态，地址栏 ?desktop=none（缺省）/ ready / deployed / failed / managed（服务器给开的，再加 desktop_state=off/open/full/full-disk），或 ?mock_desktop=multi/keep/keep-legacy/env/legacy/locale-only/proxy-only。 */
+type DesktopScene = "none" | "ready" | "deployed" | "failed" | "managed";
 type DesktopMockMode = "" | "multi" | "keep" | "keep-legacy" | "env" | "legacy" | "locale-only" | "proxy-only";
 
 export function desktopMockMode(): DesktopMockMode {
@@ -780,7 +816,7 @@ function desktopMockLoginScreens(): boolean {
 
 export function desktopMockScene(): DesktopScene {
   const value = new URLSearchParams(globalThis.location?.search ?? "").get("desktop");
-  if (value === "ready" || value === "deployed" || value === "failed") return value;
+  if (value === "ready" || value === "deployed" || value === "failed" || value === "managed") return value;
   if (desktopMockMode() !== "" || desktopMockLoginScreens()) return "ready";
   return "none";
 }
@@ -813,7 +849,7 @@ export function desktopMockKeepDelayMs(): number {
 }
 
 const DESKTOP_HEALTH = {
-  version: "1.33.0",
+  version: "2.0.0",
   display: { width: 1280, height: 800 },
   screens: [{ id: "hob", running: true, browserRunning: true, viewers: 0, lastActiveAt: null }],
   maxScreens: 6,
@@ -864,7 +900,7 @@ export function initialMockDesktopScreens(): DesktopScreensView {
         ? ["screen-delete", "screen-isolation", "screen-ephemeral", "screen-files", "screen-locale"]
         : mode === "proxy-only"
           ? ["screen-delete", "screen-isolation", "screen-ephemeral", "screen-files", "screen-proxy"]
-          : ["screen-delete", "screen-isolation", "screen-ephemeral", "screen-files", "screen-proxy", "screen-default-proxy", "screen-locale", "screen-keep-running"];
+          : ["screen-delete", "screen-isolation", "screen-ephemeral", "screen-promote", "screen-files", "screen-proxy", "screen-default-proxy", "screen-locale", "screen-keep-running"];
     return {
       screens: [
         { id: "hob", running: true, browserRunning: true, viewers: 0, lastActiveAt: null },
@@ -1002,7 +1038,7 @@ export function initialMockDesktopScreens(): DesktopScreensView {
       },
       connected: scene !== "failed",
       maxScreens: 6,
-      capabilities: ["screen-delete", "screen-isolation", "screen-ephemeral", "screen-files", "screen-keep-running"],
+      capabilities: ["screen-delete", "screen-isolation", "screen-ephemeral", "screen-promote", "screen-files", "screen-keep-running"],
     };
   }
   if (mode === "keep-legacy") {
@@ -1085,6 +1121,13 @@ const DESKTOP_VIEWS: Record<DesktopScene, DesktopView> = {
   ready: { revision: 1, url: "http://127.0.0.1:30196", enabled: true, deployed: false, tokenConfigured: true, version: "1.29.0", needsUpdate: true },
   deployed: { revision: 1, url: "http://desktop:6080", enabled: true, deployed: true, tokenConfigured: true, version: "1.29.0", needsUpdate: true },
   failed: { revision: 1, url: "http://127.0.0.1:30196", enabled: true, deployed: false, tokenConfigured: true, version: "1.29.0", needsUpdate: true },
+  managed: { revision: 1, url: "", enabled: true, deployed: false, tokenConfigured: true, managed: { allowed: true, open: false, starting: false, used: 0, max: 3 } },
+};
+const DESKTOP_STATES: Record<string, Partial<DesktopView>> = {
+  off: { enabled: false },
+  open: { managed: { allowed: true, open: true, used: 1, max: 3 } },
+  full: { managed: { allowed: true, open: false, used: 3, max: 3 } },
+  "full-disk": { managed: { allowed: true, open: false, used: 0, max: 3, reason: "服务器磁盘空间不足，写入量最大的云桌面已停止。请删除不需要的文件后继续。" } },
 };
 
 interface Db {
@@ -1967,6 +2010,21 @@ cp now.txt "$seen"`,
     },
   ];
 
+  if (new URLSearchParams(globalThis.location?.search).has("computers")) {
+    routines.unshift({
+      id: "r-new-chapter",
+      assistantId: "hob",
+      name: L("今天写了没有", "Written anything today"),
+      instruction: L("今天没有新写的章节就提醒我一句。", "Remind me when no chapter was written today."),
+      schedules: ["0 22 * * *"],
+      active: true,
+      createdAt: at(4, 20, 10),
+      runs: [],
+      check: { then: "notify", computer: "macbook", script: "find ~/Documents/draft -name '*.md' -newermt 'today 0:00' | grep -q . || echo '今天还没有新写的章节'" },
+      checks: { total: 4, hits: 1, lastAt: at(1, 22, 0), away: L("电脑「MacBook」离线，本次没有检查。", "MacBook is offline, so this check was skipped.") },
+    });
+  }
+
   if (scene === "proactive-routines") {
     routines.push({
       id: "r-followup",
@@ -2603,7 +2661,7 @@ cp now.txt "$seen"`,
     const candidate = (provider: string, providerName: string, id: string, username: string, folder?: string) => ({ provider, providerName, id, name: "Example 论坛", username, uris: ["https://forum.example.net"], ...(folder ? { folder } : {}) });
     const base = { assistantId: "hob", options: [{ key: "A" as const, label: "不允许" }, { key: "B" as const, label: "这次允许" }, { key: "C" as const, label: "这个网站以后都允许", always: true }], status: "pending" as const, source: "router" as const, createdAt: minsAgo(3) };
     approvals["ap-login-approve"] = { ...base, id: "ap-login-approve", title: "在 forum.example.net 登录", detail: "Hob 只用所选账号填写并提交登录。助手看不到密码或验证码。", login: { site: "Example 论坛", reason: "查看新私信", fillLogin: { host: "forum.example.net", scope: { methods: ["password", "totp"], autoSubmit: true }, state: "pending", candidates: [candidate("vault", "密码库", "v1", "lin@example.com"), { ...candidate("bitwarden", "Bitwarden", "b1", "reader@example.net", "读书账号"), hasTotp: true, capabilities: { canSecret: true, canSave: true, fillTotp: true, usePasskeys: false, supportsPasskeys: false } }] } } };
-    approvals["ap-login-entry"] = { ...base, id: "ap-login-entry", title: "在 wiki.example.org 登录", detail: "密码管理器里还没有这个网站的账号。在这里填一次，Hob 存进密码库再填进登录页，助手看不到。", options: [{ key: "A", label: "不登录" }, { key: "B", label: "保存并登录" }], login: { site: "Example 百科", reason: "查看收藏", entry: { host: "wiki.example.org", scope: { methods: ["password"], autoSubmit: true }, state: "pending", providers: [{ provider: "vault", providerName: "密码库" }, { provider: "bitwarden", providerName: "Bitwarden" }] } } };
+    approvals["ap-login-entry"] = { ...base, id: "ap-login-entry", title: "在 wiki.example.org 登录", detail: "密码管理器中没有此网站的账号。在此填写后，Hob 会保存到密码库并填入登录页，助手无法查看。", options: [{ key: "A", label: "不登录" }, { key: "B", label: "保存并登录" }], login: { site: "Example 百科", reason: "查看收藏", entry: { host: "wiki.example.org", scope: { methods: ["password"], autoSubmit: true }, state: "pending", providers: [{ provider: "vault", providerName: "密码库" }, { provider: "bitwarden", providerName: "Bitwarden" }] } } };
     approvals["ap-login-self"] = { ...base, id: "ap-login-self", title: "需要登录：chat.example.org", detail: "请扫码确认本次登录，完成后我会继续查看未读消息。", options: [{ key: "A", label: "已登录" }], recommended: "A", login: { site: "chat.example.org", reason: "请扫码确认本次登录，完成后我会继续查看未读消息。" } };
     approvals["ap-handoff-check"] = { ...base, id: "ap-handoff-check", title: "在浏览器打开", detail: "拖动滑块完成 shop.example.com 的验证", options: [{ key: "A", label: "已完成" }], recommended: "A", browserHandoff: { task: "拖动滑块完成 shop.example.com 的验证", url: "https://shop.example.com/verify" } };
     approvals["ap-handoff-done"] = { ...base, id: "ap-handoff-done", status: "answered", chosen: "A", answeredAt: minsAgo(3), title: "在浏览器打开", detail: "在 calendar.example.org 点「允许通知」", options: [{ key: "A", label: "已完成" }], recommended: "A", browserHandoff: { task: "在 calendar.example.org 点「允许通知」", url: "https://calendar.example.org" } };
@@ -2950,6 +3008,40 @@ cp now.txt "$seen"`,
     items.hob = [
       { kind: "user", id: "c-130-user", at: minsAgo(60), text: "看看任务卡现在的样子。" },
       ...cards.map((job, index): Item => ({ kind: "job", id: `c-130-${index}`, at: job.endedAt ?? job.createdAt, jobId: job.id })),
+    ];
+  }
+
+  const venueForm = ['<card title="布展时间">', '<choice name="slot" label="哪一天进场" options="周四上午|周四下午|周五上午" default="周四上午" required />', '<input name="note" label="补充" placeholder="例如需要几个人搬运" />', '<button primary submit>确定</button>', '<button>稍后再说</button>', "</card>"].join("\n");
+  if (scene === "job-cards") {
+    const hobEntry = assistants.find((a) => a.id === "hob");
+    if (hobEntry) { hobEntry.busy = false; hobEntry.activity = undefined; }
+    const job = (id: string, title: string, status: Job["status"], minutes: number, patch: Partial<Job> = {}): Job => ({
+      id, assistantId: "hob", title, instruction: title, status, createdAt: minsAgo(minutes + 6), startedAt: minsAgo(minutes + 6), ...(status === "running" || status === "waiting" ? {} : { endedAt: minsAgo(6), durationMs: minutes * 60_000 }),
+      stats: { reads: 3, commands: 2, edits: 0 }, activity: [], ...patch,
+    });
+    const list = [
+      job("t-card-done", "整理三月的展览场地报价", "done", 4),
+      job("t-card-failed", "下载去年的观众登记表", "failed", 2, { statusReason: "共享盘拒绝访问：这个账号没有「活动档案」文件夹的读取权限。" }),
+      job("t-card-run", "核对展品清单和运输保险", "running", 3, { activity: [{ at: minsAgo(1), verb: "读", text: "展品清单-终稿.xlsx" }] }),
+      job("t-card-wait", "把核对结果排成一页给策展人", "queued", 0, { after: ["t-card-run"], startedAt: undefined, endedAt: undefined, durationMs: undefined }),
+    ];
+    for (const entry of list) jobs[entry.id] = entry;
+    const handed: Delegation = { id: "dg-card", from: "hob", to: "page", text: "把展览介绍改到两百字以内", status: "running", createdAt: minsAgo(4), jobIds: [], approvalIds: [] } as unknown as Delegation;
+    delegations[handed.id] = handed;
+    const card = (entry: Job) => ({ kind: "job" as const, id: `item-${entry.id}`, at: minsAgo(5), jobId: entry.id });
+    items.hob = [
+      { kind: "user", id: "jc-user", at: minsAgo(12), text: "展览下周布展，场地报价、观众登记表、展品清单都帮我过一遍。" },
+      card(list[0]!), card(list[1]!),
+      asst("jc-mid", minsAgo(6), "场地报价整理好了，登记表没有权限下载，需要你在共享盘里开一下。清单还在核对，介绍文字交给写作助手改短。"),
+      card(list[2]!), card(list[3]!),
+      { kind: "delegation", id: "jc-dele", at: minsAgo(4), delegationId: handed.id },
+      { kind: "assistant", id: "jc-cards", at: minsAgo(2), cards: [null, "mock-job-form"], text: [
+        '<card title="场地报价" subtitle="三月 · 三家" badge="已核对" tone="success">',
+        '<stat label="最低" value="8,600 元" note="河畔展厅" tone="good" />', '<stat label="最高" value="13,200 元" note="旧厂房" />',
+        '<item icon="check" title="河畔展厅" sub="含灯光，可提前一天进场" badge="可订" tone="success" />',
+        '<item icon="clock" title="旧厂房" sub="周末档期待确认" badge="待回复" tone="warning" />',
+        "</card>", "", "河畔展厅最合适。布展时间需要你定一下。", "", venueForm,
+      ].join("\n") },
     ];
   }
 
@@ -3744,6 +3836,7 @@ cp now.txt "$seen"`,
   }
 
   const cards: Record<string, CardRecord> = {};
+  if (scene === "job-cards") cards["mock-job-form"] = { id: "mock-job-form", owner: { type: "assistant", assistantId: "hob" }, card: parseReply(venueForm).segments.find((s) => s.type === "card")!.card, status: "open", createdAt: new Date().toISOString() };
   if (scene === "image-viewer") {
     items.hob = [
       { kind: "user", id: "folio-music", at: minsAgo(4), text: "把不同主题的配图放在一起看看。", files: ["/mock/avatar-gen/music-1-pass.png"] },
@@ -3820,6 +3913,14 @@ cp now.txt "$seen"`,
       { kind: "assistant", id: "mock-card-assistant", at: minsAgo(2), text: assistantTexts[variant] ?? assistantTexts.plugin },
       ...(variant === "plugin-done" ? [{ kind: "card" as const, id: "mock-card-item", at: minsAgo(1), cardId: record.id }, { kind: "assistant" as const, id: "mock-card-after", at: minsAgo(1), text: "存好了：Example 论坛（lin@example.com），在 Bitwarden 的「论坛账号」文件夹里。" }] : [{ kind: "card" as const, id: "mock-card-item", at: minsAgo(1), cardId: record.id }]),
     ];
+  }
+
+  if (scene === "setup-cards") {
+    const hobEntry = assistants.find((a) => a.id === "hob");
+    if (hobEntry) { hobEntry.busy = false; hobEntry.activity = undefined; }
+    const demo = setupCardsDemo(new URLSearchParams(globalThis.location?.search ?? "").get("card") ?? "user");
+    cards[demo.card.id] = demo.card;
+    items.hob = demo.items;
   }
 
   if (scene === "app-market-env-cards" || scene === "app-market-env-cards-dark") {
@@ -4032,8 +4133,7 @@ cp now.txt "$seen"`,
           kind: "custom",
           key: "SLACK_WEBHOOK",
           title: "通知回调密钥",
-          description: "自定义敏感环境变量，将加密存入本机密钥库",
-          field: { type: "string", title: "通知回调密钥", description: "自定义敏感环境变量，将加密存入本机密钥库", required: true, sensitive: true },
+          field: { type: "string", title: "通知回调密钥", required: true, sensitive: true },
           configured: false,
         },
         {
@@ -5137,7 +5237,7 @@ cp now.txt "$seen"`,
       leaf: [],
     },
     assistantTopics: (() => {
-      if (!scene.startsWith("assistant-topics")) return [];
+      if (!scene.startsWith("assistant-topics") && !scene.startsWith("channels-")) return [];
       const planner: AssistantSummary = {
         id: "planner",
         name: L("日程统筹", "Schedule planner"),
@@ -5719,6 +5819,8 @@ export function createMock(scene: SceneId = "s1"): HobApi {
   // 票 326、333：演示的应用和动态（话题里的应用只在多话题场景里有，那边才有话题）
   // 337：首页空状态、纯空闲历史与仅动态场景不挂演示应用
   const appList = scene === "home-empty" || scene === "home-idle" || scene === "home-feed-only" ? [] : demoApps(at, minsAgo, scene, L);
+  const withComputers = new URLSearchParams(globalThis.location?.search).has("computers");
+  if (withComputers) appList.unshift(...demoComputerApps(at, L));
   /** 上传应用 zip 后的演示预览：和真后端同一个形状（票 490 截图用） */
   const mockAppUploadPreview = (filename: string): AppUploadPreview => ({
     id: "demo-upload",
@@ -5757,7 +5859,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     ["house", "stock", "把仓库里的货扫一遍记下来，月底和货架对一遍。", "做好了，不过应用端口没对外开放，现在从外面打不开；部署那边把 30149 映射出来就能用。"],
   ];
   // README 截图用的场景内容是挑过的，不往里加；卡片写法的演示（412）也只要卡片那一条回复
-  for (const [aid, appId, ask, reply] of scene.startsWith("readme") || scene.startsWith("cards-380-") || scene.startsWith("inline-cards") || scene.startsWith("share-") || scene.startsWith("charts-") || scene.startsWith("card-states") || scene.startsWith("card-showcase-") || scene.startsWith("app-market-env-cards") || scene === "mermaid" || scene === "mermaid-dark" || scene === "card-icons" || scene === "login-cards-screens" || scene === "image-viewer" || scene === "desktop-delete-card" ? [] : appTalk) {
+  for (const [aid, appId, ask, reply] of scene.startsWith("readme") || scene === "job-cards" || scene === "setup-cards" || scene.startsWith("cards-380-") || scene.startsWith("inline-cards") || scene.startsWith("share-") || scene.startsWith("charts-") || scene.startsWith("card-states") || scene.startsWith("card-showcase-") || scene.startsWith("app-market-env-cards") || scene === "mermaid" || scene === "mermaid-dark" || scene === "card-icons" || scene === "login-cards-screens" || scene === "image-viewer" || scene === "desktop-delete-card" ? [] : appTalk) {
     const app = appList.find((entry) => entry.id === appId);
     if (!app) continue;
     app.itemId = `app-card-${appId}`;
@@ -6032,7 +6134,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     { id: "gmail", version: "1.0.0", manifest: { name: "Gmail", description: "查找邮件、创建草稿并管理邮件。", mockIcon: gmailIcon, extensions: { "com.hob.plugins": { publisher: "Google", categories: ["communication"] } } }, installed: false },
     { id: "email", version: "1.0.0", manifest: { ...emailManifest, mockIcon: emailIcon }, installed: false },
     { id: "vault", version: "1.0.0", source: "builtin", sourceName: "Hob 自带", manifest: { name: "密码库", description: "Saves the usernames and passwords for your websites on this machine, encrypted. Assistants can see which logins you have and ask you to save new ones on a card, but never the passwords: when a site needs a login, Hob fills it into the page itself after you approve. The key is stored next to the vault in Hob's data folder, so anyone who can read that folder can read the vault.", extensions: { "com.hob.plugins": { publisher: "Hob", categories: ["productivity"] } } }, installed: false },
-    { id: "calendar", version: "1.0.0", manifest: { name: "日历", description: "查看和安排日程。", extensions: { "com.hob.plugins": { categories: ["productivity"] } } }, installed: false },
+    { id: "calendar", version: "1.0.0", manifest: { name: "日历", description: "查看和安排日程。", extensions: { "com.hob.plugins": { categories: ["productivity"], hooks: [{ event: "session.start", service: "calendar", tool: "today" }, { event: "tool.before", service: "calendar", tool: "check_conflict", match: ["calendar_create_event"] }] } } }, installed: false },
   ];
   const mockPluginModelOriginals = new Map<string, import("../../shared/types.ts").PluginProviderModelView>();
   /** 302 演示：给这套系列的一个头像画一张（直接算完成），定基准那一步不自动确认。画出来的是同一套小机器人（297 那套真生成的像素图）。 */
@@ -6089,6 +6191,12 @@ export function createMock(scene: SceneId = "s1"): HobApi {
   custom.services[0]!.status = "error";
   custom.services[0]!.error = "Error: connect ECONNREFUSED 127.0.0.1:7071";
   delete custom.services[0]!.oauth;
+  custom.hooks = [
+    { event: "turn.start", service: "custom-service", tool: "find_notes", lastError: { at: new Date(Date.now() - 12 * 60_000).toISOString(), reason: L("服务没有连上", "The service is not connected") } },
+    { event: "tool.before", service: "custom-service", tool: "check_command", match: ["bash", "write"], onError: "deny" },
+    { event: "turn.end", service: "custom-service", tool: "save_note" },
+    { event: "user.wait", service: "custom-service", tool: "notify" },
+  ];
   const email = makePlugin("email", "official");
   email.manifest = pluginCatalog[2]!.manifest;
   email.profiles = ["工作邮箱", "个人"].map((name, index) => ({ id: `email-profile-${index}`, name, config: Object.fromEntries(Object.entries(email.config).map(([key, field]) => [key, { ...field, ...(key === "EMAIL_ADDRESS" ? { value: index === 0 ? "work@corp.example" : "lin@qq.example" } : key === "EMAIL_PASSWORD" ? { configured: index === 0 } : {}) }])), missing: index === 0 ? [] : ["EMAIL_PASSWORD"] }));
@@ -6113,14 +6221,49 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     ["list_logins", "列出密码库里的登录，不返回密码。", true],
     ["save_login", "请用户把一个登录存进密码库。", false],
   ] as [string, string, boolean][]).map(([name, description, readOnlyHint]) => ({ name, toolName: `vault_${name}`, enabled: true, description, inputSchema: {}, annotations: { readOnlyHint: Boolean(readOnlyHint) } }));
-  const mockVaultLogins: PluginLoginView[] = scene === "vault-empty" ? [] : [
-    { id: "vault-forum", name: "Example 论坛", username: "lin@example.com", uris: ["https://forum.example.net/login"], folder: "论坛账号", hasPassword: true, hasTotp: true },
-    { id: "vault-photo", name: "摄影社区", username: "linphoto", uris: ["https://photo.example.org"], folder: "论坛账号", hasPassword: false, hasTotp: false, hasPasskey: true, rpIds: ["photo.example.org"] },
-    { id: "vault-books", name: "二手书市", username: "lin@example.com", uris: ["https://books.example.com"], folder: "论坛账号", hasPassword: true, hasTotp: false },
-    { id: "vault-shop", name: "Example 商城", username: "lin@example.com", uris: ["https://shop.example.com"], folder: "购物", hasPassword: true, hasTotp: false },
-    { id: "vault-water", name: "水电缴费", username: "13800000000", uris: ["https://pay.example.cn"], folder: "生活", hasPassword: true, hasTotp: false },
-    { id: "vault-router", name: "办公室路由器", username: "admin", uris: ["http://192.168.1.1"], folder: "网络", hasPassword: true, hasTotp: false },
+  const daysAgo = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
+  const mockVaultLogins: PasswordView[] = scene === "vault-empty" ? [] : [
+    {
+      id: "vault-forum",
+      name: "Example 论坛",
+      username: "lin@example.com",
+      uris: ["https://forum.example.net/login", "https://accounts.example.net"],
+      folder: "论坛账号",
+      hasPassword: true,
+      hasTotp: true,
+      hasPasskey: true,
+      rpIds: ["forum.example.net"],
+      createdAt: daysAgo(120),
+      updatedAt: daysAgo(3),
+    },
+    { id: "vault-photo", name: "摄影社区", username: "linphoto", uris: ["https://photo.example.org"], folder: "论坛账号", hasPassword: false, hasTotp: false, hasPasskey: true, rpIds: ["photo.example.org"], createdAt: daysAgo(90), updatedAt: daysAgo(12) },
+    { id: "vault-books", name: "二手书市", username: "lin@example.com", uris: ["https://books.example.com"], folder: "论坛账号", hasPassword: true, hasTotp: false, createdAt: daysAgo(75), updatedAt: daysAgo(40) },
+    { id: "vault-shop", name: "Example 商城", username: "lin@example.com", uris: ["https://shop.example.com"], folder: "购物", hasPassword: true, hasTotp: false, createdAt: daysAgo(60), updatedAt: daysAgo(18) },
+    { id: "vault-water", name: "水电缴费", username: "13800000000", uris: ["https://pay.example.cn"], folder: "生活", hasPassword: true, hasTotp: false, createdAt: daysAgo(150), updatedAt: daysAgo(25) },
+    { id: "vault-router", name: "办公室路由器", username: "admin", uris: ["http://192.168.1.1"], folder: "网络", hasPassword: true, hasTotp: false, createdAt: daysAgo(200), updatedAt: daysAgo(60) },
   ];
+  const mockVaultDeleted: PasswordView[] = scene === "vault-empty" ? [] : [
+    { id: "vault-old-blog", name: "旧技术博客", username: "lin@example.com", uris: ["https://blog.example.org"], folder: "论坛账号", hasPassword: true, hasTotp: false, createdAt: daysAgo(180), updatedAt: daysAgo(30), deletedAt: daysAgo(4) },
+    { id: "vault-old-cloud", name: "临时云盘", username: "archive@example.net", uris: ["https://storage.example.net"], folder: "网络", hasPassword: true, hasTotp: false, createdAt: daysAgo(110), updatedAt: daysAgo(45), deletedAt: daysAgo(24) },
+  ];
+  const mockVaultSecrets = new Map<string, Omit<PasswordSecret, "username">>(scene === "vault-empty" ? [] : [
+    ["vault-forum", {
+      password: "mock-vault-secret",
+      totp: "JBSWY3DPEHPK3PXP",
+      notes: "用于订阅每周技术摘要与私信通知。",
+      history: [
+        { password: "prev-forum-pass-2026", replacedAt: daysAgo(22) },
+        { password: "init-forum-pass-2025", replacedAt: daysAgo(95) },
+      ],
+    }],
+    ["vault-photo", { password: "", history: [] }],
+    ["vault-books", { password: "books-example-pass", history: [] }],
+    ["vault-shop", { password: "shop-example-pass", notes: "默认收货地址已设好。", history: [] }],
+    ["vault-water", { password: "water-example-pass", history: [] }],
+    ["vault-router", { password: "router-example-pass", history: [] }],
+    ["vault-old-blog", { password: "old-blog-pass", history: [] }],
+    ["vault-old-cloud", { password: "old-cloud-pass", history: [] }],
+  ]);
   const mockVaultTotps = new Map<string, string>(scene === "vault-empty" ? [] : [["vault-forum", "JBSWY3DPEHPK3PXP"]]);
   // 399：一个外部凭据插件（Bitwarden），和自带密码库一样有「代填两步验证码」开关（这里演示打开的样子）；400：两个都声明了能存取通行密钥，有「使用通行密钥」开关
   const bitwarden: PluginView = {
@@ -7089,6 +7232,14 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     group.busy = ["dev"];
     for (let i = 0; i < 5; i++) { const id = `owns-job-${i}`; db.jobs[id] = { ...example, id, groupId: i % 2 ? topic.id : group.id, assistantId: i === 0 ? "dev" : group.members[i % group.members.length]!, title: ["整理资料", "确定实现方案", "完成开发", "跑测试", "确认发布准备"][i]!, status: i === 0 ? "running" : "done", createdAt: at(0, 9, i * 5), startedAt: at(0, 9, i * 5), endedAt: i === 0 ? undefined : at(0, 9, i * 5 + 4), durationMs: i === 0 ? undefined : 240000, activity: [] }; }
   }
+  if (GIVEN) {
+    const settings = db.settings.settings;
+    settings.providers = [];
+    settings.image = { source: "given" };
+    settings.knowledge = { embedding: { source: "given", model: "demo" } };
+    settings.search = defaultSearch();
+    settings.models = { ...settings.models, roster: givenModels().map(({ ref }) => ({ ref: given(ref), note: "" })), conversation: { ref: NO_MODELS ? "" : given("faux/fast"), thinking: "off" }, work: { ref: given("faux/smart"), thinking: "high" } };
+  }
   if (scene === "topic-panel") {
     const longClaude = "anthropic/claude-sonnet-4-6-20260901-enterprise-preview";
     const longCodex = "openai/gpt-5.3-codex-high-throughput-20261015";
@@ -7416,6 +7567,37 @@ export function createMock(scene: SceneId = "s1"): HobApi {
   ];
   const listeners = new Set<(ev: HobEvent) => void>();
   const emit = (ev: HobEvent) => listeners.forEach((l) => l(ev));
+  const channelMock = mockChannels({ db, emit, L, scene });
+  const computerMock = mockComputers(emit, withComputers);
+  const remotePreset = new URLSearchParams(globalThis.location?.search ?? "").get("remote") ?? "ready";
+  const remoteDemoUrl = "https://hob-box.tail9a21.ts.net";
+  let remoteState: RemoteAccessView = remotePreset === "on"
+    ? { state: "ready", mode: "serve", url: remoteDemoUrl }
+    : remotePreset === "funnel"
+      ? { state: "ready", mode: "funnel", url: remoteDemoUrl }
+      : remotePreset === "missing"
+        ? { state: "missing", mode: "off" }
+        : remotePreset === "offline"
+          ? { state: "offline", mode: "off" }
+          : remotePreset === "container"
+            ? {
+                state: "container",
+                mode: "off",
+                hostCommands: [
+                  "tailscale serve --bg --https=443 http://127.0.0.1:30148",
+                  "tailscale serve --bg --https=8443 http://127.0.0.1:30149",
+                ],
+              }
+            : remotePreset === "denied"
+              ? {
+                  state: "ready",
+                  mode: "off",
+                  problem: {
+                    text: L("当前系统用户没有权限修改 Tailscale 设置。", "The current system user doesn't have permission to change Tailscale settings."),
+                    command: "sudo tailscale set --operator=alice",
+                  },
+                }
+              : { state: "ready", mode: "off" };
   const assistant = (id: string) => db.assistants.find((a) => a.id === id);
   /** 把标志物写在头像上（演示）：自定义头像原地改，预设头像新建一个自定义头像再指过去。改了返回 true。 */
   const writeEmblem = (a: AssistantSummary, emblem: string | undefined, by: "user" | "model" = "user"): boolean => {
@@ -7442,9 +7624,9 @@ export function createMock(scene: SceneId = "s1"): HobApi {
   };
   /** 模拟模式里的记忆设置：没配 Lore 时缺省本地记忆。 */
   const keys = new Set<string>(["anthropic", "my-proxy"]);
-  let desktop = clone(DESKTOP_VIEWS[desktopMockScene()]);
+  let desktop: DesktopView = { ...clone(DESKTOP_VIEWS[desktopMockScene()]), ...DESKTOP_STATES[new URLSearchParams(globalThis.location?.search ?? "").get("desktop_state") ?? ""] };
   if (desktopMockScene() !== "none" && !desktopMockUpdate()) {
-    desktop = { ...desktop, version: "1.33.0", needsUpdate: false };
+    desktop = { ...desktop, version: "2.0.0", needsUpdate: false };
   }
 
   if (desktopMockMode() === "env" || desktopMockMode() === "legacy" || desktopMockMode() === "locale-only" || desktopMockMode() === "proxy-only") {
@@ -7530,14 +7712,18 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       };
     }),
     ...(mockPluginProviderSummaries.length ? { pluginProviders: clone(mockPluginProviderSummaries) } : {}),
+    ...(GIVEN ? { given: { name: sharedName() } } : {}),
     builtin: clone(MOCK_BUILTIN),
     settings: clone(db.settings),
-    models: Object.fromEntries(
-      db.settings.settings.providers.map((provider) => [
-        provider.id,
-        mockThinking(provider, db.settings.settings.models.thinking),
-      ]),
-    ),
+    models: {
+      ...Object.fromEntries(
+        db.settings.settings.providers.map((provider) => [
+          provider.id,
+          mockThinking(provider, db.settings.settings.models.thinking),
+        ]),
+      ),
+      ...(GIVEN ? { "hob-shared": givenModels().map(({ ref, id, name, reasoning, input, contextWindow }) => ({ ref: given(ref), id: `shared/${id}`, name, reasoning, input, contextWindow, levels: [], custom: false })) } : {}),
+    },
   });
   const memory: MemoryConfig = {
     revision: db.settings.revision,
@@ -8166,10 +8352,11 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     patchKnowledgeEntry: async (id, patch) => { const e = entries.find((e) => e.id === id); if (!e) throw new ApiError(404, "文件不存在"); Object.assign(e, patch); emit({ type: "knowledge" }); return clone(e); },
     deleteKnowledgeEntry: async (id) => { entries = entries.filter((e) => e.id !== id); emit({ type: "knowledge" }); return { ok: true }; },
     uploadKnowledge: async (collection, files) => { const added = files.map((file, i): KnowledgeEntry => ({ id: `k-${Date.now()}-${i}`, origin: "upload", name: file.name, kind: "other", path: URL.createObjectURL(file), hash: `mock-${Date.now()}-${i}`, size: file.size, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), collections: [collection] })); entries.unshift(...added); emit({ type: "knowledge" }); return { entries: clone(added) }; },
-    me: async () => {},
+    me: async () => demoMe,
     login: async () => {},
     logout: async () => {},
     bootstrap: async () => ({
+      ...(scene.startsWith("channels-") ? { hasChannels: true as const } : {}),
       assistants: clone(db.assistants),
       assistantTopics: clone(db.assistantTopics),
       jobs: clone(Object.values(db.jobs)),
@@ -8200,7 +8387,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
           ? clone(mockPluginModels)
           : scene.startsWith("readme-")
             ? clone(MOCK_MODELS.models.slice(0, 2)).map((model, i) => ({ ...model, ref: i ? "anthropic/claude-sonnet" : "openai/gpt-5", name: i ? "Claude Sonnet" : "GPT-5" }))
-            : clone(MOCK_MODELS.models)),
+            : clone(GIVEN ? givenModels() : MOCK_MODELS.models).map((model) => (GIVEN ? { ...model, ref: given(model.ref), provider: "hob-shared", id: `shared/${model.id}`, note: model.reasoning ? "Long documents and careful work" : "Everyday chats and quick jobs" } : model))),
         ...clone(extraMockModels),
       ],
       roster: clone(db.settings.settings.models.roster),
@@ -8636,6 +8823,48 @@ export function createMock(scene: SceneId = "s1"): HobApi {
         effectiveTiming: !envChanged ? "immediate_metadata" : wasRunning ? "immediate_restarted" : "next_start",
       };
     },
+    promoteDesktopScreen: async (id, body) => {
+      if (!mockDesktopState.connected) {
+        throw new ApiError(409, "云桌面当前未连接，请稍后重试。");
+      }
+      if (!mockDesktopState.capabilities?.includes("screen-promote")) {
+        throw new ApiError(409, "当前云桌面镜像版本不支持将临时屏幕转为长期屏幕，请升级 hob-desktop 镜像。", { code: "desktop_upgrade_required" });
+      }
+      const target = mockDesktopState.catalog.find((item) => item.id === id);
+      if (!target) throw new ApiError(404, "屏幕不存在。", { code: "screen_not_found" });
+      if (target.kind !== "ephemeral") throw new ApiError(409, "该屏幕已是长期屏幕，无需转换。", { code: "screen_not_ephemeral" });
+      const nextName = body.name.trim();
+      if (!nextName || [...nextName].length > 40) {
+        throw new ApiError(400, "长期屏幕名称须为 1–40 字。", { code: "invalid_name" });
+      }
+      const nextPurpose = body.purpose === null ? undefined : (body.purpose?.trim() || undefined);
+      if (nextPurpose && [...nextPurpose].length > 120) {
+        throw new ApiError(400, "屏幕用途说明不能超过 120 字。", { code: "invalid_purpose" });
+      }
+      const { owner: _owner, ...rest } = target;
+      const updated = {
+        ...rest,
+        kind: "named" as const,
+        name: nextName,
+        ...(nextPurpose ? { purpose: nextPurpose } : {}),
+      };
+      if (body.purpose === null || body.purpose === "") delete updated.purpose;
+      mockDesktopState = {
+        ...mockDesktopState,
+        catalog: mockDesktopState.catalog.map((item) => (item.id === id ? updated : item)),
+        screens: mockDesktopState.screens.map((item) => (item.id === id ? { ...item, ephemeral: false } : item)),
+      };
+      for (const job of Object.values(db.jobs)) {
+        if (job.desktop?.mode === "ephemeral" && job.desktop.screenId === id) {
+          const { destroyedAt: _destroyedAt, ...deskRest } = job.desktop;
+          job.desktop = { ...deskRest, mode: "named" };
+        }
+      }
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("hob-mock-desktop", { detail: clone(mockDesktopState) }));
+      }
+      return { ok: true as const, screen: clone(updated) };
+    },
     deleteDesktopScreen: async (id) => {
       const target = mockDesktopState.catalog.find((item) => item.id === id);
       if (!target) throw new Error("屏幕不存在。");
@@ -8907,9 +9136,178 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     },
     removePluginLoginAuto: async (id, host, username) => { const p = mockPlugin(id); p.autoLogins = (p.autoLogins ?? []).filter(entry => entry.host !== host || entry.username !== username); return clone(p); },
     pluginLogins: async id => { const p = mockPlugin(id); const logins = id === "vault" ? mockVaultLogins : id === "bitwarden" ? mockBitwardenLogins : []; return { service: p.services[0]?.name ?? id, logins: clone(logins), folders: [...new Set(logins.flatMap(login => login.folder ? [login.folder] : []))] }; },
-    pluginLoginSecret: async (_id, loginId) => { const totp = mockVaultTotps.get(loginId); return { username: mockVaultLogins.find(login => login.id === loginId)?.username ?? "", password: "mock-vault-secret", ...(totp ? { totp } : {}) }; },
-    savePluginLogin: async (id, body) => { const p = mockPlugin(id); const savedId = body.id ?? `vault-${mockVaultLogins.length + 1}`; if (id === "vault") { const existing = mockVaultLogins.find(login => login.id === body.id); if (existing) Object.assign(existing, { name: body.name, username: body.username, uris: body.uris, folder: body.folder, ...(body.totp !== undefined ? { hasTotp: Boolean(body.totp) } : {}) }); else mockVaultLogins.push({ id: savedId, name: body.name, username: body.username, uris: body.uris, ...(body.folder ? { folder: body.folder } : {}), hasPassword: true, hasTotp: Boolean(body.totp) }); if (body.totp !== undefined) { if (body.totp) mockVaultTotps.set(existing?.id ?? savedId, body.totp); else mockVaultTotps.delete(existing?.id ?? savedId); } } return { id: body.id ?? (id === "vault" ? savedId : `mock-${p.plugin.id}`) }; },
-    deletePluginLogin: async (_id, loginId) => { const index = mockVaultLogins.findIndex(login => login.id === loginId); if (index >= 0) mockVaultLogins.splice(index, 1); mockVaultTotps.delete(loginId); return { ok: true as const }; },
+    pluginLoginSecret: async (_id, loginId) => { const saved = mockVaultSecrets.get(loginId); const totp = saved?.totp ?? mockVaultTotps.get(loginId); return { username: mockVaultLogins.find(login => login.id === loginId)?.username ?? "", password: saved?.password ?? "mock-vault-secret", ...(totp ? { totp } : {}), ...(saved?.notes ? { notes: saved.notes } : {}) }; },
+    savePluginLogin: async (id, body) => { const p = mockPlugin(id); const savedId = body.id ?? `vault-${mockVaultLogins.length + 1}`; if (id === "vault") { const existing = mockVaultLogins.find(login => login.id === body.id); const now = new Date().toISOString(); if (existing) { const prev = mockVaultSecrets.get(existing.id); const history = prev && prev.password && body.password && prev.password !== body.password ? [{ password: prev.password, replacedAt: now }, ...prev.history].slice(0, 10) : (prev?.history ?? []); Object.assign(existing, { name: body.name, username: body.username, uris: body.uris, folder: body.folder || undefined, updatedAt: now, hasPassword: Boolean(body.password), ...(body.totp !== undefined ? { hasTotp: Boolean(body.totp) } : {}) }); mockVaultSecrets.set(existing.id, { password: body.password, ...(body.totp !== undefined ? (body.totp ? { totp: body.totp } : {}) : prev?.totp ? { totp: prev.totp } : {}), ...(body.notes !== undefined ? (body.notes ? { notes: body.notes } : {}) : prev?.notes ? { notes: prev.notes } : {}), history }); } else { mockVaultLogins.push({ id: savedId, name: body.name, username: body.username, uris: body.uris, ...(body.folder ? { folder: body.folder } : {}), hasPassword: Boolean(body.password), hasTotp: Boolean(body.totp), createdAt: now, updatedAt: now }); mockVaultSecrets.set(savedId, { password: body.password, ...(body.totp ? { totp: body.totp } : {}), ...(body.notes ? { notes: body.notes } : {}), history: [] }); } if (body.totp !== undefined) { if (body.totp) mockVaultTotps.set(existing?.id ?? savedId, body.totp); else mockVaultTotps.delete(existing?.id ?? savedId); } } return { id: body.id ?? (id === "vault" ? savedId : `mock-${p.plugin.id}`) }; },
+    deletePluginLogin: async (_id, loginId) => { const index = mockVaultLogins.findIndex(login => login.id === loginId); if (index >= 0) { const [removed] = mockVaultLogins.splice(index, 1); mockVaultDeleted.unshift({ ...removed!, deletedAt: new Date().toISOString() }); } return { ok: true as const }; },
+    passwords: async () => {
+      const sorted = [...mockVaultLogins].sort((a, b) => a.name.localeCompare(b.name, "zh-Hans-CN"));
+      const folders = [...new Set(sorted.flatMap((item) => (item.folder ? [item.folder] : [])))].sort((a, b) => a.localeCompare(b, "zh-Hans-CN"));
+      return clone({ logins: sorted, deleted: mockVaultDeleted, folders });
+    },
+    savePassword: async (body: PasswordInput) => {
+      const now = new Date().toISOString();
+      const uris = body.uris.map((u) => u.trim()).filter(Boolean);
+      const existing = body.id ? mockVaultLogins.find((item) => item.id === body.id) : undefined;
+      if (existing) {
+        const prev = mockVaultSecrets.get(existing.id) ?? { password: "", history: [] };
+        const history = prev.password && body.password && prev.password !== body.password
+          ? [{ password: prev.password, replacedAt: now }, ...prev.history].slice(0, 10)
+          : prev.history;
+        const nextFolder = body.folder === undefined ? existing.folder : (body.folder.trim() || undefined);
+        const nextTotp = body.totp === undefined ? prev.totp : (body.totp.trim() || undefined);
+        const nextNotes = body.notes === undefined ? prev.notes : (body.notes.trim() || undefined);
+        Object.assign(existing, {
+          name: body.name.trim(),
+          username: body.username.trim(),
+          uris,
+          folder: nextFolder,
+          hasPassword: Boolean(body.password),
+          hasTotp: Boolean(nextTotp),
+          updatedAt: now,
+        });
+        mockVaultSecrets.set(existing.id, { password: body.password, ...(nextTotp ? { totp: nextTotp } : {}), ...(nextNotes ? { notes: nextNotes } : {}), history });
+        if (nextTotp) mockVaultTotps.set(existing.id, nextTotp);
+        else mockVaultTotps.delete(existing.id);
+        return { id: existing.id };
+      }
+      const savedId = `vault-${Date.now()}-${mockVaultLogins.length + 1}`;
+      const folder = body.folder?.trim() || undefined;
+      const totp = body.totp?.trim() || undefined;
+      const notes = body.notes?.trim() || undefined;
+      mockVaultLogins.push({
+        id: savedId,
+        name: body.name.trim(),
+        username: body.username.trim(),
+        uris,
+        ...(folder ? { folder } : {}),
+        hasPassword: Boolean(body.password),
+        hasTotp: Boolean(totp),
+        createdAt: now,
+        updatedAt: now,
+      });
+      mockVaultSecrets.set(savedId, { password: body.password, ...(totp ? { totp } : {}), ...(notes ? { notes } : {}), history: [] });
+      if (totp) mockVaultTotps.set(savedId, totp);
+      return { id: savedId };
+    },
+    passwordSecret: async (id) => {
+      const item = mockVaultLogins.find((entry) => entry.id === id) ?? mockVaultDeleted.find((entry) => entry.id === id);
+      if (!item) throw new ApiError(404, "未找到这条密码。");
+      const saved = mockVaultSecrets.get(id);
+      return clone({
+        username: item.username,
+        password: saved?.password ?? "",
+        ...(saved?.totp ? { totp: saved.totp } : {}),
+        ...(saved?.notes ? { notes: saved.notes } : {}),
+        history: saved?.history ?? [],
+      });
+    },
+    passwordCode: async (id) => {
+      const saved = mockVaultSecrets.get(id);
+      const totp = saved?.totp ?? mockVaultTotps.get(id);
+      if (!totp) throw new ApiError(400, "这条登录未保存两步验证密钥。");
+      const period = 30;
+      const now = Date.now();
+      const step = Math.floor(now / 1000 / period);
+      // 演示环境下按 30 秒周期生成稳定的 6 位数字验证码
+      let hash = 2166136261;
+      for (const ch of `${id}:${totp}:${step}`) {
+        hash ^= ch.charCodeAt(0);
+        hash = Math.imul(hash, 16777619);
+      }
+      const code = String(Math.abs(hash) % 1_000_000).padStart(6, "0");
+      const expiresAt = new Date((step + 1) * period * 1000).toISOString();
+      return { code, period, expiresAt };
+    },
+    deletePassword: async (id, forever) => {
+      const deletedIndex = mockVaultDeleted.findIndex((entry) => entry.id === id);
+      if (deletedIndex >= 0) {
+        mockVaultDeleted.splice(deletedIndex, 1);
+        mockVaultSecrets.delete(id);
+        mockVaultTotps.delete(id);
+        return { ok: true as const };
+      }
+      const index = mockVaultLogins.findIndex((entry) => entry.id === id);
+      if (index >= 0) {
+        const [removed] = mockVaultLogins.splice(index, 1);
+        if (forever) {
+          mockVaultSecrets.delete(id);
+          mockVaultTotps.delete(id);
+        } else {
+          mockVaultDeleted.unshift({ ...removed!, deletedAt: new Date().toISOString() });
+        }
+      }
+      return { ok: true as const };
+    },
+    restorePassword: async (id) => {
+      const index = mockVaultDeleted.findIndex((entry) => entry.id === id);
+      if (index < 0) throw new ApiError(404, "最近删除中没有这条记录。");
+      const [item] = mockVaultDeleted.splice(index, 1);
+      const { deletedAt: _deletedAt, ...restored } = item!;
+      mockVaultLogins.push({ ...restored, updatedAt: new Date().toISOString() });
+      return { ok: true as const };
+    },
+    importPasswords: async (rows) => {
+      let added = 0;
+      let skipped = 0;
+      const now = new Date().toISOString();
+      for (const row of rows) {
+        const name = row.name.trim();
+        const username = row.username.trim();
+        const uris = row.uris.map((u) => u.trim()).filter(Boolean);
+        const dup = mockVaultLogins.some((entry) =>
+          entry.name === name && entry.username === username && (uris.length === 0 ? entry.uris.length === 0 : uris.some((u) => entry.uris.includes(u))),
+        );
+        if (dup) { skipped += 1; continue; }
+        const savedId = `vault-imp-${Date.now()}-${mockVaultLogins.length + 1}`;
+        const folder = row.folder?.trim() || undefined;
+        const totp = row.totp?.trim() || undefined;
+        const notes = row.notes?.trim() || undefined;
+        mockVaultLogins.push({ id: savedId, name, username, uris, ...(folder ? { folder } : {}), hasPassword: Boolean(row.password), hasTotp: Boolean(totp), createdAt: now, updatedAt: now });
+        mockVaultSecrets.set(savedId, { password: row.password, ...(totp ? { totp } : {}), ...(notes ? { notes } : {}), history: [] });
+        if (totp) mockVaultTotps.set(savedId, totp);
+        added += 1;
+      }
+      return { added, skipped };
+    },
+    importPasswordsFromPlugin: async (pluginId) => {
+      const source = pluginId === "bitwarden" ? mockBitwardenLogins : [];
+      let added = 0;
+      let skipped = 0;
+      const now = new Date().toISOString();
+      for (const item of source) {
+        const dup = mockVaultLogins.some((entry) =>
+          entry.name === item.name && entry.username === item.username && (item.uris.length === 0 ? entry.uris.length === 0 : item.uris.some((u) => entry.uris.includes(u))),
+        );
+        if (dup) { skipped += 1; continue; }
+        const savedId = `vault-mig-${Date.now()}-${mockVaultLogins.length + 1}`;
+        mockVaultLogins.push({ ...clone(item), id: savedId, createdAt: now, updatedAt: now });
+        mockVaultSecrets.set(savedId, { password: "migrated-demo-password", ...(item.hasTotp ? { totp: "JBSWY3DPEHPK3PXP" } : {}), history: [] });
+        if (item.hasTotp) mockVaultTotps.set(savedId, "JBSWY3DPEHPK3PXP");
+        added += 1;
+      }
+      return { added, skipped };
+    },
+    exportPasswords: async () => {
+      const esc = (value: string) => (/[",\n\r]/.test(value) ? `"${value.replaceAll('"', '""')}"` : value);
+      const header = "folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp";
+      const lines = mockVaultLogins.map((item) => {
+        const secret = mockVaultSecrets.get(item.id);
+        return [
+          item.folder ?? "",
+          "",
+          "login",
+          item.name,
+          secret?.notes ?? "",
+          "",
+          "0",
+          item.uris.join(","),
+          item.username,
+          secret?.password ?? "",
+          secret?.totp ?? "",
+        ].map(esc).join(",");
+      });
+      return [header, ...lines].join("\n") + "\n";
+    },
     pluginProviderHost: async () => clone({ status: "running" as const, bunVersion: "1.4.2", bunInstalled: true, pid: 41234, idleMs: 600_000 }),
     approvePlugin: async (id) => {
       const p = mockPlugin(id);
@@ -9079,6 +9477,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       return clone(next);
     },
     search: async () => ({
+      ...(GIVEN ? { given: {} } : {}),
       providers: db.settings.settings.search.map((p) => {
         if (p.name === "openai") {
           const matched = p.providerId
@@ -9091,7 +9490,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
             standaloneKeyConfigured: false,
           };
         }
-        return { ...p, keyConfigured: p.name === "exa" || p.name === "tavily" };
+        return { ...p, keyConfigured: !GIVEN && (p.name === "exa" || p.name === "tavily") };
       }),
     }),
     putSearch: async (revision, providers) => {
@@ -9443,11 +9842,6 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       // 演示「未送达」：发这句就当网络断了
       if (body.text === "模拟发送失败") throw new Error("网络连接已断开");
       const time = new Date().toISOString();
-      for (const delegation of Object.values(db.delegations)) {
-        if (delegation.to !== assistantId || delegation.reportedAt || delegation.status === "interrupted") continue;
-        Object.assign(delegation, { status: "takenOver", endedAt: time, reportedAt: time });
-        emit({ type: "delegation", delegation: clone(delegation) });
-      }
       for (const approval of Object.values(db.approvals)) {
         if (approval.assistantId !== assistantId || approval.source !== "router" || approval.status !== "pending") continue;
         approval.status = "expired";
@@ -9499,7 +9893,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       if (rawTitle && [...rawTitle].length > 40) throw new ApiError(400, `话题名最多 40 字（现在 ${[...rawTitle].length} 字）`);
       const cwd = body.cwd?.trim();
       if (cwd && a.cwd) throw new ApiError(400, `助手绑定了工作目录 ${a.cwd}，话题沿用它，不能另外绑定`);
-      if (cwd && !cwd.startsWith("/") && !cwd.startsWith("~")) throw new ApiError(400, "工作目录必须填写绝对路径（如 /workspace/app）。");
+      if (cwd && !cwd.startsWith("/") && !cwd.startsWith("~") && !parseComputerPlace(cwd)) throw new ApiError(400, "工作目录必须填写绝对路径（如 /workspace/app）。");
       const text = body.text?.trim() ?? "";
       const name = rawTitle || (text ? ([...text].length > 20 ? `${[...text].slice(0, 20).join("")}…` : text) : "新话题");
       const now = new Date().toISOString();
@@ -9866,7 +10260,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       if (members.length < 1) throw new ApiError(400, "群里至少要有一个助手。");
       if (!members.includes(body.ownerId)) throw new ApiError(400, "群主必须是群里的一员。");
       const cwd = body.cwd?.trim();
-      if (cwd && !cwd.startsWith("/") && !cwd.startsWith("~")) throw new ApiError(400, "工作目录必须填写绝对路径（如 /workspace/app）。");
+      if (cwd && !cwd.startsWith("/") && !cwd.startsWith("~") && !parseComputerPlace(cwd)) throw new ApiError(400, "工作目录必须填写绝对路径（如 /workspace/app）。");
       const group: Group = {
         id: uid("g-"),
         name: body.name.trim(),
@@ -9892,7 +10286,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       if (title.length > 40) throw new ApiError(400, "话题名最多 40 个字。");
       const cwd = body.cwd?.trim();
       if (cwd && group.cwd) throw new ApiError(400, `所属群已绑定工作目录（${group.cwd}），话题自动沿用群目录，不支持单独指定。`);
-      if (cwd && !cwd.startsWith("/") && !cwd.startsWith("~")) throw new ApiError(400, "工作目录必须填写绝对路径（如 /workspace/app）。");
+      if (cwd && !cwd.startsWith("/") && !cwd.startsWith("~") && !parseComputerPlace(cwd)) throw new ApiError(400, "工作目录必须填写绝对路径（如 /workspace/app）。");
       const now = new Date().toISOString();
       const topic: Group = {
         id: uid("g-"),
@@ -9921,7 +10315,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     closeTopic: async (topicId, body) => {
       const topic = db.groups.find((g) => g.id === topicId);
       if (!topic?.parentId) throw new ApiError(404, "话题不存在。");
-      if (topic.closedAt) throw new ApiError(400, "这个话题已经关闭了。");
+      if (topic.closedAt) throw new ApiError(400, "该话题已关闭。");
       const now = new Date().toISOString();
       topic.closedAt = now;
       delete topic.pinnedAt;
@@ -9984,7 +10378,6 @@ export function createMock(scene: SceneId = "s1"): HobApi {
         throw new ApiError(400, "话题只能改名字。");
       }
       if (patch.pinned !== undefined) {
-        if (!group.parentId) throw new ApiError(400, "置顶仅适用于话题。");
         if (typeof patch.pinned !== "boolean") throw new ApiError(400, "置顶状态无效");
         if (patch.pinned && group.closedAt) throw new ApiError(400, "已关闭的话题不能置顶，请先重新打开。");
         if (patch.pinned) group.pinnedAt = group.pinnedAt ?? new Date().toISOString();
@@ -10038,6 +10431,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
         for (const topic of db.groups.filter((g) => g.parentId === groupId)) topic.purpose = patch.purpose;
       }
       if (typeof patch.listOrder === "number" && Number.isFinite(patch.listOrder)) group.listOrder = Math.max(0, Math.round(patch.listOrder));
+      if (typeof patch.pinOrder === "number" && Number.isFinite(patch.pinOrder)) group.pinOrder = Math.max(0, Math.round(patch.pinOrder));
       emitGroup(groupId);
       return clone(group);
     },
@@ -10308,7 +10702,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     },
     avatarDesignBase: async (id) => {
       const series = db.avatars.series.find((entry) => entry.id === id);
-      if (!series?.design?.roles?.length) throw new ApiError(400, "先看构思表再开始画。");
+      if (!series?.design?.roles?.length) throw new ApiError(400, "请先查看构思表，再开始绘制。");
       series.design = { ...series.design, step: "base", error: undefined };
       const main = db.assistants.find((assistant) => assistant.primary);
       const mainFace = parseSprite(main?.sprite ?? "")?.face ?? "hob";
@@ -10321,7 +10715,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       const main = db.assistants.find((assistant) => assistant.primary);
       const mainFace = parseSprite(main?.sprite ?? "")?.face ?? "hob";
       const drawn = db.avatars.generated.find((entry) => entry.seriesId === id && entry.face === mainFace);
-      if (!drawn) throw new ApiError(400, "主助手的头像还没画好。");
+      if (!drawn) throw new ApiError(400, "主助手的头像尚未绘制完成。");
       series.hob = drawn.id;
       series.design = { ...series.design, base: drawn.id, step: "drawing", error: undefined };
       for (const role of series.design.roles ?? []) if (!db.avatars.generated.some((entry) => entry.seriesId === id && entry.face === role.face)) mockCastDraw(series, role.face);
@@ -10487,7 +10881,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     saveCardValues: async (cardId, values) => {
       const card = db.cards[cardId];
       if (!card) throw new ApiError(404, "卡片不存在");
-      if (card.owner.type !== "assistant" || card.secret || card.appInstall || card.appEnv) throw new ApiError(400, "这张卡片不支持保存字段值");
+      if (card.owner.type !== "assistant" || card.secret || card.appInstall || card.appEnv || card.setup || card.confirm) throw new ApiError(400, "这张卡片不支持保存字段值");
       if (card.status !== "open") throw new ApiError(409, "这张卡片已操作");
       if (saveFail === "1" || (saveFail === "once" && !saveFailedOnce.has(cardId))) {
         saveFailedOnce.add(cardId);
@@ -10507,6 +10901,32 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       if (!card) throw new ApiError(404, "卡片不存在");
       if (card.status !== "open") throw new ApiError(409, "这张卡片已操作");
       if (cardId.includes("processing")) await new Promise((resolve) => setTimeout(resolve, 5_000));
+      if (card.setup?.kind === "channel") {
+        Object.assign(card, { version: (card.version ?? 1) + 1, status: "done", setup: { ...card.setup, outcome: "cancelled" } });
+        emit({ type: "card", card: clone(card) });
+        return { card: clone(card) };
+      }
+      if (card.setup) {
+        const renew = action.action.kind === "renew";
+        const rawAddr = typeof (action.action as { address?: unknown }).address === "string"
+          ? (action.action as { address: string }).address
+          : undefined;
+        const nextAddr = rawAddr ?? card.setup.address ?? demoAddresses[0]!.url;
+        Object.assign(card, {
+          version: (card.version ?? 1) + 1,
+          ...(renew
+            ? {
+                setup: {
+                  ...card.setup,
+                  expiresAt: new Date(Date.now() + 600_000).toISOString(),
+                  ...(card.setup.addresses ? { address: nextAddr, ...demoCommandsFor(nextAddr) } : {}),
+                },
+              }
+            : { status: "done", setup: { ...card.setup, outcome: "cancelled" } }),
+        });
+        emit({ type: "card", card: clone(card) });
+        return { card: clone(card) };
+      }
       if (card.appInstall) {
         const spec = card.appInstall;
         const kind = typeof action.action?.kind === "string" ? action.action.kind : "";
@@ -10804,6 +11224,28 @@ export function createMock(scene: SceneId = "s1"): HobApi {
         pendingRuns,
       };
     },
+    ...channelMock,
+    ...computerMock,
+    remoteAccess: async () => clone(remoteState),
+    setRemoteAccess: async (mode: RemoteAccessMode) => {
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      if (remotePreset === "denied" && mode !== "off") {
+        remoteState = {
+          state: "ready",
+          mode: "off",
+          problem: {
+            text: L("当前系统用户没有权限修改 Tailscale 设置。", "The current system user doesn't have permission to change Tailscale settings."),
+            command: "sudo tailscale set --operator=alice",
+          },
+        };
+        return clone(remoteState);
+      }
+      remoteState = mode === "off"
+        ? { state: "ready", mode: "off" }
+        : { state: "ready", mode, url: remoteDemoUrl };
+      return clone(remoteState);
+    },
+    ...mockMultiUser(),
     createRoutine: async (body) => {
       const r: Routine = {
         ...body,

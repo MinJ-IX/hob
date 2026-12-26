@@ -1,0 +1,29 @@
+{
+  "name": "board",
+  "displayName": "公告板",
+  "version": "1.0.0",
+  "extensions": {
+    "com.hob.plugins": {
+      "channel": {
+        "name": "公告板群聊",
+        "config": [
+          { "key": "api", "title": "服务器地址", "required": true },
+          { "key": "secret", "title": "签名密钥", "sensitive": true, "required": true }
+        ],
+        "capabilities": {
+          "maxText": 3000,
+          "maxBlocks": 20,
+          "blocks": ["list", "table", "code", "details", "divider"],
+          "tableColumns": 4,
+          "components": ["progress"],
+          "images": true,
+          "mixed": true,
+          "buttons": { "perRow": 3, "max": 12, "confirm": true },
+          "fields": { "kinds": ["choice", "choices", "toggle", "text", "number", "date"], "max": 8 },
+          "edit": true,
+          "silent": true
+        }
+      }
+    }
+  }
+}

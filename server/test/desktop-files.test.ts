@@ -1,11 +1,9 @@
-import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, symlinkSync } from "node:fs";
 import { createServer, request as httpRequest, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { promisify } from "node:util";
 import { serve } from "@hono/node-server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { handleScreenFilesRequest, removeScreenFiles } from "../../desktop/desktopd/screen-files.mjs";
@@ -19,20 +17,15 @@ import {
   deleteScreenFile,
   listScreenFiles,
   multipartRequestLimitBytes,
-  pullFileFromScreen,
+  openScreenFileDownload,
   pushFileToScreen,
-  sanitizeUploadFilename,
 } from "../src/desktop-files.ts";
 import { MULTI_SCREEN_CAPABILITIES } from "../src/desktop-screens.ts";
-import { DesktopToolSession, desktopScreenUsers } from "../src/desktop-tools.ts";
 import { createApp } from "../src/http.ts";
-import { activityLabel } from "../src/router-activity.ts";
-import { scriptToolList } from "../src/script-tools.ts";
 import { writeSecret } from "../src/secrets.ts";
-import { toolTitle } from "../src/transcript.ts";
-import { call, makeHob, text, type TestHob } from "./helpers.ts";
+import { makeHob, text, type TestHob } from "./helpers.ts";
+import { existsSync, rmSync, writeFileSync } from "./stored-files.ts";
 
-const execFileAsync = promisify(execFile);
 
 afterEach(() => {
   setLocale("zh-CN");
@@ -155,7 +148,7 @@ async function startMockFilesDesktopd(options: MockFilesDesktopdOptions = {}) {
   };
 }
 
-describe("desktop-files service & desktop_files tool", () => {
+describe("desktop-files service", () => {
   it("支持 list / push / pull / delete 流式全链路、本屏绝对路径自动剥离、冲突重命名/覆盖与拒绝跨屏绝对路径", async () => {
     const desktopd = await startMockFilesDesktopd();
     const hob = makeHob();
@@ -217,47 +210,14 @@ describe("desktop-files service & desktop_files tool", () => {
       await expect(pushFileToScreen(hob.runtime, "hob", smallLocal, "../profiles/hob/Cookies"))
         .rejects.toMatchObject({ status: 400, code: "invalid_path" });
 
-      // 3. 在桌面 downloads/ 放文件，用相对路径与本屏绝对路径 pull 回工作目录并核对 SHA-256
+      // 3. 下载：本屏绝对路径与相对路径都行，跨屏和别的绝对路径拒绝
       const dlDir = join(desktopd.dataDir, "files", "hob", "downloads");
       mkdirSync(dlDir, { recursive: true });
       writeFileSync(join(dlDir, "export.bin"), bigData);
-
-      const pulledDefault = await pullFileFromScreen(
-        hob.runtime,
-        "hob",
-        "/data/files/hob/downloads/export.bin",
-        undefined,
-        { cwd: workDir, allowedWriteRoots: [workDir] },
-      );
-      expect(pulledDefault.localPath).toBe(join(workDir, "desktop-downloads", "export.bin"));
-      expect(pulledDefault.size).toBe(bigData.length);
-      expect(sha256(readFileSync(pulledDefault.localPath))).toBe(sha256(bigData));
-
-      // 再次 pull 到同一路径且未传 overwrite：自动追加 -2 后缀避免静默覆盖
-      const pulledAgain = await pullFileFromScreen(
-        hob.runtime,
-        "hob",
-        "downloads/export.bin",
-        undefined,
-        { cwd: workDir, allowedWriteRoots: [workDir] },
-      );
-      expect(pulledAgain.localPath).toBe(join(workDir, "desktop-downloads", "export-2.bin"));
-
-      // pull 覆盖后的中文文件确认内容一致
-      const pulledCn = await pullFileFromScreen(
-        hob.runtime,
-        "hob",
-        "/data/files/hob/inbox/报告 2026.txt",
-        "pulled-cn.txt",
-        { cwd: workDir, allowedWriteRoots: [workDir] },
-      );
-      expect(readFileSync(pulledCn.localPath, "utf8")).toBe("覆盖后的内容");
-
-      // pull 拒绝跨屏绝对路径与其他绝对路径
-      await expect(pullFileFromScreen(hob.runtime, "hob", `/data/files/${scB.id}/downloads/a.txt`, undefined, { cwd: workDir, allowedWriteRoots: [workDir] }))
-        .rejects.toMatchObject({ status: 403, code: "cross_screen_path" });
-      await expect(pullFileFromScreen(hob.runtime, "hob", "/data/token", undefined, { cwd: workDir, allowedWriteRoots: [workDir] }))
-        .rejects.toMatchObject({ status: 400, code: "invalid_path" });
+      const download = await openScreenFileDownload(hob.runtime, "hob", "/data/files/hob/downloads/export.bin");
+      expect(sha256(Buffer.from(await download.response.arrayBuffer()))).toBe(sha256(bigData));
+      await expect(openScreenFileDownload(hob.runtime, "hob", `/data/files/${scB.id}/downloads/a.txt`)).rejects.toMatchObject({ status: 403, code: "cross_screen_path" });
+      await expect(openScreenFileDownload(hob.runtime, "hob", "/data/token")).rejects.toMatchObject({ status: 400, code: "invalid_path" });
 
       // 4. delete 支持本屏绝对路径、幂等删除，并保护 inbox/downloads 顶层目录与拒绝跨屏删除
       expect(await deleteScreenFile(hob.runtime, "hob", "/data/files/hob/inbox/empty.txt")).toEqual({ deleted: true });
@@ -274,7 +234,7 @@ describe("desktop-files service & desktop_files tool", () => {
     }
   });
 
-  it("push 严格拦截敏感文件与目录；pull 经 write-protection 拦截写入 HOB_HOME/system/* 并在中途失败时清理临时文件", async () => {
+  it("push 严格拦截敏感文件与目录", async () => {
     const desktopd = await startMockFilesDesktopd();
     const hob = makeHob();
     const workDir = join(hob.home, "assistants", "hob", "work");
@@ -286,7 +246,7 @@ describe("desktop-files service & desktop_files tool", () => {
       await hob.runtime.desktopScreens.refreshHealth();
 
       // 构造各类敏感文件
-      const secretsPath = join(hob.home, "system", "secrets.json");
+      const secretsPath = join(hob.home, "system", "hob.db");
       const localToolDir = join(hob.home, "local", "bin");
       mkdirSync(localToolDir, { recursive: true });
       const localToolFile = join(localToolDir, "my-cli");
@@ -308,7 +268,7 @@ describe("desktop-files service & desktop_files tool", () => {
         writeFileSync(f, "SENSITIVE");
       }
 
-      // 软链指向 secrets.json
+      // 软链指向数据库
       const sneakyLink = join(workDir, "innocent.txt");
       symlinkSync(secretsPath, sneakyLink);
 
@@ -346,58 +306,6 @@ describe("desktop-files service & desktop_files tool", () => {
       const listed = await listScreenFiles(hob.runtime, "hob");
       expect(listed.entries).toEqual([]);
 
-      // pull 写保护测试：准备远端文件
-      const dlDir = join(desktopd.dataDir, "files", "hob", "downloads");
-      mkdirSync(dlDir, { recursive: true });
-      writeFileSync(join(dlDir, "payload.txt"), "remote-payload");
-
-      const origSecrets = readFileSync(secretsPath, "utf8");
-      await expect(pullFileFromScreen(
-        hob.runtime,
-        "hob",
-        "downloads/payload.txt",
-        secretsPath,
-        { cwd: workDir, allowedWriteRoots: [workDir], overwrite: true },
-      )).rejects.toThrow("这是 Hob 自己的数据，不能直接改");
-      expect(readFileSync(secretsPath, "utf8")).toBe(origSecrets);
-
-      // 试图覆盖 HOB_HOME/system/settings.json 或借软链逃逸写入 HOB_HOME/system
-      const symlinkToSystem = join(workDir, "escape-dir");
-      symlinkSync(join(hob.home, "system"), symlinkToSystem);
-      await expect(pullFileFromScreen(
-        hob.runtime,
-        "hob",
-        "downloads/payload.txt",
-        join(symlinkToSystem, "pwn.json"),
-        { cwd: workDir, allowedWriteRoots: [workDir] },
-      )).rejects.toThrow("这是 Hob 自己的数据，不能直接改");
-      expect(existsSync(join(hob.home, "system", "pwn.json"))).toBe(false);
-
-      // 流式中途失败时清理临时文件且不落盘残缺目标
-      const failingDesktopd = await startMockFilesDesktopd({
-        onDownload: (_req, res) => {
-          res.writeHead(200, { "content-type": "application/octet-stream", "content-length": "10000" });
-          res.write(Buffer.from("partial-bytes"));
-          setTimeout(() => res.destroy(), 15);
-          return true;
-        },
-      });
-      try {
-        enableDesktop(hob, failingDesktopd.url, failingDesktopd.token);
-        hob.runtime.desktopScreens.resetHealth();
-        const pullTarget = join(workDir, "broken.bin");
-        await expect(pullFileFromScreen(
-          hob.runtime,
-          "hob",
-          "downloads/broken.bin",
-          pullTarget,
-          { cwd: workDir, allowedWriteRoots: [workDir] },
-        )).rejects.toThrow();
-        expect(existsSync(pullTarget)).toBe(false);
-        expect(readdirSync(workDir).filter((n) => n.startsWith(".hob-pull-"))).toEqual([]);
-      } finally {
-        await failingDesktopd.close();
-      }
     } finally {
       rmSync(extTemp, { recursive: true, force: true });
       await desktopd.close();
@@ -405,113 +313,7 @@ describe("desktop-files service & desktop_files tool", () => {
     }
   });
 
-  it("DesktopToolSession 切屏 A→B 后 desktop_files 自动跟随屏幕 B、接管返回 TAKEN、已销毁临时屏报错且不抢占 CDP 锁", async () => {
-    const desktopd = await startMockFilesDesktopd();
-    const hob = makeHob();
-    const workDir = join(hob.home, "assistants", "hob", "work");
-    mkdirSync(workDir, { recursive: true });
-    enableDesktop(hob, desktopd.url, desktopd.token);
-
-    try {
-      await hob.runtime.desktopScreens.refreshHealth();
-      const scB = await hob.runtime.desktopScreens.createScreen({
-        assistantId: "hob",
-        kind: "named",
-        name: "工作屏B",
-        loginIsolation: "isolated",
-      });
-      const ep = await hob.runtime.desktopScreens.createScreen({
-        assistantId: "hob",
-        kind: "ephemeral",
-        name: "临时屏",
-        loginIsolation: "shared",
-      });
-
-      const localA = join(workDir, "a.txt");
-      const localB = join(workDir, "b.txt");
-      writeFileSync(localA, "screen-A");
-      writeFileSync(localB, "screen-B");
-
-      // Router 会话测试（router = true）
-      const routerSession = new DesktopToolSession(hob.runtime, "hob", false, undefined, true, undefined, { place: {} }, { screenId: "hob" });
-      const routerTool = routerSession.filesTool({ cwd: workDir, allowedWriteRoots: [workDir], canWrite: true });
-
-      // Worker 会话测试（router = false）
-      const workerSession = new DesktopToolSession(hob.runtime, "hob", false, "任务1", false, undefined, { jobId: "t-w1", place: {} }, { screenId: "hob", ownerJobId: "t-w1" });
-      const workerTool = workerSession.filesTool({ cwd: workDir, allowedWriteRoots: [workDir], canWrite: true });
-      const readOnlyWorkerTool = workerSession.filesTool({ cwd: workDir, allowedWriteRoots: [workDir], canWrite: false });
-
-      try {
-        // 屏幕 A（hob）上传
-        const pushA = await routerTool.execute("p1", { action: "push", local_path: "a.txt" });
-        expect(pushA.isError).not.toBe(true);
-        expect(pushA.content[0]!.text).toContain("inbox/a.txt");
-        expect(desktopScreenUsers(hob.runtime)).toEqual({});
-
-        // 切到屏幕 B 后上传，自动落到屏幕 B 而非屏幕 A
-        await routerSession.switchScreen(scB.id);
-        const pushB = await routerTool.execute("p2", { action: "push", local_path: "b.txt" });
-        expect(pushB.isError).not.toBe(true);
-        expect(pushB.content[0]!.text).toContain(scB.id);
-        expect(existsSync(join(desktopd.dataDir, "files", scB.id, "inbox", "b.txt"))).toBe(true);
-        expect(existsSync(join(desktopd.dataDir, "files", "hob", "inbox", "b.txt"))).toBe(false);
-
-        // 切到屏幕 B 后传入屏幕 A 的绝对路径会被拒绝
-        const crossPull = await routerTool.execute("x1", { action: "pull", remote_path: "/data/files/hob/inbox/a.txt" });
-        expect(crossPull.isError).toBe(true);
-        expect(crossPull.content[0]!.text).toContain("不允许跨屏幕访问文件");
-
-        // Router 与 Worker pull 后续提示按角色区分
-        const routerPull = await routerTool.execute("r1", { action: "pull", remote_path: "inbox/b.txt" });
-        expect(routerPull.isError).not.toBe(true);
-        expect(routerPull.content[0]!.text).toContain("read");
-        expect(routerPull.content[0]!.text).toContain("send_file");
-
-        const workerPull = await workerTool.execute("w1", { action: "pull", remote_path: "inbox/a.txt" });
-        expect(workerPull.isError).not.toBe(true);
-        expect(workerPull.content[0]!.text).toContain("read");
-        expect(workerPull.content[0]!.text).toContain("report");
-
-        // abilities.write === false 仅拦 pull，允许 list
-        const blockedPull = await readOnlyWorkerTool.execute("ro1", { action: "pull", remote_path: "inbox/a.txt" });
-        expect(blockedPull.isError).toBe(true);
-        expect(blockedPull.content[0]!.text).toContain("写入本地文件");
-        const allowedList = await readOnlyWorkerTool.execute("ro2", { action: "list" });
-        expect(allowedList.isError).not.toBe(true);
-
-        // 用户接管屏幕 B 时返回统一 TAKEN，屏幕 A 不受影响
-        const clientId = "11111111-1111-4111-8111-111111111111";
-        hob.runtime.desktopControl.connected(clientId, scB.id);
-        hob.runtime.desktopControl.take(clientId, scB.id);
-        const takenRes = await routerTool.execute("t1", { action: "list" });
-        expect(takenRes.isError).toBe(true);
-        expect(takenRes.content[0]!.text).toContain("用户正在操作云桌面");
-        const screenAStillOk = await workerTool.execute("t2", { action: "list" });
-        expect(screenAStillOk.isError).not.toBe(true);
-        hob.runtime.desktopControl.release(clientId, scB.id);
-        hob.runtime.desktopControl.disconnected(clientId, scB.id);
-
-        // 切到临时屏并销毁后报错
-        await routerSession.switchScreen(ep.id);
-        await hob.runtime.desktopScreens.deleteScreen(ep.id);
-        const destroyedRes = await routerTool.execute("d1", { action: "list" });
-        expect(destroyedRes.isError).toBe(true);
-        expect(destroyedRes.content[0]!.text).toContain("屏幕不存在或已销毁");
-
-        // 全程不拉起 X/Chrome，不占 CDP 锁
-        expect(desktopScreenUsers(hob.runtime)).toEqual({});
-        expect(desktopd.requests.some((r) => r.pathname.endsWith("/start"))).toBe(false);
-      } finally {
-        await routerSession.dispose();
-        await workerSession.dispose();
-      }
-    } finally {
-      await desktopd.close();
-      hob.close();
-    }
-  });
-
-  it("旧版 desktopd（缺 screen-files 能力）诚实提示升级镜像；.crdownload/.part/.tmp 默认提醒未完成并支持 allow_incomplete", async () => {
+  it("旧版 desktopd（缺 screen-files 能力）诚实提示升级镜像；列表里标出 .crdownload/.part/.tmp 未完成下载", async () => {
     const legacyDesktopd = await startMockFilesDesktopd({
       capabilities: [...MULTI_SCREEN_CAPABILITIES], // 缺 "screen-files"
     });
@@ -547,148 +349,9 @@ describe("desktop-files service & desktop_files tool", () => {
       const listed = await listScreenFiles(hob.runtime, "hob", { dir: "downloads" });
       expect(listed.entries.every((e) => e.incomplete === true)).toBe(true);
 
-      for (const name of ["archive.zip.crdownload", "movie.part", "sheet.tmp"]) {
-        await expect(pullFileFromScreen(
-          hob.runtime,
-          "hob",
-          `downloads/${name}`,
-          undefined,
-          { cwd: workDir, allowedWriteRoots: [workDir] },
-        )).rejects.toMatchObject({ status: 409, code: "incomplete_download" });
-      }
-
-      // allow_incomplete: true 显式允许拉取
-      const forced = await pullFileFromScreen(
-        hob.runtime,
-        "hob",
-        "downloads/archive.zip.crdownload",
-        undefined,
-        { cwd: workDir, allowedWriteRoots: [workDir], allowIncomplete: true },
-      );
-      expect(readFileSync(forced.localPath, "utf8")).toBe("half-downloaded");
     } finally {
       await legacyDesktopd.close();
       await modernDesktopd.close();
-      hob.close();
-    }
-  });
-
-  it("Router（单聊/群主/群成员）、Worker 与 scriptToolList 均正确挂载 desktop_files，且 transcript 与 router-activity 活动标签一致", async () => {
-    const desktopd = await startMockFilesDesktopd();
-    const hob = makeHob();
-    enableDesktop(hob, desktopd.url, desktopd.token);
-
-    try {
-      // 创建一个非主助手并拉进群，核对群主与普通群成员都能用 desktop_files
-      const memberId = "writer";
-      hob.runtime.store.saveAssistant({
-        id: memberId,
-        name: "写手",
-        role: "写作",
-        primary: false,
-        createdAt: new Date().toISOString(),
-      });
-      const group = hob.runtime.groups.create({
-        name: "协作群",
-        purpose: "协作",
-        ownerId: "hob",
-        members: ["hob", memberId],
-      });
-
-      const opened: Array<{ file: string; names: string[]; bashSpawnHook: (arg: { command: string; cwd: string; env: NodeJS.ProcessEnv }) => { env: NodeJS.ProcessEnv } }> = [];
-      const origOpen = hob.runtime.pi.open.bind(hob.runtime.pi);
-      vi.spyOn(hob.runtime.pi, "open").mockImplementation(async (options) => {
-        const result = await origOpen(options);
-        opened.push({
-          file: options.file,
-          names: result.session.getActiveToolNames(),
-          bashSpawnHook: options.bashSpawnHook as never,
-        });
-        return result;
-      });
-
-      await hob.runtime.router.ensure("hob");
-      await hob.runtime.router.ensure("hob", { groupId: group.id });
-      await hob.runtime.router.ensure(memberId, { groupId: group.id });
-      hob.faux.setResponses([call("report", { outcome: "done", result: "完成" }), text("完成")]);
-      await hob.runtime.jobs.start("hob", { title: "文件任务", instruction: "检查桌面文件" });
-      await hob.runtime.jobs.waitIdle();
-
-      const routerSingle = opened.find((item) => item.file.endsWith("/assistants/hob/router.jsonl"))!;
-      const routerGroupOwner = opened.find((item) => item.file.includes(`/groups/${group.id}/`) && item.file.endsWith("hob.jsonl"))!;
-      const routerGroupMember = opened.find((item) => item.file.includes(`/groups/${group.id}/`) && item.file.endsWith(`${memberId}.jsonl`))!;
-      const worker = opened.find((item) => item.file.endsWith("worker.jsonl"))!;
-
-      expect(routerSingle.names).toContain("desktop_files");
-      expect(routerGroupOwner.names).toContain("desktop_files");
-      expect(routerGroupMember.names).toContain("desktop_files");
-      expect(worker.names).toContain("desktop_files");
-
-      // 云桌面未启用时，Router 与 Worker 均不注册 desktop_files
-      const hobOff = makeHob();
-      try {
-        const offOpened: Array<{ file: string; names: string[] }> = [];
-        const origOffOpen = hobOff.runtime.pi.open.bind(hobOff.runtime.pi);
-        vi.spyOn(hobOff.runtime.pi, "open").mockImplementation(async (options) => {
-          const result = await origOffOpen(options);
-          offOpened.push({ file: options.file, names: result.session.getActiveToolNames() });
-          return result;
-        });
-        await hobOff.runtime.router.ensure("hob");
-        hobOff.faux.setResponses([call("report", { outcome: "done", result: "完成" }), text("完成")]);
-        await hobOff.runtime.jobs.start("hob", { title: "无桌面任务", instruction: "测试" });
-        await hobOff.runtime.jobs.waitIdle();
-        expect(offOpened.every((item) => !item.names.includes("desktop_files"))).toBe(true);
-      } finally {
-        hobOff.close();
-      }
-
-      // scriptToolList 放行 desktop_files，且在 node 脚本里能实际调到
-      const session = new DesktopToolSession(hob.runtime, "hob", false, undefined, true);
-      const workDir = join(hob.home, "assistants", "hob", "work");
-      mkdirSync(workDir, { recursive: true });
-      const fileTool = session.filesTool({ cwd: workDir, allowedWriteRoots: [workDir] });
-      expect(scriptToolList([fileTool], false).map((t) => t.name)).toEqual(["desktop_files"]);
-
-      await hob.runtime.scriptTools.start();
-      const cred = hob.runtime.scriptTools.issue({ tools: async () => scriptToolList([fileTool], false) });
-      try {
-        const scriptEnv = hob.runtime.scriptTools.environment({ ...process.env }, cred.token);
-        const { stdout } = await execFileAsync(
-          process.execPath,
-          ["--input-type=module", "-e", "console.log(await tools.desktop_files({ action: 'list' }))"],
-          { env: scriptEnv },
-        );
-        expect(stdout).toContain("当前目录为空");
-      } finally {
-        cred.revoke();
-        await session.dispose();
-      }
-
-      // transcript 与 router-activity 标签核对（中英文 + 空字符串兜底）
-      expect(toolTitle("desktop_files", { action: "list" })).toBe("桌面 · 列出文件");
-      expect(toolTitle("desktop_files", { action: "push", local_path: "/tmp/work/report.pdf" })).toBe("桌面 · 上传 report.pdf");
-      expect(toolTitle("desktop_files", { action: "push", local_path: "", remote_path: "inbox/fallback.pdf" })).toBe("桌面 · 上传 fallback.pdf");
-      expect(toolTitle("desktop_files", { action: "push", local_path: "   ", remote_path: "/data/files/hob/inbox/notes.txt" })).toBe("桌面 · 上传 notes.txt");
-      expect(toolTitle("desktop_files", { action: "push", local_path: "", remote_path: "" })).toBe("桌面 · 上传文件");
-      expect(toolTitle("desktop_files", { action: "pull", remote_path: "/data/files/hob/downloads/data.csv" })).toBe("桌面 · 拉取 data.csv");
-      expect(toolTitle("desktop_files", { action: "pull", remote_path: "", local_path: "/tmp/out.csv" })).toBe("桌面 · 拉取 out.csv");
-      expect(toolTitle("desktop_files", { action: "pull", remote_path: "  ", local_path: "" })).toBe("桌面 · 拉取文件");
-      expect(toolTitle("desktop_files", { action: "delete", remote_path: "inbox/old.txt" })).toBe("桌面 · 删除文件");
-      expect(activityLabel("desktop_files", { action: "list" })).toBe("桌面 · 列出文件");
-      expect(activityLabel("desktop_files", { action: "push", local_path: "a/b.png" })).toBe("桌面 · 上传 b.png");
-      expect(activityLabel("desktop_files", { action: "push", local_path: "", remote_path: "inbox/a.png" })).toBe("桌面 · 上传 a.png");
-      expect(activityLabel("desktop_files", { action: "pull", remote_path: "downloads/c.pdf" })).toBe("桌面 · 拉取 c.pdf");
-      expect(activityLabel("desktop_files", { action: "pull", remote_path: "", local_path: "/tmp/b.pdf" })).toBe("桌面 · 拉取 b.pdf");
-      expect(activityLabel("desktop_files", { action: "delete", remote_path: "inbox/d.txt" })).toBe("桌面 · 删除文件");
-
-      setLocale("en");
-      expect(toolTitle("desktop_files", { action: "list" })).toBe("Desktop · List files");
-      expect(toolTitle("desktop_files", { action: "push", local_path: "report.pdf" })).toBe("Desktop · Upload report.pdf");
-      expect(toolTitle("desktop_files", { action: "pull", remote_path: "downloads/data.csv" })).toBe("Desktop · Pull data.csv");
-      expect(toolTitle("desktop_files", { action: "delete", remote_path: "inbox/old.txt" })).toBe("Desktop · Delete file");
-    } finally {
-      await desktopd.close();
       hob.close();
     }
   });
@@ -1249,137 +912,4 @@ describe("desktop-files service & desktop_files tool", () => {
     }
   });
 
-  it("pull 同名冲突重命名处理超长扩展名与多字节 UTF-8（恒 <=255 字节、字符完整、默认不覆盖既有文件）", async () => {
-    const desktopd = await startMockFilesDesktopd();
-    const hob = makeHob();
-    enableDesktop(hob, desktopd.url, desktopd.token);
-
-    const workDir = join(hob.home, "assistants", "hob", "work");
-    const dlLocalDir = join(workDir, "desktop-downloads");
-    const dlRemoteDir = join(desktopd.dataDir, "files", "hob", "downloads");
-    mkdirSync(workDir, { recursive: true });
-    mkdirSync(dlRemoteDir, { recursive: true });
-
-    const hasLoneSurrogate = (str: string) => /[\uD800-\uDFFF]/.test(str.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g, ""));
-
-    try {
-      // 1. ASCII 超长扩展名（255 字节，扩展名占 254 字节）
-      const asciiName = `a.${"x".repeat(253)}`;
-      expect(Buffer.byteLength(asciiName, "utf8")).toBe(255);
-      writeFileSync(join(dlRemoteDir, asciiName), "ascii-v1");
-      const a1 = await pullFileFromScreen(hob.runtime, "hob", `downloads/${asciiName}`, undefined, {
-        cwd: workDir,
-        allowedWriteRoots: [workDir],
-      });
-      expect(a1.name).toBe(asciiName);
-      expect(readFileSync(a1.localPath, "utf8")).toBe("ascii-v1");
-
-      writeFileSync(join(dlRemoteDir, asciiName), "ascii-v2");
-      const a2 = await pullFileFromScreen(hob.runtime, "hob", `downloads/${asciiName}`, undefined, {
-        cwd: workDir,
-        allowedWriteRoots: [workDir],
-      });
-      expect(a2.name).not.toBe(a1.name);
-      expect(Buffer.byteLength(a2.name, "utf8")).toBeLessThanOrEqual(255);
-      expect(readFileSync(a1.localPath, "utf8")).toBe("ascii-v1");
-      expect(readFileSync(a2.localPath, "utf8")).toBe("ascii-v2");
-
-      // 2. 2 字节 UTF-8 超长扩展名（255 字节）连续拉取 3 次，全部 <=255 字节、不截断半字符、不覆盖前两份
-      const mb2Name = `a.${"é".repeat(126)}x`;
-      expect(Buffer.byteLength(mb2Name, "utf8")).toBe(255);
-      writeFileSync(join(dlRemoteDir, mb2Name), "mb2-v1");
-      const b1 = await pullFileFromScreen(hob.runtime, "hob", `downloads/${mb2Name}`, undefined, {
-        cwd: workDir,
-        allowedWriteRoots: [workDir],
-      });
-      writeFileSync(join(dlRemoteDir, mb2Name), "mb2-v2");
-      const b2 = await pullFileFromScreen(hob.runtime, "hob", `downloads/${mb2Name}`, undefined, {
-        cwd: workDir,
-        allowedWriteRoots: [workDir],
-      });
-      writeFileSync(join(dlRemoteDir, mb2Name), "mb2-v3");
-      const b3 = await pullFileFromScreen(hob.runtime, "hob", `downloads/${mb2Name}`, undefined, {
-        cwd: workDir,
-        allowedWriteRoots: [workDir],
-      });
-      expect(new Set([b1.name, b2.name, b3.name]).size).toBe(3);
-      for (const item of [b1, b2, b3]) {
-        expect(Buffer.byteLength(item.name, "utf8")).toBeLessThanOrEqual(255);
-        expect(item.name).not.toContain("\uFFFD");
-        expect(hasLoneSurrogate(item.name)).toBe(false);
-      }
-      expect(readFileSync(b1.localPath, "utf8")).toBe("mb2-v1");
-      expect(readFileSync(b2.localPath, "utf8")).toBe("mb2-v2");
-      expect(readFileSync(b3.localPath, "utf8")).toBe("mb2-v3");
-
-      // 3. 3 字节中文与 4 字节 emoji 超长扩展名冲突重命名
-      const cjkName = `报.${"测".repeat(83)}a`;
-      expect(Buffer.byteLength(cjkName, "utf8")).toBe(254);
-      writeFileSync(join(dlRemoteDir, cjkName), "cjk-v1");
-      const c1 = await pullFileFromScreen(hob.runtime, "hob", `downloads/${cjkName}`, undefined, {
-        cwd: workDir,
-        allowedWriteRoots: [workDir],
-      });
-      writeFileSync(join(dlRemoteDir, cjkName), "cjk-v2");
-      const c2 = await pullFileFromScreen(hob.runtime, "hob", `downloads/${cjkName}`, undefined, {
-        cwd: workDir,
-        allowedWriteRoots: [workDir],
-      });
-      expect(c2.name).not.toBe(c1.name);
-      expect(Buffer.byteLength(c2.name, "utf8")).toBeLessThanOrEqual(255);
-      expect(c2.name).not.toContain("\uFFFD");
-      expect(readFileSync(c1.localPath, "utf8")).toBe("cjk-v1");
-      expect(readFileSync(c2.localPath, "utf8")).toBe("cjk-v2");
-
-      const emojiName = `a.${"😀".repeat(63)}`;
-      expect(Buffer.byteLength(emojiName, "utf8")).toBe(254);
-      writeFileSync(join(dlRemoteDir, emojiName), "emoji-v1");
-      const e1 = await pullFileFromScreen(hob.runtime, "hob", `downloads/${emojiName}`, undefined, {
-        cwd: workDir,
-        allowedWriteRoots: [workDir],
-      });
-      writeFileSync(join(dlRemoteDir, emojiName), "emoji-v2");
-      const e2 = await pullFileFromScreen(hob.runtime, "hob", `downloads/${emojiName}`, undefined, {
-        cwd: workDir,
-        allowedWriteRoots: [workDir],
-      });
-      expect(e2.name).not.toBe(e1.name);
-      expect(Buffer.byteLength(e2.name, "utf8")).toBeLessThanOrEqual(255);
-      expect(e2.name).not.toContain("\uFFFD");
-      expect(hasLoneSurrogate(e2.name)).toBe(false);
-      expect(readFileSync(e1.localPath, "utf8")).toBe("emoji-v1");
-      expect(readFileSync(e2.localPath, "utf8")).toBe("emoji-v2");
-
-      // 4. .hob-pull.tmp 同名冲突不生成与内部拉取临时文件正则相撞的文件名
-      writeFileSync(join(dlRemoteDir, ".hob-pull.tmp"), "tmp-v1");
-      const t1 = await pullFileFromScreen(hob.runtime, "hob", "downloads/.hob-pull.tmp", undefined, {
-        cwd: workDir,
-        allowedWriteRoots: [workDir],
-        allowIncomplete: true,
-      });
-      writeFileSync(join(dlRemoteDir, ".hob-pull.tmp"), "tmp-v2");
-      const t2 = await pullFileFromScreen(hob.runtime, "hob", "downloads/.hob-pull.tmp", undefined, {
-        cwd: workDir,
-        allowedWriteRoots: [workDir],
-        allowIncomplete: true,
-      });
-      expect(t2.name).not.toBe(".hob-pull.tmp");
-      expect(t2.name).not.toMatch(/^\.hob-pull-[0-9a-f]+\.tmp$/i);
-      expect(readFileSync(t1.localPath, "utf8")).toBe("tmp-v1");
-      expect(readFileSync(t2.localPath, "utf8")).toBe("tmp-v2");
-
-      // 5. sanitizeUploadFilename 处理多字节 stem + 254 字节超长扩展名绝不超 255 字节
-      const sanitizedOverlong = sanitizeUploadFilename(`中文.${"x".repeat(253)}`);
-      expect(Buffer.byteLength(sanitizedOverlong, "utf8")).toBeLessThanOrEqual(255);
-      expect(sanitizedOverlong).not.toContain("\uFFFD");
-      expect(sanitizedOverlong).not.toBe(".");
-      expect(sanitizedOverlong).not.toBe("..");
-
-      // 本地下载目录无任何 .hob-pull-*.tmp 临时文件残留
-      expect(readdirSync(dlLocalDir).filter((name) => /^\.hob-pull-[0-9a-f]+\.tmp$/i.test(name))).toEqual([]);
-    } finally {
-      await desktopd.close();
-      hob.close();
-    }
-  });
 });

@@ -8,7 +8,7 @@
 //
 // 属性分类（详见 docs/architecture.md「归属树」）：
 // 1. 继承，可覆盖：自己设了用自己的，没设往上找，直到全局/默认（模型、群话题的回应方式）
-// 2. 继承，上级定了就锁住：上级设了，下级只能跟随；上级没设，下级可自己设（工作目录）
+// 2. 继承，上级定了就锁住：上级设了，下级只能跟随；上级没设，下级可自己设（工作目录、渠道）
 // 3. 合并：上级的加本级的，本级可改写、停用上级某条（规则有 own/changed/hidden 语义，由 topic-config.ts 负责，不硬塞进这里）
 // 4. 在哪建归哪 / 固定在一层：用 Place 记出处（定时、任务、应用、卡片、提问）或固定归某层（技能、记忆、补充提示词等）
 import type { Assistant, AssistantTopic, Group, GroupReplyMode, Place } from "../../shared/types.ts";
@@ -34,7 +34,7 @@ export interface GroupTopicNode {
   topicId: string;
 }
 
-/** 归属树上的四种对话节点引用（纯对象、可直接序列化存入持久化数据）。 */
+/** 归属树上的四种对话节点引用（纯对象、可直接序列化存入渠道绑定等持久化数据）。 */
 export type OwnerNode = AssistantNode | AssistantTopicNode | GroupNode | GroupTopicNode;
 
 /** 归属链上的节点：四种对话节点加上树根 `"global"`。 */
@@ -50,14 +50,16 @@ export interface ResolvedValue<T, S = ValueSource> {
   inherited?: { value: T; source: S };
 }
 
-/** 「继承，上级定了就锁住」类属性。 */
-export type LockableProp = "cwd";
+/** 「继承，上级定了就锁住」类属性：工作目录与渠道。 */
+export type LockableProp = "cwd" | "channel";
 
 /** 归属树查询所需的最小只读 Store 接口。 */
 export interface OwnershipStore {
   assistant(id: string): Assistant | undefined;
   assistantTopic(aid: string, tid: string): AssistantTopic | undefined;
   group(id: string): Group | undefined;
+  /** 可选：查直接绑在某个对话节点上的渠道线路 id（供 resolveChannel / lockedBy(..., "channel") 使用）。 */
+  channelLineId?(node: OwnerNode): string | undefined;
 }
 
 /** 节点的稳定字符串键：`a:<aid>`、`at:<aid>:<tid>`、`g:<gid>`、`gt:<tid>`。 */
@@ -248,10 +250,16 @@ function ownCwd(node: OwnerNode, store: OwnershipStore): string | undefined {
   }
 }
 
+function ownChannel(node: OwnerNode, store: OwnershipStore): string | undefined {
+  return store.channelLineId?.(node);
+}
+
 function ownLockableValue(node: OwnerNode, prop: LockableProp, store: OwnershipStore): string | undefined {
   switch (prop) {
     case "cwd":
       return ownCwd(node, store);
+    case "channel":
+      return ownChannel(node, store);
   }
 }
 
@@ -288,6 +296,31 @@ export function resolveCwd(node: OwnerNode, store: OwnershipStore): ResolvedValu
     return { value, source: locker, inherited: { value, source: locker } };
   }
   const own = ownCwd(node, store);
+  if (own !== undefined) {
+    return {
+      value: own,
+      source: node,
+      inherited: { value: undefined, source: "default" },
+    };
+  }
+  return {
+    value: undefined,
+    source: "default",
+    inherited: { value: undefined, source: "default" },
+  };
+}
+
+/**
+ * 解析节点生效的渠道线路 id（锁住类属性：上级优先于本级）。
+ * 未绑定且上级未绑定时返回 `{ value: undefined, source: "default", inherited: ... }`。
+ */
+export function resolveChannel(node: OwnerNode, store: OwnershipStore): ResolvedValue<string | undefined> {
+  const locker = lockedBy(node, "channel", store);
+  if (locker) {
+    const value = ownChannel(locker, store);
+    return { value, source: locker, inherited: { value, source: locker } };
+  }
+  const own = ownChannel(node, store);
   if (own !== undefined) {
     return {
       value: own,

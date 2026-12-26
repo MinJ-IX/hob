@@ -1,15 +1,17 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Bootstrap, HobEvent, PluginUpdate } from "../../shared/types.ts";
+import { closeDb } from "../src/db.ts";
 import { createApp } from "../src/http.ts";
 import { startHob } from "../src/main.ts";
 import { PluginStore } from "../src/plugin-store.ts";
 import { findPluginUpdates, PluginUpdateChecker } from "../src/plugin-updates.ts";
 import { seedBuiltinVault } from "../src/dev-team.ts";
 import { makeHob } from "./helpers.ts";
+import { readFileSync, rmSync, writeFileSync } from "./stored-files.ts";
 
 const dirs: string[] = [];
 const servers: Server[] = [];
@@ -256,9 +258,48 @@ describe("PluginUpdateChecker", () => {
     await vi.advanceTimersByTimeAsync(60_000);
     expect(checks).toBe(2);
 
-    checker.stop();
+    await checker.stop();
     await vi.advanceTimersByTimeAsync(180_000);
     expect(checks).toBe(2);
+  });
+
+  it("刚查过的源，再启动时不查，到了间隔再查", async () => {
+    vi.useFakeTimers();
+    const home = tempDir();
+    const store = new PluginStore(home, undefined, "file:///missing");
+    const checked: string[] = [];
+    store.sources.refresh = async (id) => { checked.push(id); };
+    store.sources.list = () => [
+      { id: "fresh", url: "file:///a", name: "甲", updatedAt: new Date(Date.now() - 1_000).toISOString() },
+      { id: "stale", url: "file:///b", name: "乙", updatedAt: new Date(Date.now() - 61_000).toISOString() },
+    ];
+    const checker = new PluginUpdateChecker({ store, intervalMs: 60_000 });
+    checker.start();
+    expect(checked).toEqual(["stale"]);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(checked).toEqual(["stale", "fresh", "stale"]);
+    await checker.stop();
+  });
+
+  it("正在拉的时候停下：不等它拉完，之后也不会把删掉的目录又建出来", async () => {
+    const home = tempDir();
+    let asked!: () => void;
+    const reached = new Promise<void>((resolve) => { asked = resolve; });
+    const server = createServer(() => asked());
+    servers.push(server);
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const store = new PluginStore(home, undefined, `http://127.0.0.1:${(server.address() as import("node:net").AddressInfo).port}/index.json`);
+    const checker = new PluginUpdateChecker({ store });
+    checker.start();
+    await reached;
+    await checker.stop();
+    expect(store.sources.list()[0]).not.toHaveProperty("error");
+    closeDb(home);
+    rmSync(home, { recursive: true, force: true });
+    server.closeAllConnections();
+    await expect(store.sources.refresh("official")).rejects.toThrow("Hob 正在停止");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(existsSync(home)).toBe(false);
   });
 
   it("startHob 会启动定时插件更新检查并在 close 时停止", async () => {

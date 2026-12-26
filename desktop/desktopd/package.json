@@ -1,6 +1,6 @@
 {
   "name": "hob-desktopd",
-  "version": "1.33.0",
+  "version": "2.0.0",
   "private": true,
   "description": "Hob 云桌面服务：监督 Xvnc + openbox，对外只开一个带令牌的 HTTP/WS 端口。",
   "type": "module",
@@ -12,6 +12,6 @@
     "node": ">=22"
   },
   "dependencies": {
-    "ws": "^8.18.0"
+    "ws": "^8.23.0"
   }
 }

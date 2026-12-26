@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, symlinkSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +9,7 @@ import { PluginStore } from "../src/plugin-store.ts";
 import { PluginSources, sourceName } from "../src/plugin-sources.ts";
 import { searchPluginsTool } from "../src/search-plugins.ts";
 import { PluginHost } from "../src/plugin-host.ts";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "./stored-files.ts";
 
 const dirs: string[] = [];
 const servers: Server[] = [];

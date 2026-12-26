@@ -4,11 +4,14 @@ import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, read
 import { fileURLToPath } from "node:url";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
-import { PluginSources, OFFICIAL_SOURCE } from "./plugin-sources.ts";
+import { PluginSources, OFFICIAL_SOURCE, type PluginSourcesOptions } from "./plugin-sources.ts";
+import { offersPlugin } from "./quota.ts";
 import type { ProxyEnvironmentSettings } from "./network-proxy.ts";
 import { avatarSeriesDeclarations, binDeclaration, diffCapabilities, pluginCapabilities, pluginConfig, profileDeclaration, providerDeclarations, validatePluginValues, type PluginCapabilitySnapshot, type PluginConfig, type PluginConfigValue } from "./plugin-config.ts";
 import { readSecrets, writeSecret } from "./secrets.ts";
-import { engineDir, systemDir } from "./config.ts";
+import { engineDir } from "./config.ts";
+import { userDb } from "./db.ts";
+import { inContainers } from "./sandbox/workspace.ts";
 import { isDirectoryPath, isFilePath, listSubdirs } from "./fs-scan.ts";
 import { scrubSubprocessEnv } from "./subprocess-env.ts";
 import { markDefaultPluginUninstalled } from "./dev-team.ts";
@@ -104,12 +107,13 @@ const mcpOrEmpty = (dir: string, manifest: unknown): Obj => {
   throw new Error(`插件 ${basename(dir)} 缺少 mcp.json`);
 };
 
+const PLUGINS = "system/plugins.json";
+
 /** Plugin files and user state are independent: updating files preserves settings. */
 export class PluginStore {
   readonly sources: PluginSources;
   onChanged?: () => void;
-  constructor(readonly home: string, proxy?: () => ProxyEnvironmentSettings, officialUrl?: string) { this.sources = new PluginSources(home, proxy, officialUrl); }
-  private get path(): string { return join(systemDir(this.home), "plugins.json"); }
+  constructor(readonly home: string, proxy?: () => ProxyEnvironmentSettings, officialUrl?: string, sourceOptions?: PluginSourcesOptions) { this.sources = new PluginSources(home, proxy, officialUrl, sourceOptions); }
   private dir(id: string): string {
     if (!validId.test(id)) throw new Error(`插件 id 无效：${id}`);
     return join(this.home, "plugins", id);
@@ -127,8 +131,7 @@ export class PluginStore {
   }
   private builtinEntry(id: string) { return this.builtinCatalog().find(entry => entry.id === id); }
   private read(): Document {
-    if (!existsSync(this.path)) return { plugins: [] };
-    const value = readJson(this.path);
+    const value = userDb(this.home).read<unknown>(PLUGINS, { plugins: [] });
     if (!object(value) || !Array.isArray(value.plugins)) throw new Error("plugins.json 格式无效");
     const ids = new Set<string>();
     for (const p of value.plugins) {
@@ -138,12 +141,7 @@ export class PluginStore {
     return value as unknown as Document;
   }
   private write(doc: Document): void {
-    mkdirSync(systemDir(this.home), { recursive: true });
-    const temp = `${this.path}.${randomUUID()}.tmp`;
-    try {
-      writeFileSync(temp, `${JSON.stringify(doc, null, 2)}\n`, { mode: 0o600 });
-      renameSync(temp, this.path);
-    } finally { rmSync(temp, { force: true }); }
+    userDb(this.home).write(PLUGINS, doc);
     this.onChanged?.();
   }
   list(): InstalledPlugin[] { return this.read().plugins; }
@@ -213,8 +211,8 @@ export class PluginStore {
     return { content: readFileSync(actual), type };
   }
   catalog() { return [...this.builtinCatalog(), ...this.sources.catalog()]; }
-  /** Copy an official plugin source to an isolated staging directory before provider dependencies are installed. */
-  prepareProviderDirectory(id: string, update = false, sourceId?: string): string {
+  /** 按需备好可安装插件目录（format: 1 会先下载并校验插件包），供安装与更新共用。 */
+  async prepareProviderDirectory(id: string, update = false, sourceId?: string): Promise<string> {
     const installed = this.list().find((plugin) => plugin.id === id);
     const wanted = update ? installed?.source : (sourceId ?? (id === "vault" ? BUILTIN_SOURCE : OFFICIAL_SOURCE));
     const entry = wanted === BUILTIN_SOURCE ? this.builtinEntry(id) : this.catalog().find((item) => item.id === id && item.source === wanted);
@@ -222,10 +220,21 @@ export class PluginStore {
     if (entry.error) throw new Error(entry.error);
     if (update && installed?.source === "custom") throw new Error("自定义插件不能从插件源更新");
     if (update && !installed) throw new Error(`插件 ${id} 未安装`);
-    if (!update && installed) throw new Error(`插件 ${id} 已安装`);
+    if (!update && installed) {
+      if (installed.source !== wanted) {
+        const installedManifest = this.files(id).manifest;
+        const name = typeof installedManifest.displayName === "string" ? installedManifest.displayName : typeof installedManifest.name === "string" ? installedManifest.name : id;
+        throw new Error(`已经装了来自「${installed.sourceName ?? this.sources.list().find(s => s.id === installed.source)?.name ?? installed.source}」的 ${name}，先卸载它再装这个`);
+      }
+      throw new Error(`插件 ${id} 已安装`);
+    }
+    if (!update && !offersPlugin(this.home, entry.manifest)) {
+      throw new Error("这台服务器不提供这个插件");
+    }
+    const sourceDir = wanted === BUILTIN_SOURCE ? entry.path : await this.sources.ensurePluginPackage(id, wanted!);
     const staging = join(this.home, `.plugin-stage-${randomUUID()}`);
     try {
-      cpSync(entry.path, staging, { recursive: true, errorOnExist: true });
+      cpSync(sourceDir, staging, { recursive: true, errorOnExist: true });
       return staging;
     } catch (error) {
       rmSync(staging, { recursive: true, force: true });
@@ -240,10 +249,6 @@ export class PluginStore {
     const entry = wanted === BUILTIN_SOURCE ? this.builtinEntry(id) : this.catalog().find(item => item.id === id && item.source === wanted);
     if (!entry) throw new Error(`插件源没有插件 ${id}`);
     if (entry.error) throw new Error(entry.error);
-    const source = preparedSource ?? entry.path;
-    const manifest = readJson(join(source, "plugin.json"));
-    const mcp = mcpOrEmpty(source, manifest);
-    const definitions = pluginConfig(manifest, mcp);
     if (old && !update && old.source !== wanted) {
       const installedManifest = this.files(id).manifest;
       const name = typeof installedManifest.displayName === "string" ? installedManifest.displayName : typeof installedManifest.name === "string" ? installedManifest.name : id;
@@ -251,7 +256,13 @@ export class PluginStore {
     }
     if (old && !update) throw new Error(`插件 ${id} 已安装`);
     if (!old && update) throw new Error(`插件 ${id} 未安装`);
+    if (!update && !offersPlugin(this.home, entry.manifest)) throw new Error("这台服务器不提供这个插件");
     if (old && !force && !newerPluginVersion(entry.version, old.version)) return old;
+    const source = preparedSource ?? (wanted === BUILTIN_SOURCE ? entry.path : this.sources.preparedPluginDir(id, wanted!));
+    const manifest = readJson(join(source, "plugin.json"));
+    if (!update && object(manifest) && !offersPlugin(this.home, manifest)) throw new Error("这台服务器不提供这个插件");
+    const mcp = mcpOrEmpty(source, manifest);
+    const definitions = pluginConfig(manifest, mcp);
     const nextCapabilities = pluginCapabilities(manifest, mcp);
     let previousCapabilities = old?.approvedCapabilities;
     if (old && !previousCapabilities) {
@@ -401,6 +412,7 @@ export class PluginStore {
     const version = typeof manifest.version === "string" && manifest.version.trim() ? manifest.version.trim() : "0.0.0";
     const mcp = mcpOrEmpty(source, manifest);
     pluginConfig(manifest, mcp);
+    if (!offersPlugin(this.home, manifest)) throw new Error("这台服务器不提供这个插件");
     const doc = this.read();
     if (doc.plugins.some((p) => p.id === id)) throw new Error(t("插件 {id} 已安装，先卸载再装", { id }));
     const declaration = profileDeclaration(manifest);
@@ -472,6 +484,7 @@ export class PluginStore {
     const manifest = { name: id, version: "1.0.0", userConfig: config };
     const mcp = { mcpServers: { [id]: entry } };
     const definitions = pluginConfig(manifest, mcp);
+    if (!legacyMcp && !offersPlugin(this.home, manifest)) throw new Error("这台服务器不提供这个插件");
     const scrubbedEnv = scrubSubprocessEnv(process.env);
     if (!legacyMcp) for (const [name, field] of Object.entries(definitions)) if (field.sensitive && values[name] === undefined && scrubbedEnv[name] !== undefined) values[name] = scrubbedEnv[name]!;
     const plugin: InstalledPlugin = { id, version: "1.0.0", source: "custom", enabled: valid.entry.enabled, tools, config: {}, ...(legacyMcp ? { legacyMcp: true } : {}), ...(secretCommands.length ? { secretCommands } : {}) };
@@ -768,8 +781,8 @@ export class PluginStore {
   }
   runMode(id: string): PluginRunMode {
     if (this.isKeepAlive(id)) return "resident";
-    const raw = this.get(id).runMode;
-    return raw === "idle" ? "idle" : "resident";
+    // 服务器版每人的内存有上限，一个常驻的服务会让他的容器一直开着：没选过的闲了就停，用到再起
+    return this.get(id).runMode ?? (inContainers() ? "idle" : "resident");
   }
   /** 凭据插件有没有开「代填两步验证码」（和 runMode 一样放在插件自己的记录里，默认关） */
   fillTotp(id: string): boolean {

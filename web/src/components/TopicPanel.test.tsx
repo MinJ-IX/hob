@@ -228,8 +228,8 @@ describe("P3 群话题右栏与成员行", () => {
     expect(html).toContain("<span>规则</span><small>2 条</small>");
     // 模型入口：显示实际生效的默认模型
     expect(html).toContain("<span>模型</span><small>本话题 · p/topic-work</small>");
-    // 没点名时：本话题 · 全员回应
-    expect(html).toContain("<span>没点名时</span><small>本话题 · 全员回应</small>");
+    // 未点名时：本话题 · 全员回应
+    expect(html).toContain("<span>未点名时</span><small>本话题 · 全员回应</small>");
 
     // 正在做 & 任务页签：只含 j-t1，不含 j-g 与 j-t2
     expect(html).toContain("进行中 1");

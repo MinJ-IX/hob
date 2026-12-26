@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -19,6 +19,7 @@ import { SettingsStore, defaultSettings } from "../src/settings.ts";
 import { UsageService } from "../src/usage.ts";
 import type { UsagePrices } from "../src/usage-prices.ts";
 import { makeHob, waitFor } from "./helpers.ts";
+import { rmSync, writeFileSync } from "./stored-files.ts";
 
 function fakeInfo(ref: string, reasoning = false): ModelInfo {
   const slash = ref.indexOf("/");
@@ -41,6 +42,7 @@ function fakeCatalog(refs: Array<string | { ref: string; reasoning?: boolean }>)
   return {
     get: async () => list,
     find: (ref: string) => list.find((item) => item.ref === ref),
+    current: (ref: string) => list.find((item) => item.ref === ref),
   } as unknown as ModelCatalog;
 }
 

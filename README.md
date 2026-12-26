@@ -11,13 +11,13 @@ hands longer work to background jobs, and checks with you when your rules say a 
 [![Docker image](https://img.shields.io/badge/docker-ghcr.io%2Fffattiger%2Fhob-2496ed)](https://github.com/FFatTiger/hob/pkgs/container/hob)
 ![Requires Node.js 22 or newer](https://img.shields.io/badge/node-%E2%89%A5%2022-339933)
 [![One-click demo on CNB](https://img.shields.io/badge/CNB-30s%20demo-e8590c)](https://cnb.cool/hob-bot/hob)
-[![MIT license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![Hob Community License](https://img.shields.io/badge/license-Hob%20Community-blue)](LICENSE)
 
 [Website](https://hob-bot.com) · [WeChat Group](https://github.com/FFatTiger/hob/issues/69) · [中文说明](README.zh-CN.md) · [Quick start](#quick-start) · [Deploy](#deploy) · [Architecture](docs/architecture.md)
 
 </div>
 
-> The interface is available in English and Chinese. Hob is a single-user app that runs on your own machine or server with your own model API keys.
+> The interface is available in English and Chinese. Hob runs on your own machine or server with your own model API keys, for you alone or for several people.
 
 ![The main assistant hands a request to a job: the side panel follows the job's live steps, and the result comes back into the chat](docs/screenshots/en/assistant.webp)
 
@@ -88,12 +88,16 @@ Install tool plugins from the marketplace—starting with GitHub, Cloudflare, Gm
 
 ## Also included
 
+- **Your own computers**: run one command from **Settings → Computers** on a Mac, Windows or Linux machine, and assistants can run commands and edit files there, even when Hob itself runs on a server. The computer connects out to Hob, so no port has to be opened.
+- **Chat apps**: talk to the same assistants from Telegram, WeChat or Feishu. Connect one under **Settings → Channels**; other platforms can be added with a plugin.
+- **Several people**: with the Docker setup in [deploy/server](deploy/server), everyone has an account, data and containers of their own. They sign in with email, a third-party account or your own single sign-on (OIDC), and use the models and search you share.
+- **Remote access**: open Hob, its apps and its webhooks to your own Tailscale network, or to the internet, under **Settings → Remote access**. No domain or certificate is needed, it is off by default, and signing in still takes your password.
 - **Models**: built-in providers such as Anthropic, OpenAI, Google, DeepSeek and OpenRouter only need an API key; any OpenAI- or Anthropic-compatible endpoint works too. npm and source installs can also use your local Claude Code subscription, and provider plugins in the marketplace cover existing subscriptions and accounts.
 - **Knowledge bases**: organize and preview files, bind them to assistants and follow citations back to the source; with an embedding model you get hybrid search, including PDF text.
 - **Web search**: OpenAI Responses API, SearXNG, Exa, Tavily, Brave, Serper, Jina, Firecrawl, Perplexity, You.com and Ollama.
 - **Memory**: stored locally via `@tea-agent/pi-agent-memory` (local-only Markdown store with SQLite FTS5 keyword search, per-turn automatic recall into user context, and one-time legacy `pi-memory` migration), in Kioku (native HTTP/MCP integration with browser device sign-in, deployment environment takeover, and idempotent migration from local `MEMORY.md`), or in [Lore](https://github.com/FFatTiger/lore).
 - **Pages and images**: assistants can present comparisons and research as pages in the side panel, and generate or edit images through an OpenAI-compatible image API.
-- **Passwords**: a built-in local vault, or Bitwarden. When a site needs a login, Hob checks the address and, once you approve, fills the username and password into the cloud desktop page itself; a new site takes one entry on a card, and a password you type yourself on the desktop can be saved for next time.
+- **Passwords**: a built-in encrypted vault with its own page under **Settings → Passwords**, or Bitwarden. When a site needs a login, Hob checks the address and, once you approve, fills the username and password into the cloud desktop page itself; a new site takes one entry on a card, and a password you type yourself on the desktop can be saved for next time.
 - **Project folders**: give a group, topic or assistant a project folder when you create it. Work there starts in that folder and reads the project's `AGENTS.md`; jobs run in it, or in a subfolder such as a worktree so several can work in parallel.
 - **Favorites, search and export**: favorite a message, search every conversation, export one as Markdown.
 - **Usage**: requests, tokens and estimated cost by model, by assistant and by background feature. Everything that calls a model without you asking (the feed, proactive messages, suggestions, topic titles) can be turned off in one place under **Settings → Background features**.
@@ -113,7 +117,7 @@ curl -X POST "http://<your Hob address>/api/webhooks/in/wh_xxxx" \
   -d '{"script":"shuabao","status":"done","rows":38}'
 ```
 
-- **Authentication**: `Authorization: Bearer <secret>` by default, or HMAC-SHA256 over the raw body sent as `X-Webhook-Signature: sha256=<value>`. Bearer mode stores only a one-way SHA-256 hash on disk; HMAC mode stores the single symmetric signing secret locally in `webhooks.json` with `0600` permissions so the server can verify signatures, and the UI displays the secret only once when created, rotated, or switched between auth modes.
+- **Authentication**: `Authorization: Bearer <secret>` by default, or HMAC-SHA256 over the raw body sent as `X-Webhook-Signature: sha256=<value>`. Secrets are stored encrypted, with the key in a separate file that only Hob's user can read. The interface shows a secret once, when it is created, rotated or switched between modes.
 - **Deduplication**: the same delivery id (`X-Webhook-Id` or `Idempotency-Key`) runs once, so retries never start a second job.
 - **Filtering**: accept only certain event types (`X-Webhook-Event`), and/or match payload fields with `field=value` including dotted paths such as `meta.script`. Anything that does not match is recorded as skipped instead of bothering the assistant.
 - **Rate limits**: at most 10 deliveries per URL per minute, a cap on unfinished jobs per URL (3 by default), and 10 wrong secrets in a row lock out further wrong secrets for 15 minutes (the right secret still gets through, so knowing the URL is not enough to block a sender).
@@ -245,8 +249,14 @@ Official tool plugins (MCP) and OpenCode-compatible provider plugins live in [FF
 
 ## License
 
-[MIT](LICENSE). The bundled noVNC client is licensed under MPL-2.0 and Playwright under Apache-2.0.
+[Hob Community License](LICENSE): Apache License 2.0 with additional conditions.
 
-This open-source project is linked with and endorses the [LINUX DO community](https://linux.do).
+- **Free**: using and modifying Hob for yourself, your household or your own organization, commercially or not, and passing on unmodified copies.
+- **Needs a commercial license**: offering Hob to third parties as a hosted service, and distributing modified versions or products that include a substantial part of Hob. Forks made to propose changes, and plugins, apps and skills that contain no Hob code, are not affected.
+- **Contributions**: by submitting one, you agree that it may be used under this license, under other terms and in commercial products, and that future versions may change the license.
+
+Versions already released under the MIT License remain under it. The [license text](LICENSE) takes precedence over this summary. The bundled noVNC client is licensed under MPL-2.0 and Playwright under Apache-2.0.
+
+This project is linked with and endorses the [LINUX DO community](https://linux.do).
 
 Join the [WeChat community group](https://github.com/FFatTiger/hob/issues/69) for discussions, feedback, and plugin sharing.

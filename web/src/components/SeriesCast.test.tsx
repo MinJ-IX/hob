@@ -172,18 +172,18 @@ describe("设计页：说一句话 → 构思 → 定基准 → 画其余的", (
     expect(plain).toContain("铁皮队长");
     // 构思表只有两行，两个开关（只有主助手那个没有标志物）
     expect((html.match(/class="cast-row"/g) ?? []).length).toBe(2);
-    expect(plain).toContain("重新想");
-    expect(plain).toContain("开始画");
+    expect(plain).toContain("重新构思");
+    expect(plain).toContain("开始绘制");
   });
 
-  it("定基准：只画主助手的头像，画好了有「用这张定调」和「重画」", () => {
+  it("定基准：只画主助手的头像，画好了有「设为基准」和「重画」", () => {
     setup({ avatarGen: { generated: [], runs: [castRun302("hob", "lion")], series: [BASE], seriesErrors: [] } });
     const html = renderToStaticMarkup(<SeriesDesign id={BASE.id} />);
     const plain = text(html);
     expect(designStage(BASE)).toBe("定基准");
-    expect(plain).toContain("先画主助手的头像");
+    expect(plain).toContain("先绘制主助手的头像");
     expect(plain).toContain("主助手的外观和动作");
-    expect(plain).toContain("用这张定调");
+    expect(plain).toContain("设为基准");
     expect(plain).toContain("重画");
   });
 

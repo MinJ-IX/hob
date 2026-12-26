@@ -29,7 +29,8 @@ import {
   savedBackgroundModel,
 } from "../../shared/background.ts";
 import { readGroupDefaultModel, readGroupMemberModel } from "../../shared/group-models.ts";
-import { contextText, guessModelScores, scoreSummary } from "../../shared/model-note.ts";
+import { t } from "../../shared/i18n.ts";
+import { contextText, scoresOf, scoreSummary } from "../../shared/model-note.ts";
 import {
   THINKING_LEVELS,
   THINKING_TEXT,
@@ -40,9 +41,15 @@ import {
 } from "../../shared/thinking.ts";
 import type { PiHost } from "./pi.ts";
 import { visionModelRef } from "./vision.ts";
+import { admin, ownKeysOf } from "./quota.ts";
+import { isHostHome } from "./user-context.ts";
 
 // 思考档的规则（档位、默认范围、默认字符、规整）在 shared/thinking.ts：前后端和假后端共用一份。
 export { THINKING_LEVELS, isThinkingLevel };
+
+/** 共用模型在用的人那边的服务商 id（oauth-policy.ts 的 RESERVED_PROVIDER_IDS 里留着，别人不能起这个名）。 */
+export const SHARED_PROVIDER = "hob-shared";
+export const isShared = (ref: string): boolean => ref.startsWith(`${SHARED_PROVIDER}/`);
 
 /** 保存自定义思考档前的校验：不合法就报错（http 回 400），界面原样显示原因。 */
 export function checkThinkingMap(raw: unknown): ThinkingLevelMapSetting {
@@ -82,7 +89,7 @@ export function fitThinking(levels: ThinkingLevel[], wants: ThinkingLevel): Thin
 
 /** 这一轮（对话或任务）的思考档：设置里的档这个模型没有，就往下取最近的一档。 */
 export function thinkingForPick(pick: ModelPick, catalog: ModelCatalog): ThinkingLevel {
-  return fitThinking(thinkingLevelsOf(catalog.find(pick.ref)), pick.thinking);
+  return fitThinking(thinkingLevelsOf(catalog.current(pick.ref)), pick.thinking);
 }
 
 function infoOf(model: Model<any>, settings: ModelSettings): ModelInfo {
@@ -111,6 +118,10 @@ function infoOf(model: Model<any>, settings: ModelSettings): ModelInfo {
 /** 有凭据可用的聊天模型，缓一小会儿（设置页和每次分派任务都要看它）。 */
 export class ModelCatalog {
   private list: ModelInfo[] = [];
+  /** 管理员排在第一个的共用模型 */
+  private firstShared?: string;
+  /** 服务方给共用模型写的用途，按模型的引用 */
+  sharedUses: Record<string, Pick<ModelInfo, "note" | "scores">> = {};
   private loadedAt = 0;
   private loading?: Promise<void>;
   private generation = 0;
@@ -150,6 +161,15 @@ export class ModelCatalog {
     return this.isModelCurrentlyUsable(found, this.now()) ? found : undefined;
   }
 
+  /**
+   * 设置里选着的这个，现在实际用哪个。共用模型归管理员挑，换供应商、下架时选着它的人没做错什么，也没法自己修：
+   * 换成现在还提供的第一个（对话里会说一声，见 Router 的 noteSwap）。自己填 Key 的删掉了就是没有，不替他换成别的花钱；
+   * 管理员不让他用自己的 Key 时，他原来选的也换成共用的第一个，让用了自己恢复。
+   */
+  current(ref: string): ModelInfo | undefined {
+    return this.find(ref) ?? ((isShared(ref) || !ownKeysOf(this.pi.home)) && this.firstShared ? this.find(this.firstShared) : undefined);
+  }
+
   async get(maxAgeMs = 30_000): Promise<ModelInfo[]> {
     const currentNow = this.now();
     if (
@@ -180,8 +200,11 @@ export class ModelCatalog {
     // 在途加载期间若发生 reset()（服务商变更、重导、删除等），丢弃旧结果避免回填
     if (gen !== this.generation) return;
     const currentNow = this.now();
+    const first = models.find((model) => model.provider === SHARED_PROVIDER);
+    this.firstShared = first && `${first.provider}/${first.id}`;
     const nextList = models
       .map((model) => infoOf(model, this.settings()))
+      .map((info) => ({ ...info, ...this.sharedUses[info.ref] }))
       .filter((model) => {
         const deadline = usability.get(model.provider);
         return deadline === undefined || currentNow < deadline;
@@ -200,16 +223,16 @@ export class ModelCatalog {
   }
 }
 
-/** 旧名单没有分数时按模型名称推测，保留用户的补充说明。 */
+/** 用途：分数和说明，用户自己填过的优先。 */
 export function noteOf(entry: RosterEntry, catalog: ModelCatalog): string {
-  const info = catalog.find(entry.ref);
-  const scores = entry.scores ?? guessModelScores(info ?? { id: entry.ref.split("/").at(-1) ?? entry.ref, name: "", reasoning: false });
-  return [scoreSummary(scores), ...(info?.input.includes("image") ? ["可查看图片"] : []), ...(info ? [`上下文 ${contextText(info.contextWindow)}`] : []), ...(entry.note.trim() ? [`补充：${entry.note.trim()}`] : [])].join(" · ");
+  const info = catalog.current(entry.ref);
+  const note = entry.note.trim() || info?.note;
+  return [scoreSummary(scoresOf(entry, info)), ...(info?.input.includes("image") ? ["可查看图片"] : []), ...(info ? [`上下文 ${contextText(info.contextWindow)}`] : []), ...(note ? [`补充：${note}`] : [])].join(" · ");
 }
 
 /** 助手的名字：注册表里有名字就用，没有就用 ref。 */
 export function nameOf(ref: string, catalog: ModelCatalog): string {
-  return catalog.find(ref)?.name ?? ref;
+  return catalog.current(ref)?.name ?? ref;
 }
 
 export function groupModelPick(
@@ -238,7 +261,7 @@ export function groupModelPick(
       .find(
         ([, pick]) =>
           pick &&
-          catalog.find(pick.ref) &&
+          catalog.current(pick.ref) &&
           allowed.includes(pick.ref),
       );
     const source = found?.[0] ?? "global";
@@ -271,9 +294,9 @@ export function groupDefaultModelPick(
   const isTopic = Boolean(group.parentId || overrides !== undefined);
   const fit = (raw: ModelPick | undefined): ModelPick | undefined => {
     if (!raw) return undefined;
-    const info = catalog.find(raw.ref);
+    const info = catalog.current(raw.ref);
     if (!info) return undefined;
-    return { ref: raw.ref, thinking: fitThinking(thinkingLevelsOf(info), raw.thinking) };
+    return { ref: info.ref, thinking: fitThinking(thinkingLevelsOf(info), raw.thinking) };
   };
   const groupPick = fit(readGroupDefaultModel(group.models));
   const topicPick = isTopic ? fit(readGroupDefaultModel(ov?.models)) : undefined;
@@ -323,7 +346,7 @@ export function assistantTopicModelPick(
       .find(
         ([, pick]) =>
           pick &&
-          catalog.find(pick.ref) &&
+          catalog.current(pick.ref) &&
           (key !== "work" || allowedRefs(settings.roster, assistant).includes(pick.ref)),
       );
     const source = found?.[0] ?? "global";
@@ -334,8 +357,8 @@ export function assistantTopicModelPick(
         pick = jobModel({ settings, assistant: effective, catalog }).model;
       } catch { /* 没有可用模型时保留设置里的值供界面显示 */ }
     } else {
-      const info = catalog.find(pick.ref);
-      if (info) pick = { ref: pick.ref, thinking: fitThinking(thinkingLevelsOf(info), pick.thinking) };
+      const info = catalog.current(pick.ref);
+      if (info) pick = { ref: info.ref, thinking: fitThinking(thinkingLevelsOf(info), pick.thinking) };
     }
     return { source, pick };
   };
@@ -389,7 +412,7 @@ export function allowedRefs(roster: RosterEntry[], assistant: Assistant): string
 
 /** 这个助手能派、而且现在可用的模型 ref。 */
 export function usableRefs(settings: ModelSettings, assistant: Assistant, catalog: ModelCatalog): string[] {
-  return allowedRefs(settings.roster, assistant).filter((ref) => catalog.find(ref));
+  return [...new Set(allowedRefs(settings.roster, assistant).flatMap((ref) => catalog.current(ref)?.ref ?? []))];
 }
 
 /** 不指定模型时用哪个：助手的默认任务模型 → 全局默认任务模型 → 名单里第一个可用的。 */
@@ -399,7 +422,7 @@ export function defaultWorkRef(
   catalog: ModelCatalog,
 ): string | undefined {
   const usable = usableRefs(settings, assistant, catalog);
-  const wanted = [assistant.models?.work?.ref, settings.work.ref];
+  const wanted = [assistant.models?.work?.ref, settings.work.ref].map((ref) => ref && catalog.current(ref)?.ref);
   return wanted.find((ref): ref is string => !!ref && usable.includes(ref)) ?? usable[0];
 }
 
@@ -412,6 +435,11 @@ export const NO_MODEL_NOTE =
 function missingModel(): NoModelError {
   return new NoModelError(NO_MODEL_NOTE);
 }
+
+/** 同上，按是谁来说：别人用的是服务方给的模型，不叫他去配。 */
+export const noModelNote = (home: string): string => (isHostHome(home) ? NO_MODEL_NOTE : ownKeysOf(home)
+  ? t("模型服务暂不可用，请稍后再试。如仍无法使用，请联系{admin}，或在「设置 → 服务商」中添加自己的 API Key。", { admin: admin() })
+  : t("模型服务暂不可用，请稍后再试。如仍无法使用，请联系{admin}。", { admin: admin() }));
 
 /** Router 这一轮用哪个模型：助手自己的对话模型，没有就全局。 */
 export function conversationPick(settings: ModelSettings, assistant: Assistant): ModelPick {
@@ -455,11 +483,11 @@ export function backgroundModelPick(
   const fallbackRole = BACKGROUND_MODEL_FALLBACK[category];
   const explicit = savedBackgroundModel(settings, category);
   if (explicit) {
-    const info = catalog.find(explicit.ref);
+    const info = catalog.current(explicit.ref);
     if (info) {
       const wanted = options.thinking ?? capThinking(explicit.thinking, options.maxThinking);
       return {
-        ref: explicit.ref,
+        ref: info.ref,
         thinking: fitThinking(thinkingLevelsOf(info), wanted),
       };
     }
@@ -483,11 +511,11 @@ export function backgroundModelPick(
       throw error;
     }
   }
-  const info = catalog.find(fallback.ref);
+  const info = catalog.current(fallback.ref);
   if (!info) return undefined;
   const wanted = options.thinking ?? capThinking(fallback.thinking, options.maxThinking);
   return {
-    ref: fallback.ref,
+    ref: info.ref,
     thinking: fitThinking(thinkingLevelsOf(info), wanted),
   };
 }
@@ -503,7 +531,8 @@ export function resolveUpkeepSummaryModelRef(
 ): string | undefined {
   const explicit = savedBackgroundModel(settings, "upkeep");
   if (!explicit) return undefined;
-  if (catalog.find(explicit.ref)) return explicit.ref;
+  const info = catalog.current(explicit.ref);
+  if (info) return info.ref;
   const warn = options.warn ?? console.warn;
   warn(`[hob] 后台功能「${BACKGROUND_MODEL_LABELS.upkeep}」配置的模型 ${explicit.ref} 当前不可用，已退回当前会话模型。`);
   return undefined;
@@ -552,7 +581,7 @@ export interface JobModelPick {
 function thinkingFor(
   ref: string,
   settings: ModelSettings,
-  role: { ref: string; thinking: ThinkingLevel },
+  role: { ref: string | undefined; thinking: ThinkingLevel },
   wants: ThinkingLevel | undefined,
   catalog: ModelCatalog,
 ): ThinkingLevel {
@@ -576,24 +605,24 @@ export function jobModel(input: JobModelInput): JobModelPick {
   if (!allowed.length) {
     throw new Error("该助手暂无可用模型。请在「设置 → 服务商」中添加服务商，再到「设置 → 模型」选择模型。");
   }
-  const usable = allowed.filter((ref) => catalog.find(ref));
+  const usable = usableRefs(settings, assistant, catalog);
   const listText = usable.length ? usable.join("、") : "（均不可用：服务商已删除或未配置 Key）";
 
   const wantedModel = requested?.model?.trim();
-  if (wantedModel && !allowed.includes(wantedModel)) {
+  if (wantedModel && !allowed.includes(wantedModel) && !usable.includes(wantedModel)) {
     throw new Error(`无法分派 ${wantedModel}：该助手可分派的模型为 ${listText}。`);
   }
-  if (wantedModel && !catalog.find(wantedModel)) {
+  if (wantedModel && !catalog.current(wantedModel)) {
     throw new Error(
       `${wantedModel} 当前不可用（该模型的服务商已删除或未配置 Key）。可分派的模型为 ${listText}。`,
     );
   }
 
   const role = {
-    ref: assistant.models?.work?.ref ?? settings.work.ref,
+    ref: catalog.current(assistant.models?.work?.ref ?? settings.work.ref)?.ref,
     thinking: assistant.models?.work?.thinking ?? settings.work.thinking,
   };
-  let ref = wantedModel ?? defaultWorkRef(settings, assistant, catalog);
+  let ref = (wantedModel && catalog.current(wantedModel)?.ref) ?? defaultWorkRef(settings, assistant, catalog);
   if (!ref || !usable.includes(ref)) {
     if (!usable.length) throw new Error(`可分派的模型当前均不可用：${listText}。`);
     ref = usable[0];

@@ -1,10 +1,11 @@
-import { readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { utimesSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { createAssistantMessageEventStream, fauxAssistantMessage, fauxText, fauxThinking } from "@earendil-works/pi-ai";
 import type { Approval, Job } from "../../shared/types.ts";
 import { IDLE_COMPACTION_IDLE_MS, RouterManager } from "../src/router.ts";
 import { computeCompactionThreshold } from "../src/compaction/index.ts";
 import { makeHob, text, waitFor } from "./helpers.ts";
+import { fileOf, readFileSync, utimesSync, writeFileSync } from "./stored-files.ts";
 
 function thresholdFor(hob: ReturnType<typeof makeHob>): number {
   const model = hob.faux.models[0]!;
@@ -76,7 +77,7 @@ function mockOpenedSessions(hob: ReturnType<typeof makeHob>, compactedFiles: str
     const result = await originalOpen(options);
     vi.spyOn(result.session, "getContextUsage").mockReturnValue(overThresholdContext(hob));
     vi.spyOn(result.session, "compact").mockImplementation(async () => {
-      compactedFiles.push(options.file);
+      compactedFiles.push(fileOf(options.log));
     });
     return result;
   });
@@ -215,7 +216,7 @@ describe("Router 闲置会话整理", () => {
     const hob = makeHob({}, { memory: "off" });
     try {
       await openIdleConversation(hob);
-      ageSession(hob.runtime.store.routerFile("hob"));
+      ageSession(fileOf(hob.runtime.store.routerLog("hob")));
       hob.runtime.router.disposeAll();
       const open = mockOpenedSessions(hob);
       hob.faux.setResponses([text("重启后的回复")]);
@@ -238,8 +239,8 @@ describe("Router 闲置会话整理", () => {
       const group = hob.runtime.groups.create({ name: "测试群", purpose: "测试", ownerId: "hob", members: ["hob"] });
       await openIdleConversation(hob);
       await openIdleConversation(hob, group.id);
-      const hobFile = hob.runtime.store.routerFile("hob");
-      const groupFile = hob.runtime.store.groupMemberFile(group.id, "hob");
+      const hobFile = fileOf(hob.runtime.store.routerLog("hob"));
+      const groupFile = fileOf(hob.runtime.store.groupMemberLog(group.id, "hob"));
       ageSession(hobFile, thresholdFor(hob) + 1);
       ageSession(groupFile, thresholdFor(hob) + 1);
       hob.runtime.router.disposeAll();
@@ -270,14 +271,14 @@ describe("Router 闲置会话整理", () => {
       // 1. 过线待压缩的单聊会话
       const threshold = thresholdFor(hob);
       await openIdleConversation(hob);
-      const hobFile = hob.runtime.store.routerFile("hob");
+      const hobFile = fileOf(hob.runtime.store.routerLog("hob"));
       ageSession(hobFile, threshold + 1);
 
       // 2. 未过线的会话
       hob.faux.setResponses([text("低用量回复")]);
       await hob.runtime.router.send("low", { text: "你好" });
       await hob.runtime.router.waitIdle("low");
-      ageSession(hob.runtime.store.routerFile("low"), threshold);
+      ageSession(fileOf(hob.runtime.store.routerLog("low")), threshold);
 
       // 3. 已压缩过的会话
       hob.faux.setResponses([text("已压缩回复")]);
@@ -286,14 +287,14 @@ describe("Router 闲置会话整理", () => {
       const compactedState = await hob.runtime.router.ensure("compacted");
       const firstId = compactedState.manager!.getEntries()[0]!.id;
       compactedState.manager!.appendCompaction("摘要", firstId, threshold + 10_000);
-      ageSession(hob.runtime.store.routerFile("compacted"), threshold + 50_000);
+      ageSession(fileOf(hob.runtime.store.routerLog("compacted")), threshold + 50_000);
 
       // 4. 已关闭的助手话题（即使文件过线也不打开）；关闭话题会异步向主对话发说明，等空闲后再调主对话时间
       const closedTopic = (await hob.runtime.assistantTopics.create("hob", { title: "旧话题" })).topic;
       hob.faux.setResponses([text("旧话题回复")]);
       await hob.runtime.router.send("hob", { text: "话题消息" }, { topicId: closedTopic.id });
       await hob.runtime.router.waitIdle("hob", 15_000, { topicId: closedTopic.id });
-      ageSession(hob.runtime.store.assistantTopicRouterFile("hob", closedTopic.id), threshold + 1);
+      ageSession(fileOf(hob.runtime.store.assistantTopicLog("hob", closedTopic.id)), threshold + 1);
       hob.faux.setResponses([text("收到关闭")]);
       hob.runtime.assistantTopics.close("hob", closedTopic.id, "关闭");
       await hob.runtime.router.waitIdle("hob");
@@ -303,7 +304,7 @@ describe("Router 闲置会话整理", () => {
       const group = hob.runtime.groups.create({ name: "群", purpose: "测试", ownerId: "hob", members: ["hob"] });
       const closedGroupTopic = hob.runtime.groups.createTopic(group.id, "旧群话题", "user");
       await openIdleConversation(hob, closedGroupTopic.id);
-      ageSession(hob.runtime.store.groupMemberFile(closedGroupTopic.id, "hob"), threshold + 1);
+      ageSession(fileOf(hob.runtime.store.groupMemberLog(closedGroupTopic.id, "hob")), threshold + 1);
       hob.runtime.groups.closeByUser(closedGroupTopic.id, "关闭");
 
       // 重启（新建 RouterManager）后执行检查：只打开需要压缩的 hob 主对话，且压缩写入 compaction 后从内存释放
@@ -323,7 +324,7 @@ describe("Router 闲置会话整理", () => {
 
       await hob.runtime.router.compactIdleSessions();
       expect(openSpy).toHaveBeenCalledTimes(1);
-      expect(openSpy.mock.calls[0]![0].file).toBe(hobFile);
+      expect(fileOf(openSpy.mock.calls[0]![0].log)).toBe(hobFile);
       const routers = (hob.runtime.router as unknown as { routers: Map<string, { session?: unknown }> }).routers;
       expect(routers.size).toBe(0);
 
@@ -448,7 +449,7 @@ describe("Router 闲置会话整理", () => {
       expect(compactCalls).toBe(1);
 
       // 即使会话释放后重新打开，同一轮也不会再试
-      ageSession(hob.runtime.store.routerFile("hob"));
+      ageSession(fileOf(hob.runtime.store.routerLog("hob")));
       hob.runtime.router.disposeAll();
       const callsBeforeReopen = hob.faux.state.callCount;
       await hob.runtime.router.ensure("hob");

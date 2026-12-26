@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Assistant } from "../../shared/types.ts";
@@ -8,6 +8,7 @@ import { pushAssistantTurnEnd, pushInteractiveCard, type PushPayload } from "../
 import { buildRouterTools } from "../src/router-tools.ts";
 import { deleteTopicRule, setTopicRule } from "../src/topic-config.ts";
 import { makeHob, type TestHob } from "./helpers.ts";
+import { writeFileSync } from "./stored-files.ts";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -48,7 +49,8 @@ describe("issue 269 step 2 server review fixes", () => {
 
       const badDir = join(assistantTopicsDir(hob.home, aid), "tp-broken");
       mkdirSync(badDir, { recursive: true });
-      writeFileSync(join(badDir, "topic.json"), "{ invalid json");
+      // 不是一个话题的样子：升级前就写坏了，搬进来还是坏的
+      writeFileSync(join(badDir, "topic.json"), "[]");
 
       const errSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
       const list = hob.runtime.store.assistantTopics(aid);
@@ -203,7 +205,7 @@ describe("issue 269 step 2 server review fixes", () => {
       addAssistant(hob, aid, { name: "写作助手", topics: { enabledAt: "2026-11-26T00:00:00.000Z" } });
       const badDir = join(assistantTopicsDir(hob.home, aid), "tp-corrupt");
       mkdirSync(badDir, { recursive: true });
-      writeFileSync(join(badDir, "topic.json"), "{ bad json");
+      writeFileSync(join(badDir, "topic.json"), "[]");
 
       const app = createApp(hob.runtime, { home: hob.home });
       const login = await app.request("/api/login", {

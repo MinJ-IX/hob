@@ -39,7 +39,7 @@ function broken(app: AppSummary, probe: AppsProbe | null): boolean {
 
 /** 地址打不开的原因：优先照服务端给的 unavailable，其次是探测时的报错。 */
 function brokenWhy(app: AppSummary, probe: AppsProbe | null): string {
-  return app.unavailable ?? probe?.error ?? t("连不上应用地址。");
+  return app.unavailable ?? probe?.error ?? t("无法连接应用地址。");
 }
 
 /** 跑了多久：「12 分钟」「5 小时」「3 天」。 */
@@ -62,13 +62,17 @@ const STATUS: Record<AppStatus, () => string> = {
   failed: () => t("出错"),
 };
 
+/** 该运行着，但所在的电脑离线，等它连回来 */
+export const away = (app: AppSummary): boolean => app.status === "running" && app.computer?.online === false;
+
 function statusLine(app: AppSummary): string {
+  if (away(app)) return t("恢复连接后自动启动");
   if (app.status === "running") return t("运行了 {time}", { time: upFor(app.since) });
-  return app.status === "failed" ? t("{when} 出错", { when: fmtWhen(app.since) }) : t("{when} 停下", { when: fmtWhen(app.since) });
+  return app.status === "failed" ? t("{when} 出错", { when: fmtWhen(app.since) }) : t("{when} 停止", { when: fmtWhen(app.since) });
 }
 
-function Status({ status }: { status: AppStatus }) {
-  return <span className={`app-status ${status}`}><i aria-hidden="true" />{STATUS[status]()}</span>;
+function Status({ app }: { app: AppSummary }) {
+  return <span className={`app-status${away(app) ? "" : ` ${app.status}`}`}><i aria-hidden="true" />{away(app) ? t("电脑离线") : STATUS[app.status]()}</span>;
 }
 
 /** 谁能打开的三档：分段按钮上的字和顺序。 */
@@ -129,7 +133,7 @@ function AppWhere({ app }: { app: AppSummary }) {
     <>
       {assistant ? <Avatar assistantId={assistant.id} sprite={assistant.sprite} size={16} /> : null}
       <span>{assistant?.name ?? app.assistantId}</span>
-      {whereParts(app, s.groups, s.assistantTopics).map((part) => <Fragment key={part}><span aria-hidden="true">·</span><span>{part}</span></Fragment>)}
+      {[...whereParts(app, s.groups, s.assistantTopics), ...(app.computer ? [t("运行于 {name}", { name: app.computer.name })] : [])].map((part) => <Fragment key={part}><span aria-hidden="true">·</span><span>{part}</span></Fragment>)}
     </>
   );
 }
@@ -220,7 +224,7 @@ export function Apps({ narrow, tab }: { narrow: boolean; tab?: boolean }) {
         ) : !s.apps.length ? (
           <EmptyState
             icon="apps"
-            title={t("还没有应用")}
+            title={t("暂无应用")}
             action={{
               label: t("让 Hob 做一个"),
               onClick: () => {
@@ -255,8 +259,8 @@ function AppRow({ app }: { app: AppSummary }) {
         <span className="app-row-title">
           <span className="app-row-name">{app.name}</span>
           <span className="app-row-state">
-            <Status status={app.status} />
-            {app.status === "running" ? <><span aria-hidden="true">·</span><span>{upFor(app.since)}</span></> : null}
+            <Status app={app} />
+            {app.status === "running" && !away(app) ? <><span aria-hidden="true">·</span><span>{upFor(app.since)}</span></> : null}
             {app.missingConfig?.length ? <span className="app-need-config">{t("待配置")}</span> : null}
             {app.autostart ? null : <span className="app-manual">{t("手动启动")}</span>}
             {update ? <span className="app-update-badge">{t("有新版本 {current} → {latest}", { current: update.current, latest: update.latest })}</span> : null}
@@ -265,10 +269,10 @@ function AppRow({ app }: { app: AppSummary }) {
       </span>
       <span className="app-row-sub">{app.summary}</span>
       <span className="app-row-meta"><AppWhere app={app} /></span>
-      {app.web ? (
+      {app.web && !away(app) ? (
         <span className="app-row-meta">
-          {off ? <span className="app-broken">{t("地址打不开")}</span> : <span className="app-addr">{address}</span>}
-          {app.visitsToday ? <><span aria-hidden="true">·</span><span className="app-visits">{t("今天 {n} 次访问", { n: app.visitsToday })}</span></> : null}
+          {off ? <span className="app-broken">{t("地址无法打开")}</span> : <span className="app-addr">{address}</span>}
+          {app.visitsToday ? <><span aria-hidden="true">·</span><span className="app-visits">{t("今日 {n} 次访问", { n: app.visitsToday })}</span></> : null}
           <AccessBadge access={app.web.access} />
         </span>
       ) : null}
@@ -292,11 +296,11 @@ function AppData({ app, stats }: { app: AppSummary; stats: AppStats | null }) {
     web && stats.lastVisitAt ? t("最近一次访问 {when}", { when: fmtWhen(stats.lastVisitAt) }) : null,
     web && stats.month.requests
       ? stats.month.errors
-        ? t("30 天里请求 {n} 次，出错 {e} 次", { n: stats.month.requests, e: stats.month.errors })
-        : t("30 天里请求 {n} 次", { n: stats.month.requests })
+        ? t("30 天内请求 {n} 次，出错 {e} 次", { n: stats.month.requests, e: stats.month.errors })
+        : t("30 天内请求 {n} 次", { n: stats.month.requests })
       : null,
     running ? t("这次运行了 {time}", { time: upFor(app.since) }) : null,
-    t("7 天里重启过 {n} 次", { n: stats.restartsWeek }),
+    t("7 天内重启 {n} 次", { n: stats.restartsWeek }),
   ].filter((part): part is string => Boolean(part));
   return (
     <>
@@ -338,7 +342,7 @@ function AppData({ app, stats }: { app: AppSummary; stats: AppStats | null }) {
               ))}
             </ul>
           </div>
-        ) : <div className="app-stats-empty">{stats.month.visits ? t("最近 14 天没有人访问") : t("还没有人访问过")}</div>) : null}
+        ) : <div className="app-stats-empty">{stats.month.visits ? t("最近 14 天无访问") : t("暂无访问记录")}</div>) : null}
       </div>
     </>
   );
@@ -361,7 +365,7 @@ function OpenedApp({ app, narrow }: { app: AppSummary; narrow: boolean }) {
   const update = (s.appUpdates ?? []).find((u) => u.id === app.id);
   const missingUpdateEntries = sortConfigEntries(Object.entries(update?.missingConfig ?? {}) as [string, AppConfigFieldView][]);
   const hasMissingUpdateConfig = missingUpdateEntries.length > 0;
-  const canPublish = !app.source || Boolean(app.source.modified);
+  const canPublish = !app.computer && (!app.source || Boolean(app.source.modified));
   const assistant = s.assistants.find((a) => a.id === app.assistantId);
   const address = appAddress(app);
   const off = broken(app, s.appsProbe);
@@ -469,7 +473,7 @@ function OpenedApp({ app, narrow }: { app: AppSummary; narrow: boolean }) {
         <span className="k">{t("图标")}</span>
         <span className="v app-icon-fact">
           <AppIcon app={app} size={28} />
-          <button className="hob-btn hob-btn-sm" onClick={() => setIconOpen(true)}><Icon name="image" size={14} />{t("换图标")}</button>
+          <button className="hob-btn hob-btn-sm" onClick={() => setIconOpen(true)}><Icon name="image" size={14} />{t("更换图标")}</button>
         </span>
       </div>
       {app.web ? (
@@ -477,7 +481,7 @@ function OpenedApp({ app, narrow }: { app: AppSummary; narrow: boolean }) {
           <div className="app-fact">
             <span className="k">{t("地址")}</span>
             {off ? (
-              <span className="v app-broken">{t("地址打不开")}</span>
+              <span className="v app-broken">{away(app) ? t("电脑离线") : t("地址无法打开")}</span>
             ) : (
               <>
                 <span className="v app-addr">{address}</span>
@@ -486,8 +490,8 @@ function OpenedApp({ app, narrow }: { app: AppSummary; narrow: boolean }) {
             )}
           </div>
           <div className="app-fact">
-            <span className="k">{t("谁能打开")}</span>
-            <div className="seg app-seg" role="radiogroup" aria-label={t("谁能打开")} style={{ "--seg-count": 3, "--seg-index": ACCESS_ORDER.indexOf(app.web.access) } as React.CSSProperties}>
+            <span className="k">{t("访问权限")}</span>
+            <div className="seg app-seg" role="radiogroup" aria-label={t("访问权限")} style={{ "--seg-count": 3, "--seg-index": ACCESS_ORDER.indexOf(app.web.access) } as React.CSSProperties}>
               {ACCESS_ORDER.map((access) => (
                 <button
                   key={access}
@@ -514,8 +518,14 @@ function OpenedApp({ app, narrow }: { app: AppSummary; narrow: boolean }) {
       </div>
       <div className="app-fact">
         <span className="k">{t("状态")}</span>
-        <span className="v">{narrow ? <><Status status={app.status} /><span className="app-fact-sep">·</span></> : null}{statusLine(app)}</span>
+        <span className="v">{narrow ? <><Status app={app} /><span className="app-fact-sep">·</span></> : null}{statusLine(app)}</span>
       </div>
+      {app.computer ? (
+        <div className="app-fact">
+          <span className="k">{t("运行位置")}</span>
+          <span className="v">{app.computer.name}</span>
+        </div>
+      ) : null}
       <div className="app-fact app-fact-tog">
         <span className="k">{t("Hob 启动时自动运行")}</span>
         <button type="button" className={`tog${app.autostart ? "" : " off"}`} role="switch" aria-checked={app.autostart} aria-label={t("Hob 启动时自动运行")} title={app.autostart ? t("Hob 重启后会自动把它拉起来") : t("Hob 重启后是已停止，要用时在这里启动")} onClick={() => void setAppAutostart(app.id, !app.autostart)} />
@@ -528,7 +538,7 @@ function OpenedApp({ app, narrow }: { app: AppSummary; narrow: boolean }) {
             {app.source.modified ? <span className="app-public">{t("本地已改")}</span> : null}
             {app.source.previousVersion ? (
               <button type="button" className="hob-btn hob-btn-sm" disabled={updating || rollingBack} onClick={() => setRollbackOpen(true)}>
-                {t("回到上一个版本")}
+                {t("恢复上一版本")}
               </button>
             ) : null}
           </span>
@@ -562,14 +572,16 @@ function OpenedApp({ app, narrow }: { app: AppSummary; narrow: boolean }) {
     <div className="app-frame">
       {off ? (
         <div className="app-frame-off app-frame-broken">
-          <div className="app-broken-t">{t("地址打不开")}</div>
+          <div className="app-broken-t">{away(app) ? t("电脑离线") : t("地址无法打开")}</div>
           <p className="app-frame-why">{brokenWhy(app, s.appsProbe)}</p>
-          <button className="hob-btn" onClick={() => openSettingsSection("apps")}>{t("去设置里看怎么配")}</button>
+          {away(app)
+            ? <button className="hob-btn" onClick={() => openSettingsSection("computers")}>{t("查看电脑")}</button>
+            : <button className="hob-btn" onClick={() => openSettingsSection("apps")}>{t("在设置中查看配置方法")}</button>}
         </div>
       ) : !running ? <p className="app-frame-off">{t("应用没在运行")}</p>
       : !html && !canEmbed(app, hobOrigin()) ? (
         <div className="app-frame-off app-frame-broken">
-          <div className="app-broken-t">{t("没法嵌在这里打开")}</div>
+          <div className="app-broken-t">{t("无法在此处嵌入打开")}</div>
           <p className="app-frame-why">{t("应用和 Hob 不在同一个站点，嵌在这里浏览器会拦掉登录状态。")}</p>
           <a className="hob-btn" href={app.url} target="_blank" rel="noreferrer">{t("在新窗口打开")}</a>
         </div>
@@ -589,7 +601,7 @@ function OpenedApp({ app, narrow }: { app: AppSummary; narrow: boolean }) {
             </div>
           ))}
         </div>
-      ) : <p className="apps-empty">{t("还没有输出。")}</p>}
+      ) : <p className="apps-empty">{t("暂无输出。")}</p>}
     </>
   );
   return (
@@ -597,13 +609,13 @@ function OpenedApp({ app, narrow }: { app: AppSummary; narrow: boolean }) {
       <div className="sethead app-open-head">
         <button className="hob-icon-btn" title={t("返回")} aria-label={t("返回")} onClick={closeApp}><Icon name="left" size={17} /></button>
         <span className="t">{app.name}</span>
-        {narrow ? null : <Status status={app.status} />}
+        {narrow ? null : <Status app={app} />}
         <span className="app-open-actions">
-          {app.web && off ? (
+          {app.web && off && !away(app) ? (
             <button className="hob-btn app-open-go" title={brokenWhy(app, s.appsProbe)} onClick={() => openSettingsSection("apps")}>
-              <Icon name="info" size={15} />{narrow ? null : <span>{t("地址打不开")}</span>}
+              <Icon name="info" size={15} />{narrow ? null : <span>{t("地址无法打开")}</span>}
             </button>
-          ) : app.web && running ? (
+          ) : app.web && running && !off ? (
             <a className="hob-btn app-open-go" href={app.url} target="_blank" rel="noreferrer">
               <Icon name="out" size={15} />{narrow ? null : <span>{t("打开")}</span>}
             </a>
@@ -667,13 +679,15 @@ function OpenedApp({ app, narrow }: { app: AppSummary; narrow: boolean }) {
       {menu.menu ? createPortal(
         <div className="amenu" ref={menu.box}>
           {running ? <button onClick={() => { menu.close(); void controlApp(app.id, "stop"); }}>{t("停止")}</button> : null}
-          <button onClick={() => { menu.close(); void showAppInChat(app); }}>{t("在对话里查看")}</button>
-          <button onClick={() => {
-            menu.close();
-            void exportAppZip(app.id).then((error) => {
-              setNotice(error ?? t("已开始下载"));
-            });
-          }}>{t("导出成 zip")}</button>
+          <button onClick={() => { menu.close(); void showAppInChat(app); }}>{t("在对话中查看")}</button>
+          {app.computer ? null : (
+            <button onClick={() => {
+              menu.close();
+              void exportAppZip(app.id).then((error) => {
+                setNotice(error ?? t("已开始下载"));
+              });
+            }}>{t("导出成 zip")}</button>
+          )}
           <button className="danger" onClick={() => { menu.close(); void deleteApp(app.id); }}>{t("删除")}</button>
         </div>,
         document.body,
@@ -692,16 +706,16 @@ function OpenedApp({ app, narrow }: { app: AppSummary; narrow: boolean }) {
       ) : null}
       {rollbackOpen && app.source?.previousVersion ? (
         <DialogShell
-          label={t("回到上一个版本")}
+          label={t("恢复上一版本")}
           title={t("回到 {version}？", { version: app.source.previousVersion })}
           onClose={() => setRollbackOpen(false)}
           onSubmit={(event) => { event.preventDefault(); void doRollback(); }}
           actions={<>
             <button type="button" className="hob-btn" disabled={rollingBack} onClick={() => setRollbackOpen(false)}>{t("取消")}</button>
-            <button type="submit" className="hob-btn hob-btn-primary" disabled={rollingBack}>{rollingBack ? t("正在回退…") : t("回到上一个版本")}</button>
+            <button type="submit" className="hob-btn hob-btn-primary" disabled={rollingBack}>{rollingBack ? t("正在回退…") : t("恢复上一版本")}</button>
           </>}
         >
-          <p className="app-dialog-note">{t("数据不会回退；新版本改过的数据，旧版本不一定读得懂。")}</p>
+          <p className="app-dialog-note">{t("数据不会回退；新版本修改过的数据，旧版本可能无法读取。")}</p>
         </DialogShell>
       ) : null}
     </main>
@@ -917,7 +931,7 @@ export function PublishDialog({
                   <span className="app-publish-source-desc">
                     {official
                       ? t("官方仓库：会先 fork 到你的账号，再开 PR 等维护者审核")
-                      : t("直接推到这个仓库")}
+                      : t("直接推送到此仓库")}
                   </span>
                 </span>
               </button>
@@ -927,10 +941,10 @@ export function PublishDialog({
       )}
       {!loading && gitSources.length > 0 && writableSources.length === 0 ? (
         <div className="app-publish-tip">
-          {t("还没有你自己的可写来源。如果要发布到自己的来源，先 fork 官方仓库 FFatTiger/hob-plugins，再到「插件 → 市场 → 来源」里把 fork 地址加为来源。")}
+          {t("暂无可写的自有来源。如需发布到自己的来源，请先 fork 官方仓库 FFatTiger/hob-plugins，再在「插件 → 市场 → 来源」中添加 fork 地址。")}
         </div>
       ) : null}
-      <div className="gcreate-label">{t("这次改了什么")}</div>
+      <div className="gcreate-label">{t("本次更新内容")}</div>
       <input
         className="field"
         placeholder={t("选填，一句话说明这次改了什么")}
@@ -958,7 +972,7 @@ function IconDialog({ app, onClose }: { app: AppSummary; onClose: () => void }) 
     setError(null);
     const failure = await setAppIcon(app.id, form);
     setBusy(false);
-    if (failure) setError(t("没能换图标：{error}", { error: failure }));
+    if (failure) setError(t("更换图标失败：{error}", { error: failure }));
   };
   const pick = (name: string, color: string = tint) => { const form = new FormData(); form.set("kind", "preset"); form.set("name", name); form.set("color", color); void send(form); };
   const pickTint = (color: string) => pick(current?.name ?? DEFAULT_APP_ICON, color);
@@ -972,8 +986,8 @@ function IconDialog({ app, onClose }: { app: AppSummary; onClose: () => void }) 
   const useDefault = () => { const form = new FormData(); form.set("kind", "default"); void send(form); };
   return (
     <DialogShell
-      label={t("换图标")}
-      title={t("换图标")}
+      label={t("更换图标")}
+      title={t("更换图标")}
       className="app-icon-dialog"
       onClose={onClose}
       onSubmit={(event) => { event.preventDefault(); onClose(); }}
@@ -1052,8 +1066,8 @@ function AppKey({ app }: { app: AppSummary }) {
           </button>
         </span>
         <span className="app-key-actions">
-          <button className="hob-btn hob-btn-sm" disabled={!info?.url} title={info?.url ? undefined : t("地址打不开")} onClick={copy}><Icon name="copy" size={14} />{t("复制带密钥的链接")}</button>
-          <button className="hob-btn hob-btn-sm" onClick={reset}><Icon name="retry" size={14} />{t("换一个密钥")}</button>
+          <button className="hob-btn hob-btn-sm" disabled={!info?.url} title={info?.url ? undefined : t("地址无法打开")} onClick={copy}><Icon name="copy" size={14} />{t("复制带密钥的链接")}</button>
+          <button className="hob-btn hob-btn-sm" onClick={reset}><Icon name="retry" size={14} />{t("更换访问密钥")}</button>
         </span>
       </div>
     </div>
@@ -1093,9 +1107,9 @@ export const AppCard = memo(function AppCard({ appId, fresh, itemId }: { appId: 
           <AppIcon app={app} size={34} />
           <span className="appcard-text">
             <span className="appcard-name">{app.name}</span>
-            <span className={`appcard-sub${app.web && !off ? " app-addr" : ""}${off ? " app-broken" : ""}`}>{app.web ? (off ? t("地址打不开") : address) : app.last?.text ?? app.summary}</span>
+            <span className={`appcard-sub${app.web && !off ? " app-addr" : ""}${off ? " app-broken" : ""}`}>{away(app) ? app.unavailable : app.web ? (off ? t("地址无法打开") : address) : app.last?.text ?? app.summary}</span>
           </span>
-          <Status status={app.status} />
+          <Status app={app} />
           {app.web ? <AccessBadge access={app.web.access} /> : null}
         </div>
       </div>
@@ -1170,7 +1184,7 @@ export function AssistantApps({ apps, showAssistant = false }: { apps: AppSummar
           key={app.id}
           leading={<AppIcon app={app} size={24} />}
           title={app.name}
-          detail={<>{showAssistant ? <>{s.assistants.find((a) => a.id === app.assistantId)?.name ?? app.assistantId} · </> : null}<Status status={app.status} />{app.autostart ? null : <> · {t("手动启动")}</>}{app.web ? (broken(app, s.appsProbe) ? <span className="app-broken"> · {t("地址打不开")}</span> : <span className="app-addr"> · {appAddress(app)}</span>) : null}</>}
+          detail={<>{showAssistant ? <>{s.assistants.find((a) => a.id === app.assistantId)?.name ?? app.assistantId} · </> : null}<Status app={app} />{app.autostart ? null : <> · {t("手动启动")}</>}{app.web && !away(app) ? (broken(app, s.appsProbe) ? <span className="app-broken"> · {t("地址无法打开")}</span> : <span className="app-addr"> · {appAddress(app)}</span>) : null}</>}
           onClick={() => openApp(app.id, true)}
         />
       ))}

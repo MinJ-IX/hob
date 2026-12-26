@@ -1,9 +1,7 @@
 // 共享 Bun 供应商插件宿主进程管理器：按需启动、闲置 10 分钟自动停、崩溃下次再起、stdio NDJSON 通信。
-import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import type {
   PluginAuthMethodView,
@@ -14,6 +12,7 @@ import type {
 } from "../../shared/types.ts";
 import { BunRuntime, sanitizedBunEnv } from "./bun-runtime.ts";
 import type { ProxyEnvironmentSettings } from "./network-proxy.ts";
+import { pipeLines, sandboxFor, type SandboxChild } from "./sandbox/index.ts";
 
 interface RpcScope {
   pluginId: string;
@@ -139,7 +138,7 @@ export class HostRpcError extends Error {
 
 /** 唯一共享的 Bun 宿主进程：全部启用的带模型插件共用它。 */
 export class ProviderPluginHost {
-  private child: ChildProcess | null = null;
+  private child: SandboxChild | null = null;
   private status: ProviderHostStatus = "stopped";
   private lastError?: string;
   private startPromise?: Promise<HostLoadedPlugin[]>;
@@ -314,25 +313,21 @@ export class ProviderPluginHost {
       throw error;
     }
 
-    const hostCwd = mkdtempSync(join(tmpdir(), "hob-provider-host-"));
-    const cleanupHostCwd = () => rmSync(hostCwd, { recursive: true, force: true });
+    const sandbox = sandboxFor(this.options.home);
+    // 容器有自己的空 /tmp，停了就清
+    const hostCwd = sandbox.kind === "container" ? "/tmp" : mkdtempSync(join(tmpdir(), "hob-provider-host-"));
+    const cleanupHostCwd = () => { if (sandbox.kind === "local") rmSync(hostCwd, { recursive: true, force: true }); };
     const script = this.options.hostScriptPath ?? fileURLToPath(new URL("./provider-host.mjs", import.meta.url));
     const env = sanitizedBunEnv(this.options.proxy?.() ?? { proxy: "", noProxy: "" });
 
-    const child = spawn(bun, [script], {
-      cwd: hostCwd,
-      env,
-      stdio: ["pipe", "pipe", "pipe"],
-    });
+    const child = sandbox.spawn(bun, [script], { cwd: hostCwd, env, stdin: "pipe" });
     this.child = child;
     // 子进程意外退出时写入 stdin 可能触发异步 EPIPE，这里吞掉并由 exit/rpc 错误处理接管
     child.stdin?.on("error", () => {});
 
-    const rl = createInterface({ input: child.stdout!, terminal: false });
-    rl.on("line", (line) => this.handleStdoutLine(line));
+    pipeLines(child.stdout, (line) => this.handleStdoutLine(line), 32 * 1024 * 1024);
 
-    const errRl = createInterface({ input: child.stderr!, terminal: false });
-    errRl.on("line", (line) => {
+    pipeLines(child.stderr, (line) => {
       const cleaned = this.redact(line).slice(0, 400);
       if (cleaned) {
         this.stderrLines.push(cleaned);

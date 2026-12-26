@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { Assistant } from "../../shared/types.ts";
 import { createApp } from "../src/http.ts";
@@ -13,6 +13,7 @@ const saveAssistantSkill = (home: string, assistantId: string, skillInput: Param
 import { loadedVisibleSkills, visibleSkills } from "../src/skills.ts";
 import { deleteSkill } from "../src/delete-skill.ts";
 import { call, makeHob, text, waitFor } from "./helpers.ts";
+import { fileOf, rmSync, writeFileSync } from "./stored-files.ts";
 
 const input = { name: "daily-check", title: "每日巡检", description: "日常巡检时使用", content: "步骤" };
 
@@ -81,7 +82,7 @@ describe("助手技能接入", () => {
       await waitFor(() => hob.runtime.store.job(job.id)?.status === "done");
       expect(hob.runtime.store.job(job.id)?.skillsUsed).toEqual([input.name]);
       expect(listAssistantSkills(hob.home, "hob")[0].uses).toBe(1);
-      const workerOpen = open.mock.calls.find(([options]) => options.file === hob.runtime.store.workerFile(job.id))?.[0];
+      const workerOpen = open.mock.calls.find(([options]) => options.log.path === hob.runtime.store.workerLog(job.id).path)?.[0];
       // 没点名也加载：助手自己启用的那份在，同名的通用技能只留一份
       expect(workerOpen?.skills?.filter((item) => item.name === input.name).map((item) => item.filePath)).toEqual([skill.path]);
       await hob.runtime.jobs.waitIdle();
@@ -91,7 +92,7 @@ describe("助手技能接入", () => {
       const other = await hob.runtime.jobs.start("hob", { title: "其他", instruction: "检查" });
       await waitFor(() => hob.runtime.store.job(other.id)?.status === "done");
       await hob.runtime.jobs.waitIdle();
-      const otherOpen = open.mock.calls.find(([options]) => options.file === hob.runtime.store.workerFile(other.id))?.[0];
+      const otherOpen = open.mock.calls.find(([options]) => options.log.path === hob.runtime.store.workerLog(other.id).path)?.[0];
       expect(otherOpen?.skills?.some((item) => item.filePath === skill.path)).toBe(false);
       expect(otherOpen?.skills?.some((item) => item.filePath === join(global, "SKILL.md"))).toBe(true);
     } finally { hob.close(); }
@@ -109,9 +110,9 @@ describe("助手技能接入", () => {
       const job = await hob.runtime.jobs.start("hob", { title: "排行程", instruction: "排", groupId: topic.id });
       await waitFor(() => hob.runtime.store.job(job.id)?.status === "done");
       await hob.runtime.jobs.waitIdle();
-      const file = hob.runtime.store.workerFile(job.id);
+      const file = fileOf(hob.runtime.store.workerLog(job.id));
       const latest = () => {
-        const calls = open.mock.calls.filter(([options]) => options.file === file);
+        const calls = open.mock.calls.filter(([options]) => fileOf(options.log) === file);
         return (calls.at(-1)?.[0].skills ?? []).map((item) => item.name);
       };
       expect(latest()).toEqual(expect.arrayContaining(["trip-plan", "own-check"]));

@@ -1,11 +1,12 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it } from "vitest";
 import { answerApproval } from "../src/actions.ts";
+import { existsSync, fileOf, readFileSync, rmSync, writeFileSync } from "./stored-files.ts";
 import { installMarketApp } from "../src/app-market.ts";
 import { collectAppReleaseFiles, startAppPublishJob } from "../src/app-publish.ts";
 import { deliverApprovalAnswer } from "../src/approval-answer.ts";
@@ -586,7 +587,7 @@ createServer((_req, res) => res.end("counter-v1")).listen(Number(process.env.POR
       restarted.desktopControl.dispose();
       restarted.desktopEvents.stop();
     });
-    const file = restarted.store.routerFile("hob");
+    const file = fileOf(restarted.store.routerLog("hob"));
 
     // 先看选 B（取消）：没导出、没推送
     restarted.store.saveApproval({ ...approval, id: "q-wake-cancel" });

@@ -1,14 +1,15 @@
 import { createECDH, randomBytes } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { mkdtempSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { Approval, Place, PushSubscriptionJson } from "../../shared/types.ts";
 import { createApp } from "../src/http.ts";
-import { createWebPushSender, pushApproval, pushAssistantTurnEnd, pushInteractiveCard, PUSH_DEFER_MS, PushService, type PushDefer, type PushSender } from "../src/push.ts";
+import { createWebPushSender, pushApproval, pushAssistantTurnEnd, pushAsk, pushInteractiveCard, PUSH_DEFER_MS, PushService, type PushDefer, type PushSender } from "../src/push.ts";
 import type { HobRuntime } from "../src/runtime.ts";
 import { makeHob } from "./helpers.ts";
+import { readFileSync, rmSync, rawDb } from "./stored-files.ts";
 
 const requirePush = createRequire(import.meta.url);
 const webpush = requirePush("web-push") as typeof import("web-push");
@@ -108,16 +109,17 @@ async function appWithCookie(runtime: HobRuntime, home: string) {
 }
 
 describe("推送存储", () => {
-  it("首次读就生成 VAPID，push.json 0600，订阅和退订都落盘", () => {
+  it("首次读就生成 VAPID，私钥不以明文落盘，订阅和退订都落盘", () => {
     const hob = makeHob();
     try {
       const view = hob.runtime.push.view();
       expect(view.publicKey.length).toBeGreaterThan(20);
       expect(view.devices).toEqual([]);
       const file = join(hob.home, "system", "push.json");
-      expect(statSync(file).mode & 0o777).toBe(0o600);
+      expect(statSync(join(hob.home, "system", "hob.db")).mode & 0o777).toBe(0o600);
       const stored = JSON.parse(readFileSync(file, "utf8")) as { vapid: { privateKey: string } };
       expect(stored.vapid.privateKey.length).toBeGreaterThan(20);
+      expect(rawDb(hob.home)).not.toContain(stored.vapid.privateKey);
       // 密钥是存下来的，不是每次生成
       expect(hob.runtime.push.view().publicKey).toBe(view.publicKey);
 
@@ -168,6 +170,28 @@ describe("推送存储", () => {
   });
 });
 
+describe("通知上直接答的卡", () => {
+  const base = approvalOf("hob");
+
+  it("普通单问题卡带选项；去掉「以后都允许」", () => {
+    expect(pushAsk({ ...base, recommended: "A", options: [...base.options, { key: "C", label: "以后都发", always: true }] })).toEqual({ id: "q-1", options: base.options });
+  });
+
+  it.each<[string, Partial<Approval>]>([
+    ["已答", { status: "answered" }],
+    ["多问题", { questions: [{ title: "几点", options: [] }], options: [] }],
+    ["登录", { login: { site: "example.com", reason: "登录" } }],
+    ["应用", { app: { id: "a" } }],
+    ["浏览器交接", { browserHandoff: {} as Approval["browserHandoff"] }],
+    ["以后新加的特殊卡", { somethingNew: {} } as Partial<Approval>],
+    ["只剩一个选项", { options: [base.options[0]!, { key: "B", label: "以后都发", always: true }] }],
+    ["说明太长", { detail: "长".repeat(161) }],
+    ["选项太长", { options: [base.options[0]!, { key: "B", label: "长".repeat(21) }] }],
+  ])("%s：不带", (_, extra) => {
+    expect(pushAsk({ ...base, ...extra })).toBeUndefined();
+  });
+});
+
 describe("推送触发规则", () => {
   it("助手开了通知才推审批；页面在看着的时候不推", async () => {
     const fake = fakeSender();
@@ -179,7 +203,13 @@ describe("推送触发规则", () => {
       pushApproval(deps, approvalOf("hob", "发到公众号吗？"));
       await flush();
       expect(fake.sent).toHaveLength(1);
-      expect(fake.sent[0]?.payload).toMatchObject({ title: "发到公众号吗？", body: "Hob · 等待你的回答", url: "/?a=hob" });
+      expect(fake.sent[0]?.payload).toMatchObject({ title: "发到公众号吗？", body: "Hob · 等待你的回答", url: "/?a=hob", ask: { id: "q-1", options: [{ key: "A", label: "发" }, { key: "B", label: "先别发" }] } });
+
+      // 能直接答的带上说明：点之前要看得到
+      pushApproval(deps, { ...approvalOf("hob"), detail: "发出去就**撤不回**了。" });
+      await flush();
+      expect(fake.sent[1]?.payload).toMatchObject({ body: "Hob · 发出去就撤不回了。" });
+      fake.sent.pop();
 
       // 页面在前台：一个可见客户端就够了
       hob.runtime.push.setVisibility("c1", true);

@@ -1,9 +1,9 @@
-import { spawn, type ChildProcess } from "node:child_process";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { once } from "node:events";
 import { createServer, type AddressInfo } from "node:net";
-import { dirname, join } from "node:path";
-import type { Readable } from "node:stream";
+import { join, posix } from "node:path";
+import { parseComputerPlace, type ComputerPlace } from "../../shared/computers.ts";
 import { t } from "../../shared/i18n.ts";
 import { DEFAULT_APP_ICON, appIconTint, isAppIconPreset, isAppIconTint } from "../../shared/app-icons.ts";
 import type { AppAccess, AppConfigUpdateRequest, AppConfigUpdateResponse, AppConfigView, AppIcon, AppIconChoice, AppLogLine, AppPublishedRef, AppSourceRef, AppStats, AppStatus, AppSummary, AppsMode, AppsSettings, Approval, ApprovalOption, Iso, Place } from "../../shared/types.ts";
@@ -14,6 +14,7 @@ import {
   buildAppConfigView,
   buildAppProcessEnv,
   computeAppConfigUpdate,
+  manifestDir,
   missingAppConfig,
   missingConfigForSchema,
   redactSecrets,
@@ -23,10 +24,16 @@ import { expireAppEnvCardsForApp } from "./app-cards.ts";
 import { appFile, findAppIcon, ICON_EXTS, iconVersion } from "./app-icon.ts";
 import { APP_ID_RE } from "./app-manifest.ts";
 import { AppStatsStore } from "./app-stats.ts";
-import { assistantAppDataDir, assistantAppIconsDir, assistantAppsPath, writeAtomic } from "./config.ts";
+import { assistantAppDataDir, assistantAppIconsDir } from "./config.ts";
+import { userDb } from "./db.ts";
 import type { PluginConfig, PluginConfigValue } from "./plugin-config.ts";
 import { readSecrets, writeSecret } from "./secrets.ts";
+import { pipeLines, sandboxFor, type SandboxChild } from "./sandbox/index.ts";
+import { openOwnPort } from "./sandbox/public-address.ts";
+import { relayServer } from "./sandbox/remote.ts";
+import { ensureWorkDir, readInside } from "./sandbox/workspace.ts";
 import { killProcessGroup, resolvePosixShell } from "./shell.ts";
+import { checkApps, checkDisk } from "./quota.ts";
 import type { HobRuntime } from "./runtime.ts";
 import { deliverApprovalAnswer, resumeApprovalDelegation } from "./approval-answer.ts";
 import type { ScriptTool } from "./script-tools.ts";
@@ -58,7 +65,7 @@ export interface AppRecord {
   assistantId: string;
   /** 启动它的会话：卡片、通知和出错事件都回到这里 */
   place?: Place;
-  /** 运行目录（绝对路径）；命令和静态文件都在这里 */
+  /** 运行目录；命令和静态文件都在这里。绝对路径，在用户的电脑上时写成「电脑 id:/路径」 */
   dir: string;
   command?: string;
   web: boolean;
@@ -88,8 +95,15 @@ export interface AppRecord {
 }
 
 interface Proc {
-  child?: ChildProcess;
+  child?: SandboxChild;
+  /** 本机的端口，网页从这里转过去 */
   port?: number;
+  /** 程序自己监听的端口；在用户的电脑上时和 port 不是同一个 */
+  listens?: number;
+  /** 收回替它开的端口 */
+  unforward?: () => void;
+  /** 每起一次、停一次加一：起的过程里变了，说明又被停了或者重新起了，前一次作废 */
+  turn: number;
   lines: AppLogLine[];
   /** 最近 10 分钟内的退出时间 */
   exits: number[];
@@ -130,12 +144,21 @@ export function requestOrigin(request: Request, mode: "same" | "origin" = "same"
   return undefined;
 }
 
+/** 准备好了、还没起的进程 */
+interface Launch { port: number; listens: number; secrets: string[]; start(): SandboxChild; close(): void }
+
 export interface AppAddress {
   url?: string;
   unavailable?: string;
 }
 
 export const killGroup = killProcessGroup;
+
+/** 要整份读代码的（导出、发布）先核一下：代码在用户电脑上的，Hob 这边没有 */
+export function assertCodeHere(rec: Pick<AppRecord, "dir">): void {
+  const on = parseComputerPlace(rec.dir)?.computer;
+  if (on) throw new Error(t("应用的代码在电脑 {id} 上，无法直接导出或发布。请先让助手把代码复制到 Hob，再从那一份启动。", { id: on }));
+}
 
 export function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -146,18 +169,6 @@ export function freePort(): Promise<number> {
       probe.close(() => resolve(port));
     });
   });
-}
-
-function pipeLines(stream: Readable | null, onLine: (line: string) => void): void {
-  if (!stream) return;
-  stream.setEncoding("utf8");
-  let rest = "";
-  stream.on("data", (chunk: string) => {
-    const parts = (rest + chunk).split("\n");
-    rest = parts.pop() ?? "";
-    for (const line of parts) onLine(line.replace(/\r$/, ""));
-  });
-  stream.on("end", () => { if (rest) onLine(rest); rest = ""; });
 }
 
 /** apps.json 里的图标：形状不对（手改坏了）当没设过，免得每次取摘要都报错。 */
@@ -171,11 +182,10 @@ function readIcon(raw: unknown): AppIconChoice | undefined {
   return undefined;
 }
 
-/** 读 apps.json。老记录的 public 布尔值换成 access：true 记成 "public"，其余 "private"；下次保存就是新格式。 */
-function readRecords(file: string): AppRecord[] {
-  if (!existsSync(file)) return [];
+/** 读一个助手的应用。老记录的 public 布尔值换成 access：true 记成 "public"，其余 "private"；下次保存就是新格式。 */
+function readRecords(home: string, assistantId: string): AppRecord[] {
   try {
-    const list = JSON.parse(readFileSync(file, "utf8")) as (Partial<AppRecord> & { public?: boolean })[];
+    const list = userDb(home).read<(Partial<AppRecord> & { public?: boolean })[]>(appsPath(assistantId), []);
     return list.map(({ public: open, icon: rawIcon, ...rec }) => ({
       ...rec,
       ...(readIcon(rawIcon) ? { icon: readIcon(rawIcon) } : {}),
@@ -183,16 +193,21 @@ function readRecords(file: string): AppRecord[] {
       // 旧记录没有 autostart：那时候所有在跑的应用都随 Hob 启动，照旧
       autostart: typeof rec.autostart === "boolean" ? rec.autostart : true,
     } as AppRecord));
-  } catch (error) { console.error(`应用记录读不出来，跳过：${file}`, error); return []; }
+  } catch (error) { console.error(`${assistantId} 的应用记录读不出来，跳过：`, error); return []; }
 }
+
+const appsPath = (assistantId: string): string => `assistants/${assistantId}/apps.json`;
 
 export function newAppKey(): string {
   return randomBytes(24).toString("base64url");
 }
 
+/** 新起的 id 最多多长：域名一段最多 63 个字符，多用户时同一段里还有「--用户 id」。 */
+const NEW_ID_MAX = 48;
+
 /** 从 name 推出一个 id：只留小写字母和数字，其余换成连字符；推不出来（比如全是中文）就随机一个。 */
 export function deriveAppId(name: string): string {
-  const base = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 63).replace(/-+$/, "");
+  const base = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, NEW_ID_MAX).replace(/-+$/, "");
   return base && APP_ID_RE.test(base) ? base : `app-${randomBytes(3).toString("hex")}`;
 }
 
@@ -224,8 +239,9 @@ export class AppHost {
     this.hobPort = runtime.config.port;
     this.appStats = new AppStatsStore(runtime.home, () => runtime.settings.settings.general.timezone);
     for (const assistant of runtime.store.assistants()) {
-      for (const rec of readRecords(assistantAppsPath(runtime.home, assistant.id))) this.records.set(rec.id, rec);
+      for (const rec of readRecords(runtime.home, assistant.id)) this.records.set(rec.id, rec);
     }
+    runtime.bus.subscribe((event) => { if (event.type === "computers") this.computersChanged(); });
   }
 
   /** 应用端口：false 表示不开。同源方式下应用走 Hob 自己的地址，不写就不开；Hob 端口为 0（临时端口）时应用也用临时端口。 */
@@ -258,11 +274,11 @@ export class AppHost {
   uniqueId(name: string): string {
     const base = deriveAppId(name);
     let id = base;
-    for (let n = 2; this.records.has(id); n++) id = `${base.slice(0, 63 - String(n).length - 1).replace(/-+$/, "")}-${n}`;
+    for (let n = 2; this.records.has(id); n++) id = `${base.slice(0, NEW_ID_MAX - String(n).length - 1).replace(/-+$/, "")}-${n}`;
     return id;
   }
 
-  /** 写回这个助手的 apps.json，并通知界面。 */
+  /** 存下这个助手的应用，并通知界面。 */
   save(rec: AppRecord): void {
     this.records.set(rec.id, rec);
     this.persist(rec.assistantId);
@@ -270,15 +286,15 @@ export class AppHost {
   }
 
   private persist(assistantId: string): void {
-    const file = assistantAppsPath(this.runtime.home, assistantId);
-    mkdirSync(dirname(file), { recursive: true });
-    const mine = this.list(assistantId);
-    writeAtomic(file, `${JSON.stringify(mine, null, 2)}\n`);
+    userDb(this.runtime.home).write(appsPath(assistantId), this.list(assistantId));
   }
 
   summary(rec: AppRecord): AppSummary {
     const last = this.procs.get(rec.id)?.lines.at(-1);
     const address = this.address(rec);
+    const place = parseComputerPlace(rec.dir), on = place && this.runtime.computers.list().find((item) => item.id === place.computer);
+    const computer = place && { name: on?.name ?? place.computer, online: on?.online ?? false };
+    const unavailable = computer && !computer.online && rec.running ? t("电脑「{name}」离线，恢复连接后会自动启动。", { name: computer.name }) : address.unavailable;
     const visitsToday = rec.web ? this.appStats.visitsToday(rec) : 0;
     const sources = this.runtime.plugins?.store?.sources.list();
     const resolveSourceName = (sourceId: string, saved?: string) => {
@@ -304,7 +320,8 @@ export class AppHost {
       ...(last ? { last } : {}),
       ...(rec.icon?.kind === "image" || rec.icon?.kind === "preset" ? {} : {}),
       ...(address.url ? { url: address.url } : {}),
-      ...(address.unavailable ? { unavailable: address.unavailable } : {}),
+      ...(unavailable ? { unavailable } : {}),
+      ...(computer ? { computer } : {}),
       ...(visitsToday ? { visitsToday } : {}),
       ...(source ? { source } : {}),
       ...(published ? { published } : {}),
@@ -331,6 +348,12 @@ export class AppHost {
     if (apps.url) return { url: apps.url.includes("{app}") ? `${apps.url.replace("{app}", rec.id).replace(/\/$/, "")}/` : `${apps.url.replace(/\/$/, "")}/${rec.id}/` };
     if (this.listenError) return { unavailable: this.listenError };
     if (this.appsPort === false) return { unavailable: "应用端口关了（apps.port 为 false），启动配置里又没填 apps.url，应用没有对外地址。" };
+    // 从 Tailscale 地址打开 Hob 时，应用由 Tailscale 暴露在 8443 端口
+    const tsHost = this.runtime.tailscale.hostname;
+    if (tsHost && this.origin?.proto === "https" && this.origin.host.toLowerCase() === tsHost.toLowerCase()) {
+      if (this.runtime.tailscale.appsError) return { unavailable: this.runtime.tailscale.appsError };
+      return { url: `https://${tsHost}:8443/${rec.id}/` };
+    }
     if (this.origin?.viaProxy) {
       return { unavailable: "Hob 在 HTTPS 反代后面，但启动配置里没填 apps.url，这里不猜地址。请在 config.json 的 apps.url 里填应用的对外地址（设置 → 应用 有配法）。本机试用不受影响。" };
     }
@@ -441,10 +464,14 @@ export class AppHost {
     };
   }
 
-  /** 启动：先核对必填配置，记为运行中，建数据目录，带命令的起进程；返回进程（没有命令的静态网页返回 undefined）。 */
-  async run(rec: AppRecord): Promise<ChildProcess | undefined> {
+  /** 启动：先核对必填配置，记为运行中，建数据目录，带命令的起进程；返回进程（没有命令的静态网页、所在的电脑离线时返回 undefined）。 */
+  async run(rec: AppRecord): Promise<SandboxChild | undefined> {
+    const proc = this.proc(rec.id), { turn } = proc;
+    await this.copyManifest(rec);
+    // 问那台电脑的这一会儿又被停了
+    if (proc.turn !== turn) return undefined;
     this.assertReadyToStart(rec);
-    mkdirSync(assistantAppDataDir(this.runtime.home, rec.assistantId, rec.id), { recursive: true });
+    if (!parseComputerPlace(rec.dir)) ensureWorkDir(this.runtime.home, assistantAppDataDir(this.runtime.home, rec.assistantId, rec.id));
     const firstMarketStart = Boolean(rec.source && !rec.itemId);
     if (firstMarketStart) {
       rec.itemId = (await this.runtime.router.addItem(rec.assistantId, { kind: "app", appId: rec.id }, rec.place)).id;
@@ -486,6 +513,7 @@ export class AppHost {
     this.procs.delete(rec.id);
     this.records.delete(rec.id);
     this.appStats.remove(rec);
+    if (parseComputerPlace(rec.dir)) rmSync(manifestDir(this.runtime.home, rec), { recursive: true, force: true });
     // 用户上传的图标也跟着删掉（应用目录里的东西本来就不归 Hob 管）
     const icons = assistantAppIconsDir(this.runtime.home, rec.assistantId);
     for (const ext of ICON_EXTS) rmSync(join(icons, `${rec.id}.${ext}`), { force: true });
@@ -518,18 +546,19 @@ export class AppHost {
    */
   iconFile(rec: AppRecord): string | undefined {
     if (rec.icon?.kind === "image") return appFile(rec.icon.upload ? assistantAppIconsDir(this.runtime.home, rec.assistantId) : rec.dir, rec.icon.path);
-    if (rec.icon) return undefined;
+    // 在用户电脑上的，图标在设的时候就存过来了，不去那边找
+    if (rec.icon || parseComputerPlace(rec.dir)) return undefined;
     const manifestPath = join(rec.dir, "app.json");
     if (existsSync(manifestPath)) {
       try {
-        const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as { icon?: unknown };
+        const manifest = JSON.parse(readInside(this.runtime.home, manifestPath).toString()) as { icon?: unknown };
         if (typeof manifest?.icon === "string" && manifest.icon.trim()) {
           const declared = appFile(rec.dir, manifest.icon);
           if (declared) return declared;
         }
       } catch { /* 忽略损坏的 app.json，继续走默认查找 */ }
     }
-    return rec.web && !rec.command ? findAppIcon(rec.dir) : undefined;
+    return rec.web && !rec.command ? findAppIcon(rec.dir, this.runtime.home) : undefined;
   }
 
   /** AppSummary.icon：设过的预设、设过的或应用自带的图片（Hob 自己的地址，版本跟着文件走），都没有时是通用的「应用」预设。 */
@@ -644,6 +673,11 @@ export class AppHost {
     return this.procs.get(id)?.port;
   }
 
+  /** 程序自己监听的端口，在它运行的那台机器上 */
+  listens(id: string): number | undefined {
+    return this.procs.get(id)?.listens;
+  }
+
   /** 进程还在跑（有子进程）。 */
   alive(id: string): boolean {
     return Boolean(this.procs.get(id)?.child);
@@ -660,23 +694,70 @@ export class AppHost {
         this.stop(rec);
         continue;
       }
-      const { missing } = missingAppConfig(this.runtime.home, rec);
-      if (missing.length > 0) {
-        rec.running = false;
-        rec.status = "stopped";
-        rec.since = new Date().toISOString();
-        this.pushLog(rec, `暂未自动启动：缺少必填配置项（${missing.join("、")}），请在应用页「环境变量」中补齐后启动。`, true);
-        this.save(rec);
-        continue;
-      }
-      if (!rec.command) continue;
-      try { await this.spawn(rec); }
-      catch (error) { this.failed(rec, "没能启动", `原因：${error instanceof Error ? error.message : String(error)}`); }
+      await this.bringUp(rec);
     }
   }
 
+  /** 自动拉起来：缺了必填配置的停下，起不来的按出错处理。在用户电脑上、电脑离线的先等着，连上时由 computersChanged 再来。 */
+  private async bringUp(rec: AppRecord): Promise<void> {
+    try {
+      await this.copyManifest(rec);
+      if (!rec.running || this.records.get(rec.id) !== rec) return;
+      const { missing } = missingAppConfig(this.runtime.home, rec);
+      if (missing.length) {
+        this.pushLog(rec, `没有自动启动：缺少必填配置项（${missing.join("、")}），请在应用页「环境变量」中补齐后启动。`, true);
+        this.stop(rec);
+        return;
+      }
+      if (rec.command) await this.spawn(rec);
+    } catch (error) {
+      // 起到一半电脑断开了，或者这时候又被停了：不是它起不来
+      if (!rec.running || this.away(rec)) return;
+      this.failed(rec, "没能启动", `原因：${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  /** 它在用户的一台电脑上、那台现在离线：返回电脑的 id */
+  private away(rec: AppRecord): string | undefined {
+    const place = parseComputerPlace(rec.dir);
+    return place && !this.runtime.computers.hub.link(place.computer) ? place.computer : undefined;
+  }
+
+  /** 该跑着、但在等一台离线的电脑连回来：返回电脑的 id */
+  waitingFor(rec: AppRecord): string | undefined {
+    return rec.running ? this.away(rec) : undefined;
+  }
+
+  /** 接进来的电脑有变化：连上的把等着的应用起来，移除了的、不再让这个助手用的停下，界面上的在线状态跟着换。 */
+  private computersChanged(): void {
+    for (const rec of this.list()) {
+      const place = parseComputerPlace(rec.dir);
+      if (!place) continue;
+      const usable = this.runtime.computers.usable(rec.assistantId).find((item) => item.id === place.computer);
+      if (rec.running && !usable) {
+        this.pushLog(rec, t("电脑 {id} 已移除，或不再允许这个助手使用，应用已停止。", { id: place.computer }), true);
+        this.stop(rec);
+        continue;
+      }
+      if (rec.running && usable?.online && !this.alive(rec.id)) void this.bringUp(rec);
+      this.runtime.bus.emit({ type: "app", app: this.summary(rec) });
+    }
+  }
+
+  /** 代码在用户电脑上的：把那边的 app.json 抄过来，配置项照它读（见 manifestDir） */
+  private async copyManifest(rec: AppRecord): Promise<void> {
+    const place = parseComputerPlace(rec.dir);
+    if (!place || this.away(rec)) return;
+    const link = this.runtime.computers.use(rec.assistantId, place.computer);
+    const from = posix.join(place.path, "app.json"), to = manifestDir(this.runtime.home, rec);
+    const text = (await link.stat(from)).kind === "file" ? await link.readFile(from, 1024 * 1024) : undefined;
+    if (!text) { rmSync(to, { recursive: true, force: true }); return; }
+    mkdirSync(to, { recursive: true });
+    writeFileSync(join(to, "app.json"), text);
+  }
+
   /** 等网页起来：任何 HTTP 响应都算；进程先退出就直接返回 false。 */
-  async waitReady(id: string, child: ChildProcess): Promise<boolean> {
+  async waitReady(id: string, child: SandboxChild): Promise<boolean> {
     const port = this.port(id);
     const deadline = Date.now() + this.timing.readyMs;
     while (Date.now() < deadline) {
@@ -712,33 +793,29 @@ export class AppHost {
     this.failed(rec, headline, detail);
   }
 
-  async spawn(rec: AppRecord): Promise<ChildProcess> {
-    const proc = this.proc(rec.id);
+  /** 现在跑着几个，不算 except。 */
+  runningCount(except?: string): number {
+    return [...this.procs].filter(([id, proc]) => proc.child && id !== except).length;
+  }
+
+  /** 起进程。没有返回就是没有起：它所在的电脑离线，或者准备的时候又被停了、重新起了。 */
+  async spawn(rec: AppRecord): Promise<SandboxChild | undefined> {
+    checkApps(this.runtime.home, this.runningCount(rec.id));
+    const place = parseComputerPlace(rec.dir);
+    if (!place) checkDisk(this.runtime.home);
+    const proc = this.proc(rec.id), turn = ++proc.turn;
     clearTimeout(proc.timer);
     proc.timer = undefined;
     proc.revoke?.();
-    const port = await freePort();
-    const { scriptTools, home } = this.runtime;
-    await scriptTools.start();
-    const credential = scriptTools.issue({ tools: () => this.toolsFor(this.records.get(rec.id) ?? rec) });
-    proc.revoke = credential.revoke;
-    proc.port = port;
-    const dataDir = assistantAppDataDir(home, rec.assistantId, rec.id);
-    mkdirSync(dataDir, { recursive: true });
-    const { env, secrets } = buildAppProcessEnv(this.runtime, rec, {
-      mode: "run",
-      dataDir,
-      port,
-      toolsToken: credential.token,
-    });
-    const redactLine = (text: string) => redactSecrets(text, secrets);
-    const child = spawn(resolvePosixShell({ env }), ["-c", rec.command!], {
-      cwd: rec.dir,
-      env,
-      detached: process.platform !== "win32",
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    proc.child = child;
+    proc.revoke = undefined;
+    if (this.away(rec)) return undefined;
+    const credential = this.runtime.scriptTools.issue({ tools: () => this.toolsFor(this.records.get(rec.id) ?? rec) });
+    const ready = await (place ? this.launchThere(rec, place, credential.token) : this.launchHere(rec, credential.token)).catch((error: unknown) => { credential.revoke(); throw error; });
+    if (proc.turn !== turn) { credential.revoke(); ready.close(); return undefined; }
+    proc.unforward?.();
+    Object.assign(proc, { revoke: credential.revoke, unforward: ready.close, port: ready.port, listens: ready.listens });
+    const redactLine = (text: string) => redactSecrets(text, ready.secrets);
+    const child = proc.child = ready.start();
     pipeLines(child.stdout, (text) => this.push(proc, redactLine(text), false));
     pipeLines(child.stderr, (text) => this.push(proc, redactLine(text), true));
     child.on("error", (error) => { this.push(proc, redactLine(error.message), true); this.exited(rec.id, child, -1, null); });
@@ -746,10 +823,42 @@ export class AppHost {
     return child;
   }
 
+  /** 在 Hob 这边（几个人共用时是这个用户的容器里）起：本机开着同号的端口 */
+  private async launchHere(rec: AppRecord, token: string): Promise<Launch> {
+    const { scriptTools, home } = this.runtime, sandbox = sandboxFor(home), port = await freePort();
+    await scriptTools.start();
+    await sandbox.forward(port);
+    const dataDir = assistantAppDataDir(home, rec.assistantId, rec.id);
+    ensureWorkDir(home, dataDir);
+    const { env, secrets } = buildAppProcessEnv(this.runtime, rec, { mode: "run", dataDir, port, toolsToken: token });
+    return {
+      port, listens: port, secrets,
+      start: () => sandbox.spawn(resolvePosixShell({ env }), ["-c", rec.command!], { cwd: rec.dir, env, detached: true }),
+      close: () => sandbox.unforward(port),
+    };
+  }
+
+  /** 在用户的电脑上起：那边听它自己的一个端口，本机另开一个接过去，别处照样当本机的应用打开 */
+  private async launchThere(rec: AppRecord, { computer, path }: ComputerPlace, token: string): Promise<Launch> {
+    const { scriptTools, home } = this.runtime, link = this.runtime.computers.use(rec.assistantId, computer, true);
+    const tools = await scriptTools.environmentOn(link, token), listens = await link.freePort();
+    const server = relayServer(() => link.connect(listens));
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    server.unref();
+    const { port } = server.address() as AddressInfo, release = openOwnPort(home, port);
+    const { env, secrets } = this.configEnvironment(rec);
+    return {
+      port, listens, secrets,
+      start: () => link.spawn("bash", ["-c", rec.command!], { cwd: path, env: { ...env, ...tools, PORT: String(listens) }, detached: true, service: true, data: rec.id }),
+      close: () => { release(); server.close(); },
+    };
+  }
+
   private proc(id: string): Proc {
     let proc = this.procs.get(id);
     if (!proc) {
-      proc = { lines: [], exits: [] };
+      proc = { lines: [], exits: [], turn: 0 };
       this.procs.set(id, proc);
     }
     return proc;
@@ -760,7 +869,7 @@ export class AppHost {
     if (proc.lines.length > LOG_LINES) proc.lines.splice(0, proc.lines.length - LOG_LINES);
   }
 
-  private exited(id: string, child: ChildProcess, code: number | null, signal: NodeJS.Signals | null): void {
+  private exited(id: string, child: SandboxChild, code: number | null, signal: NodeJS.Signals | null): void {
     const proc = this.procs.get(id);
     // 停过或已经换了新进程的，这次退出不算数
     if (!proc || proc.child !== child) return;
@@ -770,6 +879,11 @@ export class AppHost {
     this.push(proc, t("进程退出了（{code}）", { code: code ?? signal ?? "未知" }), true);
     const rec = this.records.get(id);
     if (!rec?.running) return;
+    // 电脑断开了，不是程序自己退出的：不算进退出次数。随 Hob 启动的连回来接着跑，不随的和 Hob 重启一样停下
+    if (child.lost) {
+      if (rec.autostart) void this.bringUp(rec); else this.stop(rec);
+      return;
+    }
     const now = Date.now();
     proc.exits = [...proc.exits.filter((at) => now - at < this.timing.restartWindowMs), now];
     if (proc.exits.length >= this.timing.maxExits) {
@@ -782,17 +896,7 @@ export class AppHost {
     proc.timer = setTimeout(() => {
       proc.timer = undefined;
       const current = this.records.get(id);
-      if (!current?.running || proc.child) return;
-      const { missing } = missingAppConfig(this.runtime.home, current);
-      if (missing.length > 0) {
-        current.running = false;
-        current.status = "stopped";
-        current.since = new Date().toISOString();
-        this.pushLog(current, `已停止自动重启：缺少必填配置项（${missing.join("、")}），请在应用页「环境变量」中补齐后启动。`, true);
-        this.save(current);
-        return;
-      }
-      this.spawn(current).catch((error: unknown) => this.failed(current, "没能启动", `原因：${error instanceof Error ? error.message : String(error)}`));
+      if (current?.running && !proc.child) void this.bringUp(current);
     }, this.timing.restartDelaysMs[Math.min(proc.exits.length, this.timing.restartDelaysMs.length) - 1]!);
   }
 
@@ -812,10 +916,7 @@ export class AppHost {
   private kill(id: string): void {
     const proc = this.procs.get(id);
     if (!proc) return;
-    clearTimeout(proc.timer);
-    proc.timer = undefined;
-    proc.revoke?.();
-    proc.revoke = undefined;
+    this.release(proc);
     const child = proc.child;
     proc.child = undefined;
     if (!child) return;
@@ -824,12 +925,20 @@ export class AppHost {
     timer.unref();
   }
 
+  /** 不再跑了：令牌作废、端口收回，正在准备的那次也不算了 */
+  private release(proc: Proc): void {
+    proc.turn += 1;
+    clearTimeout(proc.timer);
+    proc.revoke?.();
+    proc.unforward?.();
+    proc.timer = proc.revoke = proc.unforward = undefined;
+  }
+
   /** Hob 关机：杀掉所有应用进程，但记录里的「运行中」留着，下次启动再拉起；访问数据最后写一次。 */
   async close(): Promise<void> {
     const waits: Promise<void>[] = [];
     for (const proc of this.procs.values()) {
-      clearTimeout(proc.timer);
-      proc.revoke?.();
+      this.release(proc);
       const child = proc.child;
       proc.child = undefined;
       if (!child) continue;
@@ -873,13 +982,23 @@ export class AppHost {
     return { ok: true };
   }
 
-  /** 一次性的登录令牌：60 秒、只能用一次、绑定应用。 */
-  issueToken(appId: string): string {
+  /** 一次性的登录令牌：默认 60 秒、只能用一次、绑定应用。 */
+  issueToken(appId: string, ttlMs = TOKEN_TTL_MS): string {
     const now = Date.now();
     for (const [key, entry] of this.tokens) if (entry.expires <= now) this.tokens.delete(key);
     const token = randomBytes(24).toString("hex");
-    this.tokens.set(token, { appId, expires: now + TOKEN_TTL_MS });
+    this.tokens.set(token, { appId, expires: now + ttlMs });
     return token;
+  }
+
+  /** 给助手自己在云桌面里打开看的地址：桌面的浏览器没有登录 Hob，带一个一次性的登录令牌。不用登录的、没有单独地址的不需要 */
+  assistantUrl(rec: AppRecord): string | undefined {
+    const { url } = this.address(rec), desktop = this.runtime.desktop.view();
+    if (!url || rec.access === "public" || this.runtime.config.apps.sameOrigin || !desktop.enabled || !desktop.url || !desktop.tokenConfigured) return undefined;
+    const target = new URL(".hob/auth", url);
+    target.searchParams.set("t", this.issueToken(rec.id, 10 * 60_000));
+    target.searchParams.set("next", url);
+    return target.href;
   }
 
   consumeToken(appId: string, token: string): boolean {

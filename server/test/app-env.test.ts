@@ -1,6 +1,6 @@
 // 应用环境变量安全门禁、声明配置与自定义 env 生命周期、日志脱敏、启动门禁、发布拦截与市场更新闭环测试。
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -17,11 +17,12 @@ import {
   redactSecrets,
   resolveAppRuntimeEnv,
 } from "../src/app-env.ts";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "./stored-files.ts";
 import { parseAppManifest } from "../src/app-manifest.ts";
 import { findAppUpdates, installMarketApp, rollbackMarketApp, updateMarketApp } from "../src/app-market.ts";
 import { submitAppRelease } from "../src/app-publish.ts";
 import { appTools } from "../src/apps-tools.ts";
-import { assistantAppDataDir, assistantAppsPath } from "../src/config.ts";
+import { assistantAppDataDir } from "../src/config.ts";
 import { createApp } from "../src/http.ts";
 import { readSecrets, writeSecret } from "../src/secrets.ts";
 import { makeHob, waitFor, type TestHob } from "./helpers.ts";
@@ -420,7 +421,7 @@ describe("GET/PUT /api/apps/:id/config, secret isolation, conflict detection, an
     expect(save1Json).not.toContain("decl-secret-9999");
     expect(save1Json).not.toContain("cust-secret-8888");
     expect(save1Json).not.toContain("00123");
-    const appsDisk = readFileSync(assistantAppsPath(hob.home, "hob"), "utf8");
+    const appsDisk = readFileSync(join(hob.home, "assistants", "hob", "apps.json"), "utf8");
     expect(appsDisk).not.toContain("decl-secret-9999");
     expect(appsDisk).not.toContain("cust-secret-8888");
     expect(appsDisk).not.toContain("00123");

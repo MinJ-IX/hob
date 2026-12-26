@@ -81,7 +81,7 @@ describe("mock：话题和待办", () => {
 
   it("话题置顶：支持置顶/取消置顶，关闭后置顶失效且重开不恢复", async () => {
     const { api } = mock("topics");
-    expect(await error(() => api.patchGroup("g-topics", { pinned: true }))).toBe("置顶仅适用于话题。");
+    expect(await api.patchGroup("g-topics", { pinned: true, pinOrder: 1 })).toMatchObject({ pinnedAt: expect.any(String), pinOrder: 1 });
     const pinned = await api.patchGroup("t-export", { pinned: true });
     expect(pinned.pinnedAt).toBeTruthy();
     const unpinned = await api.patchGroup("t-export", { pinned: false });

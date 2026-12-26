@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, statSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createAssistantMessageEventStream, createProvider, type OAuthCredential, type Provider } from "@earendil-works/pi-ai";
@@ -12,6 +12,7 @@ import { readSecrets, writeSecret } from "../src/secrets.ts";
 import { readSettingsArea, saveSecretField } from "../src/settings-areas.ts";
 import type { ProviderImportView, ProvidersView } from "../../shared/types.ts";
 import { makeHob } from "./helpers.ts";
+import { readFileSync, rmSync, writeFileSync } from "./stored-files.ts";
 
 /** 假的「本机配置」里用到的白名单环境变量（不在 boot.ts 启动清理集合中；预览不读取，仅逐项明确同意后才在提交阶段解析）。 */
 const KEY_ENV_NAME = "ZAI_API_KEY";

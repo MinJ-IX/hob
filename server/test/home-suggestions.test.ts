@@ -1,14 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
-import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fauxAssistantMessage, fauxText, type Model } from "@earendil-works/pi-ai";
 import type { HomeSuggestion } from "../../shared/types.ts";
-import { assistantTodosPath } from "../src/config.ts";
+import { assistantTodos } from "../src/config.ts";
 import { HOME_SUGGESTIONS_SYSTEM_PROMPT } from "../src/follow-up.ts";
 import { generateHomeSuggestions, homeMaterial, HomeSuggestionsService, parseHomeSuggestions } from "../src/home-suggestions.ts";
 import { RouterManager } from "../src/router.ts";
 import { writeTodos } from "../src/todos.ts";
 import { makeHob, text, waitFor } from "./helpers.ts";
+import { existsSync, readFileSync } from "./stored-files.ts";
 
 describe("推荐提问落盘", () => {
   it("生成后写进 system/suggestions.json，重启读回来；用户发消息照样清掉并写回文件", async () => {
@@ -52,7 +52,7 @@ describe("首页推荐的材料", () => {
   it("待办带上属于哪个助手和哪个对话", () => {
     const hob = makeHob({}, { followUpSuggestions: true });
     try {
-      writeTodos(assistantTodosPath(hob.home, "hob"), [{ text: "写周报初稿", status: "todo" }]);
+      writeTodos(assistantTodos(hob.home, "hob"), [{ text: "写周报初稿", status: "todo" }]);
       const material = homeMaterial(hob.runtime)!;
       expect(material.text).toContain("## 手上正在发生的事");
       expect(material.text).toContain("- [hob] 你的单聊：写周报初稿");
@@ -103,7 +103,7 @@ describe("首页推荐的后台生成和落盘", () => {
   it("清单变了才重新生成，没变不再调模型；结果落盘、推给前端，重启后还在", async () => {
     const hob = makeHob({}, { followUpSuggestions: true });
     try {
-      const todoPath = assistantTodosPath(hob.home, "hob");
+      const todoPath = assistantTodos(hob.home, "hob");
       writeTodos(todoPath, [{ text: "写周报初稿", status: "todo" }]);
       const events: HomeSuggestion[][] = [];
       const off = hob.runtime.bus.subscribe((event) => {
@@ -144,7 +144,7 @@ describe("首页推荐的后台生成和落盘", () => {
   it("用户开口跟一个助手说话：首页上给他的推荐马上拿掉，给别人的留着", async () => {
     const hob = makeHob({}, { followUpSuggestions: true });
     try {
-      writeTodos(assistantTodosPath(hob.home, "hob"), [{ text: "写周报初稿", status: "todo" }]);
+      writeTodos(assistantTodos(hob.home, "hob"), [{ text: "写周报初稿", status: "todo" }]);
       hob.faux.setResponses([text(JSON.stringify([{ assistantId: "hob", text: "周报初稿先给我看看" }]))]);
       await hob.runtime.homeSuggestions.refresh();
       expect(hob.runtime.homeSuggestions.items()).toHaveLength(1);
@@ -160,7 +160,7 @@ describe("首页推荐的后台生成和落盘", () => {
   it("手上的事都完了、材料空了：清掉推荐，不调模型", async () => {
     const hob = makeHob({}, { followUpSuggestions: true });
     try {
-      const todoPath = assistantTodosPath(hob.home, "hob");
+      const todoPath = assistantTodos(hob.home, "hob");
       writeTodos(todoPath, [{ text: "写周报初稿", status: "todo" }]);
       hob.faux.setResponses([text(JSON.stringify([{ assistantId: "hob", text: "周报初稿先给我看看" }]))]);
       await hob.runtime.homeSuggestions.refresh();
@@ -178,7 +178,7 @@ describe("首页推荐的后台生成和落盘", () => {
   it("推荐提问模型关掉时不出首页推荐", async () => {
     const hob = makeHob();
     try {
-      writeTodos(assistantTodosPath(hob.home, "hob"), [{ text: "写周报初稿", status: "todo" }]);
+      writeTodos(assistantTodos(hob.home, "hob"), [{ text: "写周报初稿", status: "todo" }]);
       await hob.runtime.homeSuggestions.refresh();
       expect(hob.faux.state.callCount).toBe(0);
       expect(hob.runtime.homeSuggestions.items()).toEqual([]);

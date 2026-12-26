@@ -8,7 +8,7 @@ import { clampLookText, EMBLEM_MAX, lookOf, type AssistantLook } from "../../sha
 import { t } from "../../shared/i18n.ts";
 import type { Assistant, AssistantSummary } from "../../shared/types.ts";
 import { updateAssistant } from "./actions.ts";
-import { NO_MODEL_NOTE, backgroundModelPick } from "./models.ts";
+import { backgroundModelPick, noModelNote } from "./models.ts";
 import { backgroundSettings } from "../../shared/background.ts";
 import { completeWithUsage } from "./background-usage.ts";
 import type { HobRuntime } from "./runtime.ts";
@@ -105,7 +105,7 @@ export class AssistantLookManager {
     const picked = backgroundModelPick("assist", this.runtime.settings.settings.models, this.runtime.models, { thinking: "off" });
     if (!picked) {
       if (options.background) return { ok: true, written: false, assistant: this.runtime.router.summary(assistant) };
-      return { ok: false, status: 400, error: NO_MODEL_NOTE };
+      return { ok: false, status: 400, error: noModelNote(this.runtime.home) };
     }
     const ref = picked.ref;
     this.writing.add(assistantId);

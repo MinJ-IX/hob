@@ -38,6 +38,7 @@ function defaultViteBuild(stagingDir, rootDir) {
     cwd: rootDir,
     stdio: "inherit",
   });
+  execFileSync(process.execPath, [join(rootDir, "scripts", "build-connect.mjs"), stagingDir], { cwd: rootDir, stdio: "inherit" });
 }
 
 function activeReleaseName(webPath) {

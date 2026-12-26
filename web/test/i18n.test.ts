@@ -4,7 +4,7 @@ import { currentLocale, localeFromBrowser, setLocale, t } from "../../shared/i18
 describe("翻译函数", () => {
   it("替换占位符并在缺少英文词条时回退中文", () => {
     setLocale("en");
-    expect(t("有事跟{assistant}说，它来安排", { assistant: "Hob" })).toBe("Tell Hob what you need and it will arrange it");
+    expect(t("向{assistant}说明需求，由它安排", { assistant: "Hob" })).toBe("Tell Hob what you need and it will arrange it");
     expect(t("未收录的中文 {name}", { name: "值" })).toBe("未收录的中文 值");
   });
 

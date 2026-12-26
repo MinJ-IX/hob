@@ -1,6 +1,6 @@
 import { isIP } from "node:net";
-import { fetchViaGenericHtml } from "@juicesharp/rpiv-web-tools/providers/fetch-helpers.ts";
 import type { FetchResponse } from "@juicesharp/rpiv-web-tools/providers/types.ts";
+import { fetchPage } from "./page-text.ts";
 
 export interface DeepSeekSearchResultItem {
   title: string;
@@ -210,7 +210,7 @@ export class DeepSeekSearchProvider {
       throw new Error("网页抓取不支持包含用户名或密码的网址。");
     }
     if (raw) {
-      return await fetchViaGenericHtml(url, true, signal);
+      return await fetchPage(url, true, signal);
     }
     if (url.length > MAX_FETCH_URL_CHARS) {
       throw new Error("网址长度超过 8192 字符，无法使用 DeepSeek 网页抓取。");

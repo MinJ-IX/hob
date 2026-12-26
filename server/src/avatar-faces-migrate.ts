@@ -114,11 +114,9 @@ function backup(home: string, store: Store): string {
   const avatars = avatarsDir(home);
   if (existsSync(avatars)) cpSync(avatars, join(target, "avatars"), { recursive: true, preserveTimestamps: true });
   for (const assistant of store.assistants()) {
-    const profile = join(home, "assistants", assistant.id, "profile.json");
-    if (!existsSync(profile)) continue;
     const to = join(target, "assistants", assistant.id, "profile.json");
     mkdirSync(dirname(to), { recursive: true });
-    cpSync(profile, to, { preserveTimestamps: true });
+    writeFileSync(to, `${JSON.stringify(assistant, null, 2)}\n`);
   }
   return target;
 }

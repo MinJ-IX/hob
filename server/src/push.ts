@@ -1,24 +1,44 @@
-// HOB_HOME/system/push.json：VAPID 密钥 + 订阅设备（0600、原子写）。推送走 web-push。
+// 推送：VAPID 密钥 + 订阅设备（在数据库里是密文）。推送走 web-push。
 import { t } from "../../shared/i18n.ts";
 import { plainText } from "../../shared/plain-text.ts";
 import { conversationTarget } from "../../shared/push-target.ts";
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, join } from "node:path";
 import type { Approval, Place, PushDevice, PushSubscriptionJson, PushView } from "../../shared/types.ts";
-import { systemDir } from "./config.ts";
+import { userDb } from "./db.ts";
 import { placeOf } from "./place.ts";
 import type { Store } from "./store.ts";
 
 const requirePush = createRequire(import.meta.url);
 const webpush = requirePush("web-push") as typeof import("web-push");
 
-const FILE = "push.json";
+const PUSH = "system/push.json";
 
-/** 一条订阅在磁盘上的样子（密钥只在这里）。 */
-interface DeviceRecord extends PushDevice {
+/** 给一台设备加密用的 */
+export interface PushKeys {
   p256dh: string;
   auth: string;
+}
+
+/** 按网页推送的办法加密成只有这台设备解得开的一段（base64url）。 */
+export const sealFor = ({ p256dh, auth }: PushKeys, text: string): string =>
+  webpush.encrypt(p256dh, auth, text, "aes128gcm").cipherText.toString("base64url");
+
+/** 一条订阅存下来的样子（密钥只在这里）。 */
+interface DeviceRecord extends PushDevice, PushKeys {
+  /** 实时活动的两个中转地址：开一个新的、更新现在这个 */
+  live?: LiveEndpoints;
+}
+
+export interface LiveEndpoints {
+  start?: string;
+  update?: string;
+}
+
+/** 手机登记或清掉了实时活动的地址；had 是原来有没有更新地址。 */
+export interface LiveChange {
+  endpoint: string;
+  update?: string | null;
+  had: boolean;
 }
 
 interface VapidKeys {
@@ -38,6 +58,8 @@ export interface PushPayload {
   url: string;
   /** 同一个对话的通知在通知中心只留一条（sw.js 用它作 tag，新的顶掉旧的）。 */
   tag?: string;
+  /** 能在通知上直接点选的确认卡（只有原生应用认，sw.js 忽略）。 */
+  ask?: { id: string; options: { key: string; label: string }[] };
 }
 
 export interface PushTarget {
@@ -104,7 +126,7 @@ export function createWebPushSender(fetchImpl?: typeof fetch): PushSender {
 export interface PushResult {
   sent: number;
   removed: number; // 订阅已失效（404/410、密钥对不上）被删掉的条数
-  skipped?: "visible" | "no-devices" | "deferred"; // 没发的原因（deferred：有客户端在用，等一会儿再看）
+  skipped?: "visible" | "no-devices" | "deferred" | "channel"; // 没发的原因（deferred：有客户端在用，等一会儿再看；channel：回复已经发到用户的聊天软件）
   error?: string; // 发送失败的原因（几台都失败时取第一台）
 }
 
@@ -148,6 +170,8 @@ export interface PushServiceOptions {
   retryDelaysMs?: readonly number[];
   /** 有客户端在别的对话上时，延迟多久再推（测试注入假时钟） */
   defer?: PushDefer;
+  /** 这个对话的回复已经发到聊天软件：不再推一遍，免得同一件事响两次 */
+  suppressTarget?: (target: string) => boolean;
 }
 
 function isVapid(value: unknown): value is VapidKeys {
@@ -235,27 +259,18 @@ export class PushService {
   /** 还没到点的推送，按会话目标合并成一条（只存内存，重启就丢） */
   private readonly pending = new Map<string, PendingPush>();
   private readonly defer: PushDefer;
+  /** 实时活动盯着两件事：前台状态变了（不带参数），设备登记的地址变了 */
+  onLive?: (change?: LiveChange) => void;
 
   constructor(private readonly options: PushServiceOptions) {
     this.sender = options.sender ?? createWebPushSender();
     this.defer = options.defer ?? defaultDefer;
   }
 
-  private file(): string {
-    return join(systemDir(this.options.home), FILE);
-  }
-
-  /** 读磁盘；文件没有就生成 VAPID 密钥，坏的订阅丢掉。 */
+  /** 读出来；没有就生成 VAPID 密钥，坏的订阅丢掉。 */
   private load(): PushFile {
     if (this.data) return this.data;
-    let stored: Partial<PushFile> = {};
-    if (existsSync(this.file())) {
-      try {
-        stored = JSON.parse(readFileSync(this.file(), "utf8")) as Partial<PushFile>;
-      } catch (error) {
-        throw new Error(`读取 ${this.file()} 失败：${error instanceof Error ? error.message : String(error)}`, { cause: error });
-      }
-    }
+    const stored = userDb(this.options.home).read<Partial<PushFile>>(PUSH, {});
     const vapid = isVapid(stored.vapid) ? stored.vapid : webpush.generateVAPIDKeys();
     const devices = Array.isArray(stored.devices) ? stored.devices.filter(isDevice) : [];
     this.data = { vapid, devices };
@@ -264,12 +279,7 @@ export class PushService {
   }
 
   private write(): void {
-    const path = this.file();
-    mkdirSync(dirname(path), { recursive: true });
-    const tmp = `${path}.${process.pid}.tmp`;
-    writeFileSync(tmp, `${JSON.stringify(this.data, null, 2)}\n`, { mode: 0o600 });
-    chmodSync(tmp, 0o600);
-    renameSync(tmp, path);
+    userDb(this.options.home).write(PUSH, this.data);
   }
 
   private subject(): string {
@@ -301,6 +311,7 @@ export class PushService {
       label: name,
       // 同一台重新订阅：保留第一次的时间，只更新名称和密钥
       createdAt: existing?.createdAt ?? new Date().toISOString(),
+      ...(existing?.live ? { live: existing.live } : {}),
     };
     file.devices = [...file.devices.filter((item) => item.endpoint !== endpoint), device];
     this.write();
@@ -316,10 +327,48 @@ export class PushService {
     return true;
   }
 
+  /** 登记实时活动的地址：没给的不动，null 是清掉。设备不存在返回 false。 */
+  registerLive(endpoint: string, patch: { start?: string | null; update?: string | null }): boolean {
+    // 只能是这台设备订阅通知用的那个中转：别的地址等于让服务器替人往任意地方发请求
+    for (const url of [patch.start, patch.update]) if (typeof url === "string" && (!URL.canParse(url) || new URL(url).origin !== new URL(endpoint).origin)) throw new Error("实时活动的地址要和这台设备的通知地址在同一个中转上");
+    const device = this.load().devices.find((item) => item.endpoint === endpoint);
+    if (!device) return false;
+    const had = !!device.live?.update;
+    const live: LiveEndpoints = { ...device.live };
+    for (const key of ["start", "update"] as const) {
+      const url = patch[key];
+      if (url) live[key] = url;
+      else if (url === null) delete live[key];
+    }
+    device.live = live;
+    this.write();
+    this.onLive?.({ endpoint, had, ...(patch.update !== undefined ? { update: patch.update } : {}) });
+    return true;
+  }
+
+  /** 地址用完或失效了：还是这个才删，期间可能已经登记了新的。 */
+  dropLive(endpoint: string, key: keyof LiveEndpoints, url: string): void {
+    const device = this.load().devices.find((item) => item.endpoint === endpoint);
+    if (device?.live?.[key] !== url) return;
+    delete device.live[key];
+    this.write();
+  }
+
+  keysOf(endpoint: string): PushKeys | undefined {
+    const device = this.load().devices.find((item) => item.endpoint === endpoint);
+    return device && { p256dh: device.p256dh, auth: device.auth };
+  }
+
+  /** 登记过实时活动地址的设备。 */
+  liveDevices(): ({ endpoint: string } & LiveEndpoints)[] {
+    return this.load().devices.flatMap(({ endpoint, live }) => (live?.start || live?.update ? [{ endpoint, ...live }] : []));
+  }
+
   /** 页面客户端上报可见性与当前查看的会话（只存内存）；不传 target 视为旧版客户端（全局可见）。 */
   setVisibility(clientId: string, visible: boolean, target?: string | null): void {
     if (!clientId) return;
     this.clientViews.set(clientId, { visible, target: target === undefined ? "*" : target });
+    this.onLive?.();
   }
 
   /** SSE 连上：记一条连接，断开时把可见性一起清掉（没法确认还在看就是不在看）。 */
@@ -334,6 +383,7 @@ export class PushService {
       }
       this.clients.delete(clientId);
       this.clientViews.delete(clientId);
+      this.onLive?.();
     };
   }
 
@@ -414,6 +464,7 @@ export class PushService {
    * 先等一会儿（到点再看 stillNeeded，读过就不推）；没有客户端在用就马上推。
    */
   async send(payload: PushPayload, target?: string, options?: PushSendOptions): Promise<PushResult> {
+    if (target && this.options.suppressTarget?.(target)) return { sent: 0, removed: 0, skipped: "channel" };
     if (this.hasVisible(target)) return { sent: 0, removed: 0, skipped: "visible" };
     const devices = this.load().devices;
     if (!devices.length) return { sent: 0, removed: 0, skipped: "no-devices" };
@@ -438,7 +489,7 @@ export class PushService {
   private fire(key: string, item: PendingPush): void {
     if (this.pending.get(key) !== item) return;
     this.pending.delete(key);
-    if (this.hasVisible(item.target)) return;
+    if (this.hasVisible(item.target) || (item.target && this.options.suppressTarget?.(item.target))) return;
     if (item.stillNeeded) {
       let needed = true;
       try {
@@ -487,7 +538,7 @@ export interface AssistantTurnEnd {
 }
 
 /** 点开推送去哪：群里提的问题、群里开的任务去群聊页，助手话题去对应话题页，其余去这个助手的单聊/主对话。 */
-function openUrl(assistantId: string, place?: Place): string {
+export function openUrl(assistantId: string, place?: Place): string {
   if (place?.groupId) return `/#/group/${encodeURIComponent(place.groupId)}`;
   if (place?.topicId) return `/#/chat/${encodeURIComponent(assistantId)}/topic/${encodeURIComponent(place.topicId)}`;
   return `/?a=${encodeURIComponent(assistantId)}`;
@@ -551,16 +602,34 @@ export function pushInteractiveCard(deps: NotifyDeps, card: InteractiveCardPush)
     .catch(() => undefined);
 }
 
+/** 通知上能直接答的卡只由这些普通字段组成：以后新加的特殊卡多出字段，默认就不带按钮。 */
+const PLAIN_ASK = new Set<string>(
+  ["id", "assistantId", "title", "detail", "options", "recommended", "status", "source", "jobId", "groupId", "topicId", "ruleText", "createdAt"] satisfies (keyof Approval)[],
+);
+/** 通知按钮显示得全的字数；再长会截断，容易选错。 */
+const ASK_LABEL_MAX = 20;
+/** 说明要在通知里读得完；再长就去应用里答，不能让人没看到「撤不回」就点了同意。 */
+const ASK_DETAIL_MAX = 160;
+
+export function pushAsk(approval: Approval): PushPayload["ask"] {
+  if (approval.status !== "pending" || Object.entries(approval).some(([key, value]) => value !== undefined && !PLAIN_ASK.has(key))) return undefined;
+  // 「以后都允许」要在应用里点
+  const options = approval.options.filter((option) => !option.always).map(({ key, label }) => ({ key, label }));
+  if (options.length < 2 || options.some((option) => [...option.label].length > ASK_LABEL_MAX) || [...plainText(approval.detail ?? "")].length > ASK_DETAIL_MAX) return undefined;
+  return { id: approval.id, options };
+}
+
 /** 出审批：这个助手开了「需要我回答或做完时通知我」才推送。 */
 export function pushApproval(deps: NotifyDeps, approval: Approval): void {
   const assistant = deps.store.assistant(approval.assistantId);
   if (!assistant?.notify) return;
   const place = placeOf(approval);
+  const ask = pushAsk(approval), detail = ask && plainText(approval.detail ?? "").trim();
   // 推送失败不能影响审批本身（也不能变成未处理的 rejection 把进程带走）
-  // 推送的标题是卡片标题（一张卡可能问几个问题），正文写谁在等、等什么
+  // 推送的标题是卡片标题（一张卡可能问几个问题），正文写谁在等、等什么；能直接答的带上说明，点之前要看得到
   void deps.push
     .send(
-      { title: plainText(approval.title), body: t("{assistant} · 等待你的回答", { assistant: assistant.name }), url: openUrl(approval.assistantId, place) },
+      { title: plainText(approval.title), body: detail ? `${assistant.name} · ${detail}` : t("{assistant} · 等待你的回答", { assistant: assistant.name }), url: openUrl(approval.assistantId, place), ...(ask ? { ask } : {}) },
       pushTarget(approval.assistantId, place),
       { stillNeeded: () => deps.store.approval(approval.id)?.status === "pending" },
     )

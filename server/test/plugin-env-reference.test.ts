@@ -6,12 +6,12 @@ import { PluginStore } from "../src/plugin-store.ts";
 
 it("keeps migrated environment references live and does not copy their values", () => {
   const home = mkdtempSync(join(tmpdir(), "hob-plugin-env-"));
-  const key = "HOB_TEST_PLUGIN_REFERENCE";
+  const key = "TEST_PLUGIN_REFERENCE";
   const previous = process.env[key];
   try {
     process.env[key] = "first-value";
     const dir = join(home, "system/engine"); mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, "mcp.json"), JSON.stringify({ mcpServers: { sample: { command: "node", env: { ACCESS: "${HOB_TEST_PLUGIN_REFERENCE}" } } } }));
+    writeFileSync(join(dir, "mcp.json"), JSON.stringify({ mcpServers: { sample: { command: "node", env: { ACCESS: "${TEST_PLUGIN_REFERENCE}" } } } }));
     const store = new PluginStore(home);
     expect(store.migrateLegacy()).toEqual([]);
     const secretsPath = join(home, "system/secrets.json");

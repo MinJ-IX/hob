@@ -3,7 +3,7 @@ import { FLAME_SERIES, renderAvatar } from "../../shared/avatar-series.ts";
 import { PROP_IDS, spriteEyes } from "../../shared/sprites.ts";
 import { setCustomFaces } from "../../shared/faces.ts";
 import type { CustomProp, Face, HobEvent } from "../../shared/types.ts";
-import { activityLabel, thinkingLine } from "../src/router-activity.ts";
+import { activityLabel } from "../src/router-activity.ts";
 import { fauxAssistantMessage, fauxText, fauxThinking } from "@earendil-works/pi-ai";
 import { call, makeHob, seedPluginSource, text, waitFor } from "./helpers.ts";
 
@@ -221,27 +221,21 @@ describe("火苗动画", () => {
     } finally { hob.close(); }
   });
 
-  it("思考中显示当前思考的最后一段，压成一行", () => {
-    expect(thinkingLine("先看看用户要什么。\n\n**查一下** 最近的 `AI` 新闻")).toBe("查一下 最近的 AI 新闻");
-    expect(thinkingLine("先想清楚预算和路线怎么排。\n\n写吧。")).toBe("先想清楚预算和路线怎么排。 写吧。");
-    expect(thinkingLine("- 第一步\n- 第二步")).toBe("第一步 第二步");
-    expect(thinkingLine("  \n ")).toBeUndefined();
-    const long = thinkingLine(`${"前".repeat(150)}最新的想法`)!;
-    expect([...long].length).toBe(110);
-    expect(long.startsWith("…") && long.endsWith("最新的想法")).toBe(true);
-  });
-
-  it("模型流出思考时，状态行换成思考的最后一段，出字后清空", async () => {
+  it("模型流出思考时，状态行只写「正在思考…」；更新照发，开着的执行过程看得到思考原文", async () => {
     const hob = makeHob();
-    const events: HobEvent[] = [];
-    hob.runtime.bus.subscribe((event) => events.push(event));
+    const events: { label: string | null; steps: string }[] = [];
+    hob.runtime.bus.subscribe((event) => {
+      if (event.type !== "router-activity") return;
+      const turn = hob.runtime.router.turnTranscript("hob", "current");
+      events.push({ label: event.activity?.label ?? null, steps: JSON.stringify(turn?.steps ?? []) });
+    });
     try {
       hob.faux.setResponses([fauxAssistantMessage([fauxThinking("用户想看天气。\n先确认是哪个城市"), fauxText("你在哪个城市？")])]);
       await hob.runtime.router.send("hob", { text: "今天天气怎么样" });
       await hob.runtime.router.waitIdle("hob");
-      const labels = events.filter((e) => e.type === "router-activity").map((e) => e.activity?.label ?? null);
-      expect(labels).toContain("用户想看天气。 先确认是哪个城市");
-      expect(labels.at(-1)).toBeNull();
+      expect(new Set(events.map((event) => event.label))).toEqual(new Set(["正在思考…", null]));
+      expect(events.at(-1)!.label).toBeNull();
+      expect(events.some((event) => event.label && event.steps.includes("先确认是哪个城市"))).toBe(true);
     } finally { hob.close(); }
   });
 

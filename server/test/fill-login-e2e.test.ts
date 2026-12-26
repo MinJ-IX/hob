@@ -4,7 +4,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { createServer as createHttpServer, request as httpRequest, type Server as HttpServer } from "node:http";
 import { createServer as createNetServer } from "node:net";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, statSync } from "node:fs";
 import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -27,6 +27,7 @@ import { passkeySessions } from "../src/passkey.ts";
 import { call, makeHob, text, waitFor, type TestHob } from "./helpers.ts";
 import { startFakeDesktopd } from "./fixtures/fake-desktopd.mjs";
 import { BANK_TOTP, startFakeSites } from "./fixtures/fake-sites.mjs";
+import { existsSync, fileOf, readFileSync, rmSync, writeFileSync } from "./stored-files.ts";
 
 const chromePath = process.env.HOB_TEST_CHROME ?? [
   "/usr/bin/google-chrome",
@@ -258,9 +259,11 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
     try { rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch { console.warn(`临时目录没删干净：${tmp}`); }
   }, 60_000);
 
+  // 6 位验证码会碰巧和毫秒时间戳里的一段一样，前后还接着数字的不算
+  const shows = (text: string, secret: string) => /^\d+$/.test(secret) ? new RegExp(`(?<!\\d)${secret}(?!\\d)`).test(text) : text.includes(secret);
   const expectNoSecrets = () => {
     const haystack = [...walk(hob.home).map((path) => readFileSync(path, "utf8")), JSON.stringify(events), ...logs].join("\n");
-    for (const secret of secrets.filter(Boolean)) expect(haystack, `密码出现在 HOB_HOME、事件或日志里：${secret.slice(0, 4)}…`).not.toContain(secret);
+    for (const secret of secrets.filter(Boolean)) expect(shows(haystack, secret), `密码出现在 HOB_HOME、事件或日志里：${secret.slice(0, 4)}…`).toBe(false);
   };
   const itemByName = (name: string) => vault().items.filter((item) => item.name === name);
 
@@ -394,7 +397,7 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
     expect(toolResults("bash").length).toBe(before + 1);
     const snapshot = lastResult("bash").text;
     expect(snapshot).not.toContain("not open");
-    expect(snapshot).toContain("已重新接上云桌面里当前的标签页");
+    expect(snapshot).toContain("已接上云桌面里当前的标签页");
     expect(snapshot).toContain("Page URL: http://registry.example.org/login");
     expect(snapshot).toContain("••••");
     expect(snapshot).not.toContain(PASSWORDS.registry);
@@ -424,7 +427,7 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
       const work = join(tmp, "other-work");
       mkdirSync(work, { recursive: true });
       const result = await execFileAsync(process.execPath, [join(hob.home, "system", "engine", "bin", "playwright-cli"), "snapshot"], { cwd: work, env: { ...process.env, ...env }, encoding: "utf8", timeout: 90_000 });
-      expect(result.stderr).toContain("已重新接上云桌面里当前的标签页");
+      expect(result.stderr).toContain("已接上云桌面里当前的标签页");
       expect(desktopScreenUsers(hob.runtime)).toEqual({ other: [{ assistantId: "other", place: {} }] });
     } finally {
       await other.dispose();
@@ -521,7 +524,7 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
     const result = await login({ site: "wiki.example.org" }, "帮我登录 Example 百科");
     expect(result.text).toBe("密码管理器里没有 wiki.example.org 的账号，已请用户在卡片上填写，这一轮先到这里；用户填好后 Hob 会存进密码管理器、填进页面并告诉你。");
     const [approval] = pending();
-    expect(approval).toMatchObject({ title: "在 wiki.example.org 登录", detail: "密码管理器里还没有这个网站的账号。在这里填一次，Hob 会存进测试密码库，并在当前登录页自动填写并提交登录，助手看不到密码。", options: [{ key: "A", label: "不登录" }, { key: "B", label: "保存并登录" }], login: { site: "wiki.example.org", reason: "看里面的内容要先登录", entry: { host: "wiki.example.org", scope: { methods: ["password"], autoSubmit: true }, providers: [{ provider: "vault", providerName: "测试密码库" }], state: "pending" } } });
+    expect(approval).toMatchObject({ title: "在 wiki.example.org 登录", detail: "密码管理器中没有此网站的账号。在此填写后，Hob 会保存到测试密码库，并在当前登录页自动填写并提交登录，助手无法查看密码。", options: [{ key: "A", label: "不登录" }, { key: "B", label: "保存并登录" }], login: { site: "wiki.example.org", reason: "看里面的内容要先登录", entry: { host: "wiki.example.org", scope: { methods: ["password"], autoSubmit: true }, providers: [{ provider: "vault", providerName: "测试密码库" }], state: "pending" } } });
     expect(approval.login?.entry?.account).toBeUndefined();
     expect(await inputs()).toMatchObject([{ value: "" }, { value: "" }]);
 
@@ -697,8 +700,8 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
       const code = filledSecretsFor(hob.runtime, "hob").find((item) => /^\d{6}$/.test(item))!;
       expect(code).toMatch(/^\d{6}$/);
       secrets.push(code);
-      expect(JSON.stringify(answered)).not.toContain(code);
-      expect(JSON.stringify(events)).not.toContain(code);
+      expect(shows(JSON.stringify(answered), code)).toBe(false);
+      expect(shows(JSON.stringify(events), code)).toBe(false);
 
       // 助手的浏览器命令：任何出现验证码的输出都会被抹成「••••」
       const echoed = await tool.run(["eval", JSON.stringify(code)]);
@@ -766,7 +769,7 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
     expect(code).toMatch(/^\d{6}$/);
     secrets.push(code);
     expect(JSON.stringify(events)).not.toContain(BANK_TOTP);
-    expect(JSON.stringify(events)).not.toContain(code);
+    expect(shows(JSON.stringify(events), code)).toBe(false);
 
     const submitted = await submit();
     expect(submitted.text).toContain("两步验证已开启");
@@ -1036,7 +1039,7 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
       await hob.runtime.jobs.waitIdle(5000);
       expect(hob.runtime.store.job(job.id)?.status).toBe("done");
       expect(hob.runtime.store.approval(approval.id)).toMatchObject({ status: "answered", login: { fillLogin: { state: "filled" } } });
-      const history = hob.runtime.store.workerFile(job.id);
+      const history = fileOf(hob.runtime.store.workerLog(job.id));
       const entries = readFileSync(history, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as { message?: { role?: string; toolName?: string; content?: { text?: string }[] } });
       expect(entries.find((entry) => entry.message?.role === "toolResult" && entry.message.toolName === "login")?.message?.content[0]?.text).toContain("已提交password");
       expect(page.url()).toBe("http://forum.example.net/inbox");

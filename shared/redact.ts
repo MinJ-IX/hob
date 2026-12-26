@@ -3,6 +3,7 @@
 //   1. 识别所有形如 whsec_<body...> 的密钥（保留末 4 位，替换为 whsec_••••<last4>，幂等）。
 //   2. 识别内存里登记的当前活跃密钥集合（即便是非标准前缀也一律遮蔽）。
 //   3. 提供流式增量脱敏器，防止密钥跨多个 text_delta 分片被原样推送出去。
+import { userState } from "./user-state.ts";
 import { WEBHOOK_SECRET_PREFIX, maskSecret } from "./webhooks.ts";
 
 /** 至少 12 位载荷的 whsec_ 密钥（系统生成为 48 位 hex；不匹配已脱敏的 whsec_••••1234，且不要求前导词边界）。 */
@@ -11,18 +12,18 @@ const WEBHOOK_SECRET_PATTERN = /whsec_(?!••••)[A-Za-z0-9_-]{12,}/gi;
 /** 流式末尾可能尚未吐完的 whsec_ 片段：遇到时暂存直到分界字符或流结束。 */
 const TRAILING_WHSEC_PARTIAL = /(?:whsec_[A-Za-z0-9_-]*|whsec|whse|whs|wh|w)$/i;
 
-const activeSecretProviders = new Set<() => Iterable<string>>();
-
 /** 注册当前活跃密钥集合提供器（WebhookManager 在构造时注册），返回注销函数。 */
 export function registerWebhookSecretProvider(provider: () => Iterable<string>): () => void {
-  activeSecretProviders.add(provider);
-  return () => { activeSecretProviders.delete(provider); };
+  const { secretProviders } = userState();
+  secretProviders.add(provider);
+  return () => { secretProviders.delete(provider); };
 }
 
 function collectActiveSecrets(): string[] {
-  if (!activeSecretProviders.size) return [];
+  const { secretProviders } = userState();
+  if (!secretProviders.size) return [];
   const unique = new Set<string>();
-  for (const provider of activeSecretProviders) {
+  for (const provider of secretProviders) {
     try {
       for (const secret of provider()) {
         if (typeof secret === "string" && secret.length >= 8) unique.add(secret);
@@ -184,4 +185,76 @@ export function createStreamRedactor(): { push: (delta: string) => string; flush
       return redactWebhookSecrets(rest);
     },
   };
+}
+
+const HEADER_SECRET_RE =
+  /["']?\b(authorization|proxy-authorization|x-api-key|x-goog-api-key|api-key|x-auth-token|cookie|set-cookie)\b["']?\s*[:=]\s*["']?(?:bearer\s+|basic\s+)?[^\s"',;}\]]+["']?/gi;
+const BEARER_TOKEN_RE = /\bBearer\s+[A-Za-z0-9._~+/=-]{6,}/gi;
+const KV_SECRET_RE =
+  /["']?\b((?:[A-Za-z0-9_-]+_)?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|auth[_-]?token|private[_-]?key|secret|password|passwd|token|signature|x-amz-signature|sessionid))\b["']?\s*[:=]\s*["']?[^\s"',;}\]]+["']?/gi;
+const KNOWN_TOKEN_RE =
+  /\b(?:sk-[A-Za-z0-9._-]{6,}|ya29\.[A-Za-z0-9._-]+|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{6,}(?:\.[A-Za-z0-9_-]*)?|gh[pousr]_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9_]{16,}|AKIA[0-9A-Z]{16}|rt-[A-Za-z0-9._-]{8,})\b/g;
+const PEM_PRIVATE_KEY_RE =
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g;
+const URL_WITH_SENSITIVE_PARTS_RE = /https?:\/\/[A-Za-z0-9._~:/?#[\]@!$&'()*+,;=%-]+/gi;
+const LOCAL_PATH_RE =
+  /(?:(?:\/(?:home|Users|root|tmp|var|private|etc|opt|mnt|Volumes)\/[^\s"'<>)\]}]+)|(?:[A-Za-z]:\\[^\s"'<>)\]}]+)|(?:~\/\.[^\s"'<>)\]}]+))/g;
+
+const SENSITIVE_TEST_PATTERNS = [
+  HEADER_SECRET_RE,
+  BEARER_TOKEN_RE,
+  KV_SECRET_RE,
+  KNOWN_TOKEN_RE,
+  PEM_PRIVATE_KEY_RE,
+  LOCAL_PATH_RE,
+].map((re) => new RegExp(re.source, re.flags.replace("g", "")));
+
+/** 检查文本是否包含显式已知秘密值、敏感头、常见令牌格式或本机绝对路径。 */
+export function containsSensitiveFragment(text: string, knownSecrets?: Iterable<string>): boolean {
+  if (!text) return false;
+  if (knownSecrets) {
+    for (const secret of knownSecrets) {
+      const s = secret.trim();
+      if (s.length >= 6 && text.includes(s)) return true;
+    }
+  }
+  return SENSITIVE_TEST_PATTERNS.some((re) => re.test(text));
+}
+
+/** 对字符串脱敏：清除显式已知秘密值、Webhook 密钥、鉴权头、常见令牌格式、私钥、URL 凭据/查询参数；默认也脱敏本机路径。 */
+export function redactSensitiveText(
+  raw: string,
+  knownSecrets?: Iterable<string>,
+  preserveLocalPaths = false,
+): string {
+  let out = raw;
+  if (knownSecrets) {
+    const sorted = [...knownSecrets]
+      .map((s) => s.trim())
+      .filter((s) => s.length >= 4)
+      .sort((a, b) => b.length - a.length);
+    for (const secret of sorted) {
+      if (out.includes(secret)) out = out.replaceAll(secret, "[REDACTED]");
+    }
+  }
+  out = redactWebhookSecrets(out);
+  out = out.replace(PEM_PRIVATE_KEY_RE, "[REDACTED]");
+  out = out.replace(URL_WITH_SENSITIVE_PARTS_RE, (match) => {
+    const trailing = match.match(/[.,;!?]+$/)?.[0] ?? "";
+    const candidate = trailing ? match.slice(0, -trailing.length) : match;
+    try {
+      const u = new URL(candidate);
+      return `${u.origin}${trailing}`;
+    } catch {
+      return "[REDACTED_URL]";
+    }
+  });
+  out = out.replace(HEADER_SECRET_RE, "$1: [REDACTED]");
+  out = out.replace(BEARER_TOKEN_RE, "Bearer [REDACTED]");
+  out = out.replace(KV_SECRET_RE, "$1=[REDACTED]");
+  out = out.replace(KNOWN_TOKEN_RE, "[REDACTED]");
+  if (!preserveLocalPaths) {
+    out = out.replace(LOCAL_PATH_RE, "[REDACTED_PATH]");
+  }
+  return out;
 }

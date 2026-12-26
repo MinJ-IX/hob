@@ -1,3 +1,4 @@
+import { resolve } from "node:path";
 import type { EmbeddingSettings } from "../../shared/types.ts";
 import { readSecrets } from "./secrets.ts";
 
@@ -26,6 +27,29 @@ export function embeddingModel(config: EmbeddingSettings): string {
 
 export function normalizeEmbeddingSettings(raw: unknown, fallback: EmbeddingSettings): EmbeddingSettings {
   try { return checkEmbeddingSettings(raw); } catch { return fallback; }
+}
+
+/** 管理员给没有自己配的人用的向量模型（auth/shared-services.ts）。 */
+export interface GivenEmbedding {
+  /** 没提供就没有 */
+  settings: () => Extract<EmbeddingSettings, { source: "given" }> | undefined;
+  embed: (input: string[]) => Promise<number[][]>;
+}
+const given = new Map<string, GivenEmbedding>();
+export function shareEmbedding(home: string, embedding: GivenEmbedding | undefined): void {
+  if (embedding) given.set(resolve(home), embedding); else given.delete(resolve(home));
+}
+export const givenEmbedding = (home: string): GivenEmbedding | undefined => {
+  const embedding = given.get(resolve(home));
+  return embedding?.settings() ? embedding : undefined;
+};
+
+/** 按这个人的设置算向量：自己配的用自己的 Key，管理员提供的交给管理员那边。 */
+export async function embedFor(home: string, config: EmbeddingSettings, input: string[]): Promise<number[][]> {
+  if (config.source !== "given") return embed(config, embeddingKey(home), input);
+  const provided = givenEmbedding(home);
+  if (!provided) throw new Error("语义检索暂不可用。");
+  return provided.embed(input);
 }
 
 export async function embed(config: EmbeddingSettings, key: string, input: string[], fetchImpl: typeof fetch = fetch): Promise<number[][]> {

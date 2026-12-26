@@ -1,4 +1,3 @@
-import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { validateToolArguments } from "@earendil-works/pi-ai/utils/validation";
 import { Type } from "typebox";
@@ -9,6 +8,7 @@ import { buildRouterTools } from "../src/router-tools.ts";
 import { writeSecret } from "../src/secrets.ts";
 import { stripEmptyOptionalArgs, stripEmptyToolArgs } from "../src/tool-args.ts";
 import { call, makeHob, text } from "./helpers.ts";
+import { readFileSync, writeFileSync } from "./stored-files.ts";
 
 function toolResults(file: string): { name: string; text: string; isError: boolean }[] {
   return readFileSync(file, "utf8")

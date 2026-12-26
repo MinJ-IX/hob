@@ -123,7 +123,7 @@ describe("空、加载、出错三种状态（浏览器集成）", () => {
     await page.waitForSelector(".hob-sk-cards", { timeout: 5000 });
     expect(await page.locator(".hob-empty-state").count()).toBe(0);
     await page.waitForSelector(".hob-empty-state", { timeout: 5000 });
-    expect(await page.locator(".hob-empty-state").innerText()).toContain("还没有应用");
+    expect(await page.locator(".hob-empty-state").innerText()).toContain("暂无应用");
     expect(await page.locator(".hob-empty-state").innerText()).toContain("让 Hob 做一个");
 
     // 500 出错与重试恢复
@@ -137,7 +137,7 @@ describe("空、加载、出错三种状态（浏览器集成）", () => {
     mode = "ok";
     await page.locator(".hob-error-state button", { hasText: "重试" }).click();
     await page.waitForSelector(".hob-empty-state", { timeout: 5000 });
-    expect(await page.locator(".hob-empty-state").innerText()).toContain("还没有应用");
+    expect(await page.locator(".hob-empty-state").innerText()).toContain("暂无应用");
     await page.unroute(pattern);
   }, TIMEOUT);
 
@@ -196,7 +196,7 @@ describe("空、加载、出错三种状态（浏览器集成）", () => {
     await page.waitForSelector(".sidebar-page-skills .hob-sk-list", { timeout: 5000 });
     expect(await page.locator(".sidebar-page-skills .hob-empty-state").count()).toBe(0);
     await page.waitForSelector(".sidebar-page-skills .hob-empty-state", { timeout: 5000 });
-    expect(await page.locator(".sidebar-page-skills .hob-empty-state").innerText()).toContain("还没有技能");
+    expect(await page.locator(".sidebar-page-skills .hob-empty-state").innerText()).toContain("暂无技能");
 
     // 重新进入并让接口返回 500：绝对不能显示空状态，而要显示错误与重试
     mode = "error";

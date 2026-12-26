@@ -2,7 +2,8 @@ import { guardProactiveTools, proactiveContactReason, proactiveToolGate } from "
 import { homedir } from "node:os";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, extname, join, resolve } from "node:path";
-import { listFiles } from "./fs-scan.ts";
+import { userDb } from "./db.ts";
+import { SessionLog } from "./session-log.ts";
 import type { AgentSession, SessionManager } from "@earendil-works/pi-coding-agent";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import { commandSummary } from "../../shared/command.ts";
@@ -12,6 +13,7 @@ import type {
   AppReleaseApproval,
   Approval,
   ApprovalOption,
+  DesktopScreenOwner,
   Group,
   Job,
   JobAppPublish,
@@ -33,10 +35,12 @@ import { appTools } from "./apps-tools.ts";
 import { expireAppCard, expireAppCardsForJob, isAppCardInFlight, waitInFlightAppCards } from "./app-cards.ts";
 import { searchMarketAppsTool } from "./search-market-apps.ts";
 import { resolveMovedPath } from "./layout.ts";
+import { browserTools } from "./browser-tool.ts";
 import { availableDesktopTools, browserShellEnv, cleanupStalePlaywrightCaches, type DesktopToolSession } from "./desktop-tools.ts";
 import { validateStartJobDesktopConfig, type StartJobDesktopInput } from "./desktop-screen-tools.ts";
 import { imageConfigured } from "./image.ts";
 import { boundKnowledge, findKnowledgeTool, searchKnowledgeTool } from "./knowledge-tools.ts";
+import { jobScope } from "./plugin-hooks.ts";
 import { pluginCommandToolsForAssistant, pluginToolDisplayNames, pluginToolsForAssistant, type PluginToolOptions } from "./plugin-host.ts";
 import { engineDir } from "./config.ts";
 import { jobModel, assistantForPlace, compactionSummaryOptions } from "./models.ts";
@@ -52,7 +56,7 @@ import { jobReopenNote, type EventDetails, type JobReopenKind } from "./router.t
 import type { HobRuntime } from "./runtime.ts";
 import { modelCallFailureText, sanitizeModelErrorMessage, showPath } from "./text.ts";
 import { monthDayText, monthDayTimeText } from "./time.ts";
-import { SEDIMENT_PROMPT_HEAD, STEP_EVENT_LIMIT, JOB_REMINDER_LEAD, browserCommandLabel, contextPercentOf, deriveSteps, reminderStep, replyMs, textOfContent, toolStep, withOutput } from "./transcript.ts";
+import { SEDIMENT_PROMPT_HEAD, STEP_EVENT_LIMIT, JOB_REMINDER_LEAD, browserCommandLabel, browserToolLabel, contextPercentOf, deriveSteps, reminderStep, replyMs, textOfContent, toolStep, withOutput } from "./transcript.ts";
 import { registerAddPasskeyTool, registerAskTool, registerDesktopBrowserUiTool, registerDesktopScreenTool, registerFillNewPasswordTool, registerImageTool, registerLoginTool, registerReportTool, registerSave2faTool, registerSubmitAppReleaseTool } from "./worker-tools.ts";
 import { totpSetupAvailable } from "./totp-setup.ts";
 import { disposePasskeySessionByKey, disposePasskeySessionsForJob, passkeysAvailable } from "./passkey.ts";
@@ -64,8 +68,12 @@ import { searchTools } from "./search.ts";
 import { pauseToolTimeoutForUser } from "./tool-timeout.ts";
 import { saveSkillTool } from "./save-skill.ts";
 import { SKILL_WRITING_GUIDANCE } from "./skill-guidance.ts";
-import { CWD_BOUND_LOCKED, isInside, loadWorkspaceAgentsFile, normalizeWorkspaceCwdInput, resolveWorkspaceCwd, validateWorkspaceCwd } from "./workspace.ts";
+import { parseComputerPlace } from "../../shared/computers.ts";
+import { hobRootsOf } from "./computers/session-tools.ts";
+import { CWD_BOUND_LOCKED, isInside, loadWorkspaceAgentsFile, localCwd, normalizeWorkspaceCwdInput, resolveWorkspaceCwd, validateWorkspaceCwd } from "./workspace.ts";
+import { checkDisk, limitsOf } from "./quota.ts";
 import { READ_TOOL_OUTPUT_TOOL_NAME, compactionStartActivityLabel } from "./compaction/index.ts";
+import { readInside } from "./sandbox/workspace.ts";
 
 const WORKER_TOOLS = ["read", "bash", "edit", "write", "grep", "find", "ls"];
 const ACTIVITY_LIMIT = 200;
@@ -108,14 +116,14 @@ export function validateJobCwd(home: string, cwd: string): string {
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 
 /** 附件里的图片读成 pi 的图片块（读不出来、太大就跳过，不把整个回合拖死）。任务和对话共用。 */
-export function imageContents(files: string[] | undefined): ImageContent[] {
+export function imageContents(home: string, files: string[] | undefined): ImageContent[] {
   const out: ImageContent[] = [];
   for (const file of files ?? []) {
     const mimeType = IMAGE_TYPES[extname(file).toLowerCase()];
     if (!mimeType) continue;
     try {
       if (statSync(file).size > MAX_IMAGE_BYTES) continue;
-      out.push({ type: "image", data: readFileSync(file).toString("base64"), mimeType });
+      out.push({ type: "image", data: readInside(home, file).toString("base64"), mimeType });
     } catch {
       // 文件没了或读不了：不带图片，靠任务说明的路径自己去读
     }
@@ -273,6 +281,8 @@ function activityFor(toolName: string, args: Record<string, unknown>, cwd = ""):
       const command = String(args.command ?? "");
       return { at: new Date().toISOString(), verb: "跑", text: browserCommandLabel(command) ?? trim(commandSummary(command), 120) };
     }
+    case "browser":
+      return { at: new Date().toISOString(), verb: "跑", text: browserToolLabel(args) };
     case "desktop_exec": {
       const command = trim(commandSummary(String(args.command ?? "")), 120);
       return {
@@ -408,17 +418,17 @@ export class JobManager {
     return { jobs: list.slice(0, limit), hasMore: list.length > limit };
   }
 
-  /** 详情页要全文时拉它：从任务会话文件重新推导，长输出落到任务目录下。 */
+  /** 详情页要全文时拉它：从任务会话重新推导，长输出落到任务目录下。 */
   transcript(jobId: string): JobStep[] {
     const steps = this.workerSteps(jobId);
-    // 沉淀在自己的会话文件里，开头抄的是任务会话：只取开始以后的，按时间插回去
-    const dir = join(this.store.jobDir(jobId), "sediment");
-    const files = listFiles(dir)
-      .filter((name) => name.endsWith(".jsonl") && Number.isFinite(parseInt(name, 10)))
+    // 沉淀有自己的会话，开头抄的是任务会话：只取开始以后的，按时间插回去
+    const dir = `${dirname(this.store.workerLog(jobId).path)}/sediment`;
+    const logs = userDb(this.runtime.home).logNames(dir)
+      .filter((name) => Number.isFinite(parseInt(name, 10)))
       .sort((a, b) => parseInt(a, 10) - parseInt(b, 10));
-    for (const name of files) {
+    for (const name of logs) {
       const since = new Date(parseInt(name)).toISOString();
-      const block = this.deriveJobSteps(jobId, join(dir, name), since);
+      const block = this.deriveJobSteps(jobId, new SessionLog(this.runtime.home, `${dir}/${name}`), since);
       const at = steps.findIndex((step) => step.at > since);
       steps.splice(at < 0 ? steps.length : at, 0, ...block);
     }
@@ -426,13 +436,13 @@ export class JobManager {
   }
 
   private workerSteps(jobId: string): JobStep[] {
-    return this.deriveJobSteps(jobId, this.store.workerFile(jobId));
+    return this.deriveJobSteps(jobId, this.store.workerLog(jobId));
   }
 
-  private deriveJobSteps(jobId: string, file: string, since?: string): JobStep[] {
+  private deriveJobSteps(jobId: string, log: SessionLog, since?: string): JobStep[] {
     const job = this.store.job(jobId);
     if (!job) return [];
-    return deriveSteps(file, {
+    return deriveSteps(log, {
       since,
       cwd: job.cwd ?? "",
       save: (stepId, text) => this.store.writeStepOutput(jobId, stepId, text),
@@ -452,6 +462,7 @@ export class JobManager {
   private async startAccepted(assistantId: string, input: StartJobInput, signal?: AbortSignal): Promise<Job> {
     const assistant = this.store.assistant(assistantId);
     if (!assistant) throw new Error(`助手不存在：${assistantId}`);
+    checkDisk(this.runtime.home);
     const after = [...new Set((input.after ?? []).map((id) => id.trim()).filter(Boolean))];
     for (const id of after) {
       const before = this.store.job(id);
@@ -464,7 +475,13 @@ export class JobManager {
     const explicitCwd = normalizeWorkspaceCwdInput(input.cwd);
     const boundCwd = resolveWorkspaceCwd(this.store, this.runtime.home, assistantId, place).bound;
     let validatedCwd: string | undefined;
-    if (boundCwd) {
+    const [bound, explicit] = [parseComputerPlace(boundCwd ?? ""), parseComputerPlace(explicitCwd ?? "")];
+    if (bound || explicit) {
+      // 在用户的电脑上。绑定只管默认在哪：没写就是绑定的那里；写了同一台的，照旧要在绑定目录里面；写了另一台的，去那台
+      if (bound && explicitCwd && !explicit || explicit?.computer === bound?.computer && !isInside(bound!.path, explicit!.path)) throw new Error(CWD_BOUND_LOCKED);
+      validatedCwd = validateJobCwd(this.runtime.home, explicitCwd ?? boundCwd!);
+      await this.runtime.computers.checkCwd(validatedCwd, assistantId);
+    } else if (boundCwd) {
       validatedCwd = validateJobCwd(this.runtime.home, boundCwd);
       if (explicitCwd) {
         // 绑定目录里面的子目录可以（比如并行任务各用一份 worktree），出了绑定目录不行
@@ -625,8 +642,8 @@ export class JobManager {
     return newId("t-", 8);
   }
 
-  /** 并发名额：settings 的 maxJobs（改完立即生效，排队里的会接着启动）。 */
-  private runningCount(): number {
+  /** 并发名额：settings 的 maxJobs，再不超过给他的上限（改完立即生效，排队里的会接着启动）。 */
+  runningCount(): number {
     let count = 0;
     for (const job of this.active.values()) {
       if (job.status === "running" || job.status === "waiting") count += 1;
@@ -635,7 +652,7 @@ export class JobManager {
   }
 
   pump(): void {
-    const max = this.runtime.settings.settings.work.maxJobs;
+    const max = Math.min(this.runtime.settings.settings.work.maxJobs, limitsOf(this.runtime.home).jobs ?? Infinity);
     const held: string[] = [];
     while (this.queue.length && this.runningCount() < max) {
       const id = this.queue.shift()!;
@@ -794,11 +811,13 @@ export class JobManager {
     const promptAbilities: Abilities = sediment ? { ...abilities, write: true } : abilities;
     const knowledge = await boundKnowledge(this.runtime, job.assistantId);
     const ownDir = this.store.workDir(job.id, job.assistantId);
-    const workerCwd = job.cwd ?? ownDir;
-    const workerWriteRoots = () => [...new Set([ownDir, ...(job.cwd ? [job.cwd] : [])])];
-    const agentsFiles = job.cwd && job.cwd !== ownDir ? loadWorkspaceAgentsFile(job.cwd) : [];
+    // 在用户电脑上做的，Hob 这边用任务自己的目录
+    const place = job.cwd ? parseComputerPlace(job.cwd) : undefined;
+    const workerCwd = localCwd(job.cwd) ?? ownDir;
+    const workerWriteRoots = () => [...new Set([ownDir, workerCwd])];
+    const agentsFiles = place ? await this.runtime.computers.agentsFiles(job.assistantId, place) : workerCwd !== ownDir ? loadWorkspaceAgentsFile(workerCwd) : [];
     const customTools = [
-      registerReportTool(this.runtime, job.id, sediment, Boolean(job.appPublish)),
+      registerReportTool(this.runtime, job.id, sediment, Boolean(job.appPublish), () => desktop),
       registerAskTool(this.runtime, job.id, sediment),
       findKnowledgeTool(this.runtime),
       saveSkillTool(this.runtime, job.assistantId, placeOf(job), workerCwd, job.id, [workerCwd, ownDir]),
@@ -808,14 +827,14 @@ export class JobManager {
     if (abilities.image) customTools.push(registerImageTool(this.runtime, job.id));
     if (abilities.exec) {
       customTools.push(searchMarketAppsTool(this.runtime, job.assistantId));
-      customTools.push(...appTools(this.runtime, job.assistantId, placeOf(job), workerCwd, job.id));
+      customTools.push(...appTools(this.runtime, job.assistantId, placeOf(job), workerCwd, job.id, place));
     }
     customTools.push(...searchTools(this.runtime.home, () => this.runtime.settings.settings.search, () => this.runtime.settings.settings.providers, () => this.runtime.settings.settings.general));
     const screenId = await this.resolveWorkerDesktopScreen(job, sediment);
     let workerSession: AgentSession | undefined;
     const workerCanSeeImages = () => {
       if (workerSession?.model) return Boolean(workerSession.model.input?.includes("image"));
-      return Boolean(this.runtime.models.find(job.model ?? this.runtime.settings.settings.models.work.ref)?.input.includes("image"));
+      return Boolean(this.runtime.models.current(job.model ?? this.runtime.settings.settings.models.work.ref)?.input.includes("image"));
     };
     const desktop = screenId
       ? await availableDesktopTools(
@@ -845,15 +864,10 @@ export class JobManager {
       if (desktop) {
         if (abilities.exec !== false) {
           customTools.push(...desktop.tools());
-          customTools.push(desktop.execTool());
+          customTools.push(...browserTools(this.runtime, desktop, { assistantId: job.assistantId, cwd: place ? ownDir : job.cwd ?? homedir(), ...(place ? { bound: place } : {}), ...(job.groupId ? { group: this.store.group(job.groupId) } : {}) }));
           customTools.push(desktop.appTool());
           customTools.push(registerDesktopBrowserUiTool(this.runtime, job.id, sediment, desktop));
         }
-        customTools.push(desktop.filesTool({
-          cwd: workerCwd,
-          allowedWriteRoots: workerWriteRoots,
-          canWrite: sediment || abilities.write,
-        }));
         if (!sediment) {
           customTools.push(registerDesktopScreenTool(this.runtime, job.id, desktop));
         }
@@ -862,13 +876,12 @@ export class JobManager {
     // 定时跑的就是 Worker：主助手的任务要看得到各助这段时间的动静才能写早报
     if (assistant?.primary) customTools.push(overviewTool(this.runtime));
     const memoryProvider = this.runtime.settings.memory().provider;
-    const boundExternalCwd = Boolean(job.cwd && job.cwd !== ownDir);
     const memoryCtx: MemoryTurnContext = {
       sessionId: `hob:job:${job.id}`,
       place: placeOf(job),
       role: "worker",
       assistantId: job.assistantId,
-      ...(boundExternalCwd && job.cwd ? { boundCwd: job.cwd } : {}),
+      ...(workerCwd !== ownDir ? { boundCwd: workerCwd } : {}),
       chatType: "subagent",
     };
     const memoryBoot = await this.runtime.memory.onSessionOpen(memoryCtx);
@@ -901,9 +914,33 @@ export class JobManager {
     const taskSkills = taskSkillInfo.some((skill) => skill.enabled !== false);
     await this.runtime.scriptTools.start();
     const scriptRevokes = new Set<() => void>();
+    const computers = this.runtime.computers.session(job.assistantId, hobRootsOf(this.runtime, job.assistantId, group), place, desktop);
+    // Hob 这边的 bash 和电脑上的命令发同一种凭据：清单、限制、作废时机一样
+    const issueToolsToken = () => {
+      const credential = this.runtime.scriptTools.issue({
+        tools: async () => {
+          const reserved = new Set(existingNames);
+          const livePlugins = pluginToolsForAssistant(this.runtime.plugins, job.assistantId, reserved, elicitation);
+          for (const tool of livePlugins) reserved.add(tool.name);
+          const commandTools = pluginCommandToolsForAssistant(this.runtime.plugins, job.assistantId, reserved);
+          return guardProactiveTools(this.runtime, job.assistantId, placeOf(job), job.id, this.runtime.plugins.hooks.guardTools(jobScope(job), scriptToolList(customTools, !!(await boundKnowledge(this.runtime, job.assistantId)).length, livePlugins, commandTools), elicitation));
+        },
+        onCall: (tool) => {
+          const current = this.store.job(job.id);
+          if (!current) return;
+          const line: ActivityLine = { at: new Date().toISOString(), verb: "跑", text: tool.label };
+          this.store.saveJob({ ...current, activity: [...current.activity, line].slice(-ACTIVITY_LIMIT) });
+          this.bus.emit({ type: "activity", jobId: job.id, line, stats: current.stats });
+        },
+      });
+      scriptRevokes.add(credential.revoke);
+      return credential.token;
+    };
+    if (computers) computers.environment = (link) => this.runtime.scriptTools.commandEnvironment(link, issueToolsToken);
     const opened = await this.runtime.pi.open({
-      file: this.store.workerFile(job.id),
-      cwd: job.cwd ?? homedir(),
+      log: this.store.workerLog(job.id),
+      cwd: place ? ownDir : job.cwd ?? homedir(),
+      ...(computers ? { computers } : {}),
       ...compactionSummaryOptions(this.runtime),
       agentsFiles,
       writeGuard: { home: this.runtime.home, roots: workerWriteRoots },
@@ -917,9 +954,11 @@ export class JobManager {
           ...this.promptSettings(),
           memory: memoryProvider,
           memoryPromptLines: this.runtime.memory.promptLines(memoryProvider),
+          ...(computers ? { computers: computers.list, ...(place ? { defaultComputer: place.computer } : {}) } : {}),
           ...(memoryBoot?.stablePrompt ? { memoryBoot: memoryBoot.stablePrompt } : {}),
           abilities: promptAbilities,
           desktopEnabled: !!desktop,
+          ...(desktop ? { desktopFiles: `/data/files/${desktop.screenId}` } : {}),
           credentialsEnabled,
           totpSetupEnabled: totpSetup,
           passkeysEnabled: !!desktop && passkeysAvailable(this.runtime, job.assistantId),
@@ -938,6 +977,7 @@ export class JobManager {
         ]),
       ],
       customTools,
+      hooks: this.runtime.plugins.hooks.extensions(jobScope(job), elicitation),
       stall: {
         milliseconds: () => this.stallOverrideMs ?? this.runtime.settings.settings.work.jobStallMinutes * 60_000,
         onRetry: () => {
@@ -951,26 +991,10 @@ export class JobManager {
         },
       },
       bashSpawnHook: ({ command, cwd, env }) => {
-        const credential = this.runtime.scriptTools.issue({
-          tools: async () => {
-            const reserved = new Set(existingNames);
-            const livePlugins = pluginToolsForAssistant(this.runtime.plugins, job.assistantId, reserved, elicitation);
-            for (const tool of livePlugins) reserved.add(tool.name);
-            const commandTools = pluginCommandToolsForAssistant(this.runtime.plugins, job.assistantId, reserved);
-            return guardProactiveTools(this.runtime, job.assistantId, placeOf(job), job.id, scriptToolList(customTools, !!(await boundKnowledge(this.runtime, job.assistantId)).length, livePlugins, commandTools));
-          },
-          onCall: (tool) => {
-            const current = this.store.job(job.id);
-            if (!current) return;
-            const line: ActivityLine = { at: new Date().toISOString(), verb: "跑", text: tool.label };
-            this.store.saveJob({ ...current, activity: [...current.activity, line].slice(-ACTIVITY_LIMIT) });
-            this.bus.emit({ type: "activity", jobId: job.id, line, stats: current.stats });
-          },
-        });
-        scriptRevokes.add(credential.revoke);
+        const token = issueToolsToken();
         const binDirs = [join(engineDir(this.runtime.home), "bin"), ...this.runtime.plugins.binDirsForAssistant(job.assistantId)];
         const cliEnvironment = desktop?.cliEnvironment();
-        return { command, cwd, env: this.runtime.scriptTools.environment(proxyEnvironment(browserShellEnv(env, cliEnvironment, this.runtime.memory), this.runtime.settings.settings.general), credential.token, binDirs) };
+        return { command, cwd, env: this.runtime.scriptTools.environment(proxyEnvironment(browserShellEnv(env, cliEnvironment, this.runtime.memory), this.runtime.settings.settings.general), token, binDirs) };
       },
       toolSearch,
     });
@@ -1041,7 +1065,7 @@ export class JobManager {
       worker.queued.push(step);
       this.emitStep(running.id, step);
     }
-    let images = followUp === undefined ? imageContents(running.inputs) : [];
+    let images = followUp === undefined ? imageContents(this.runtime.home, running.inputs) : [];
     let visionNote = "";
     if (images.length && !session.model?.input.includes("image")) {
       // 任务模型看不了图：选了视图模型就先把图片转成文字描述，没选就照旧只留附件路径
@@ -1052,6 +1076,8 @@ export class JobManager {
 
     session.subscribe((event) => {
       if (worker.stopped) return;
+      // 几条命令会同时跑：这一批都结束了再收回凭据，先跑完的不影响别的
+      if (event.type === "turn_end") { scriptRevokes.forEach((revoke) => revoke()); scriptRevokes.clear(); }
       if (event.type === "compaction_start") {
         // 阈值压缩、溢出重试前的压缩都算：进行中状态行和详情页的上下文进度条都写明这一句；
         // 溢出重试可能连着压几次，活动流里同一句只留一条
@@ -1096,11 +1122,10 @@ export class JobManager {
       if (event.type === "tool_execution_update") {
         worker.lastActivityAt = Date.now();
         const step = worker.steps.get(event.toolCallId);
-        if (step) this.emitStep(running.id, this.withStepOutput(running.id, step, textOfContent(event.partialResult?.content)));
+        if (step) this.emitStep(running.id, this.withStepOutput(running.id, step, textOfContent(event.partialResult?.content), { details: event.partialResult?.details }));
         return;
       }
       if (event.type === "tool_execution_end") {
-        if (event.toolName === "bash") { scriptRevokes.forEach((revoke) => revoke()); scriptRevokes.clear(); }
         if (event.toolName === "read" && !event.isError) {
           const readPath = worker.readPaths.get(event.toolCallId);
           if (readPath) {
@@ -1118,6 +1143,7 @@ export class JobManager {
           this.withStepOutput(running.id, step, textOfContent(event.result?.content), {
             isError: event.isError,
             durationMs: event.durationMs,
+            details: event.result?.details,
           }),
         );
         return;
@@ -1192,7 +1218,7 @@ export class JobManager {
     const job = this.store.job(worker.job.id);
     if (!job) return;
     let absolute: string;
-    try { absolute = realpathSync(resolve(job.cwd ?? homedir(), path)); }
+    try { absolute = realpathSync(resolve(localCwd(job.cwd) ?? homedir(), path)); }
     catch { return; }
     const skills = visibleSkills(this.runtime, job.assistantId, job.groupId ? this.store.group(job.groupId) : undefined);
     const skill = skills.find((item) => existsSync(item.path) && realpathSync(item.path) === absolute);
@@ -1255,7 +1281,7 @@ export class JobManager {
     jobId: string,
     step: JobStep,
     full: string,
-    extra: { isError?: boolean; durationMs?: number } = {},
+    extra: { isError?: boolean; durationMs?: number; details?: unknown } = {},
   ): JobStep {
     return withOutput(step, full, {
       limit: STEP_EVENT_LIMIT,
@@ -1343,7 +1369,7 @@ export class JobManager {
   reportFromTool(jobId: string, data: { outcome: "done" | "stuck" | "need_approval"; result: string; files?: string[]; url?: string }): void {
     const worker = this.workers.get(jobId);
     if (!worker) return;
-    worker.reported = { ...data, ...(data.files ? { files: data.files.map((path) => resolve(worker.job.cwd ?? this.store.workDir(jobId), path)) } : {}) };
+    worker.reported = { ...data, ...(data.files ? { files: data.files.map((path) => resolve(localCwd(worker.job.cwd) ?? this.store.workDir(jobId), path)) } : {}) };
     worker.finishTimer ??= setTimeout(() => void this.applyReport(jobId), 200);
   }
 
@@ -1688,12 +1714,43 @@ export class JobManager {
     }
   }
 
+  /** 有没有没做完、在等确认或正在收尾的任务。 */
+  working(): boolean {
+    return this.active.size > 0 || this.workers.size > 0 || this.finishing.size > 0 || this.sediments.size > 0;
+  }
+
   isActive(jobId: string): boolean {
     return this.workers.has(jobId) || this.finishing.has(jobId) || this.sediments.has(jobId);
   }
 
   workerDesktop(jobId: string): DesktopToolSession | undefined {
     return this.workers.get(jobId)?.desktop;
+  }
+
+  /** 临时云桌面屏幕原地转为长期屏幕后，将关联任务的 desktop 配置同步转为 named（保留 screenId 与环境信息，解除自动销毁）。 */
+  onEphemeralScreenPromoted(screenId: string, prevOwner?: DesktopScreenOwner): void {
+    const candidateIds = new Set<string>();
+    if (prevOwner?.kind === "job" && prevOwner.jobId) {
+      candidateIds.add(prevOwner.jobId);
+    }
+    for (const job of this.store.jobs()) {
+      if (job.desktop?.mode === "ephemeral" && job.desktop.screenId === screenId) {
+        candidateIds.add(job.id);
+      }
+    }
+    for (const jobId of candidateIds) {
+      const job = this.store.job(jobId);
+      if (!job || job.desktop?.mode !== "ephemeral" || job.desktop.screenId !== screenId) continue;
+      const { destroyedAt: _destroyedAt, ...restDesktop } = job.desktop;
+      const updatedDesktop: JobDesktopConfig = { ...restDesktop, mode: "named" };
+      const updated: Job = { ...job, desktop: updatedDesktop };
+      this.store.saveJob(updated);
+      const worker = this.workers.get(jobId);
+      if (worker) {
+        worker.job = { ...worker.job, desktop: updatedDesktop };
+      }
+      this.bus.emit({ type: "job", job: updated });
+    }
   }
 
   /** 返回当前活跃 Worker 中正在绑定某块云桌面屏幕的任务（供删屏占用护栏使用）。 */
@@ -1802,6 +1859,7 @@ export class JobManager {
     const steps = new Map<string, JobStep>();
     opened.session.subscribe((event) => {
       if (state.cancelled) return;
+      if (event.type === "turn_end") { opened.scriptRevokes.forEach((revoke) => revoke()); opened.scriptRevokes.clear(); }
       if (event.type === "tool_execution_start") {
         const step = toolStep({ id: event.toolCallId, name: event.toolName, args: event.args ?? {}, at: new Date().toISOString(), cwd: job.cwd ?? "", mcpServers: opened.mcpServers, memory: this.runtime.memory, running: true });
         steps.set(event.toolCallId, step);
@@ -1809,12 +1867,12 @@ export class JobManager {
         return;
       }
       if (event.type === "tool_execution_update" || event.type === "tool_execution_end") {
-        if (event.type === "tool_execution_end" && event.toolName === "bash") { opened.scriptRevokes.forEach((revoke) => revoke()); opened.scriptRevokes.clear(); }
         const step = steps.get(event.toolCallId);
         if (!step) return;
         const text = textOfContent(event.type === "tool_execution_update" ? event.partialResult?.content : event.result?.content);
         const next = withOutput(step, text, {
           limit: STEP_EVENT_LIMIT,
+          details: (event.type === "tool_execution_update" ? event.partialResult : event.result)?.details,
           ...(event.type === "tool_execution_end" ? { isError: event.isError, durationMs: event.durationMs } : {}),
           save: (id, value) => this.store.writeStepOutput(job.id, id, value),
         });
@@ -2332,13 +2390,13 @@ export class JobManager {
   }
 
   /** 进程重启：没跑完的任务标失败。 */
-  recover(): void {
+  recover(jobs = this.store.jobs()): void {
     const now = new Date().toISOString();
     const recentCutoff = new Date(Date.now() - 24 * 3600 * 1000).toISOString();
     const interrupted: Job[] = [];
     this.active.clear();
     this.recent.clear();
-    for (const job of this.store.jobs()) {
+    for (const job of jobs) {
       if (job.status === "running" || job.status === "queued" || job.status === "waiting") {
         const next: Job = { ...job, status: "failed", endedAt: now, statusReason: "Hob 重启，任务中断" };
         this.store.saveJob(next);

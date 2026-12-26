@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { PluginStore } from "../src/plugin-store.ts";
 import { writeSecret } from "../src/secrets.ts";
 import { call, makeHob, seedPluginSource, text } from "./helpers.ts";
+import { existsSync, readFileSync, rmSync, writeFileSync, rawDb } from "./stored-files.ts";
 
 const homes: string[] = [];
 function store(): PluginStore {
@@ -46,7 +47,8 @@ describe("plugin storage", () => {
     expect(view.config.GITHUB_PERSONAL_ACCESS_TOKEN.description).toContain("https://github.com/settings/personal-access-tokens");
     expect(JSON.stringify(view)).not.toContain("private-value");
     expect(readFileSync(join(plugins.home, "system/plugins.json"), "utf8")).not.toContain("private-value");
-    expect(statSync(join(plugins.home, "system/secrets.json")).mode & 0o777).toBe(0o600);
+    expect(statSync(join(plugins.home, "system/hob.db")).mode & 0o777).toBe(0o600);
+    expect(rawDb(plugins.home)).not.toContain("private-value");
     expect(plugins.values("github").GITHUB_PERSONAL_ACCESS_TOKEN).toBe("private-value");
     expect(() => plugins.saveConfig("github", { BAD: "x" })).toThrow(/BAD/);
     plugins.patch("github", { enabled: false, assistants: ["a"], tools: { list: { enabled: false } } });

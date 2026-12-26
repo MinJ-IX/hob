@@ -228,6 +228,11 @@ describe("DeepSeek 联网搜索与网页抓取", () => {
           headers: expect.objectContaining({ Authorization: "Bearer sk-deepseek-test" }),
         }),
       );
+
+      // 连得上、一条都没搜到：引擎多半被封了，不算通过
+      fetchSpy.mockResolvedValue(new Response(JSON.stringify({ results: [] }), { status: 200, headers: { "content-type": "application/json" } }));
+      const empty = await (await app.request("/api/search/test", { method: "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify({ name: "deepseek" }) })).json();
+      expect(empty).toEqual({ ok: false, error: expect.stringContaining("没有搜索到结果") });
     } finally {
       hob.close();
     }

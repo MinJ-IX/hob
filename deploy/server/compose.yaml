@@ -1,0 +1,184 @@
+# 服务器版：给几个人一起用的 Hob。运行 ./hob.sh up 启动，说明见 README.md。
+# 升级会换掉这个文件，自己的改动写进同目录的 compose.override.yaml。
+name: hob-server
+
+x-service: &service
+  restart: unless-stopped
+  # 自动更新工具不要碰：升级走 ./hob.sh upgrade，先备份，起不来能退回
+  labels: { com.centurylinklabs.watchtower.enable: "false" }
+  logging: { driver: json-file, options: { max-size: 10m, max-file: "3" } }
+  # 里面的程序不能借别的程序拿到更高的权限
+  security_opt: [no-new-privileges]
+
+services:
+  hob:
+    <<: *service
+    image: &hob-image ${HOB_IMAGE:-ghcr.io/ffattiger/hob}:${HOB_VERSION:?先运行 ./hob.sh up}
+    env_file: .env
+    environment:
+      HOB_MULTI_USER: "1"
+      HOB_DATABASE_URL: postgres://hob:${POSTGRES_PASSWORD}@postgres:5432/hob
+      HOB_REDIS_URL: redis://redis:6379
+      HOB_SANDBOX_SOCKET: /run/hob-sandbox/control.sock
+    # 前面用自己的反向代理时转到这里。只给本机，不要直接对外开
+    ports: ["${HOB_LISTEN:-127.0.0.1:30148}:30148"]
+    volumes:
+      - ${HOB_DATA_DIR:-data}:/data
+      - sandbox-run:/run/hob-sandbox
+    networks: [web, db]
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      sandbox: { condition: service_healthy }
+    # 检查的命令在镜像里；启动时查得勤一点，升级少停几秒
+    healthcheck: { start_period: 60s, start_interval: 1s }
+    # 停之前把每个人没交完的改动交给数据库
+    stop_grace_period: 2m
+
+  # 给每个用户开一个容器，他的命令和应用都在里面跑；他的云桌面是另一个容器，也由它开。只有它能指挥 Docker，所以它不在数据库那个网络里，也不对外开端口。
+  sandbox:
+    <<: *service
+    image: *hob-image
+    user: "0:0"
+    command: [node, --disable-warning=ExperimentalWarning, /app/server/src/sandbox/main.ts]
+    environment:
+      HOB_SANDBOX_MAX: ${HOB_SANDBOX_MAX:-20}
+      HOB_SANDBOX_MEMORY_MB: ${HOB_SANDBOX_MEMORY_MB:-1024}
+      HOB_SANDBOX_CPUS: ${HOB_SANDBOX_CPUS:-2}
+      HOB_SANDBOX_PIDS: ${HOB_SANDBOX_PIDS:-512}
+      HOB_SANDBOX_RUNTIME: ${HOB_SANDBOX_RUNTIME:-}
+      HOB_DESKTOP_RUNTIME: ${HOB_DESKTOP_RUNTIME:-}
+      HOB_DESKTOP_MAX: ${HOB_DESKTOP_MAX:-}
+      HOB_DESKTOP_MEMORY_MB: ${HOB_DESKTOP_MEMORY_MB:-}
+      HOB_DESKTOP_CPUS: ${HOB_DESKTOP_CPUS:-}
+      HOB_DESKTOP_IMAGE: ${HOB_DESKTOP_IMAGE:-}
+      TZ: ${TZ:-UTC}
+      DESKTOP_LANG: ${DESKTOP_LANG:-}
+      HOB_DISK_KEEP_GB: ${HOB_DISK_KEEP_GB:-}
+      HOB_EGRESS_ALLOW: ${HOB_EGRESS_ALLOW:-}
+      HOB_EGRESS_DOH: ${HOB_EGRESS_DOH:-}
+      # 装在内网时，云桌面里要打得开自己做的应用
+      HOB_PUBLIC_URL: ${HOB_PUBLIC_URL:-}
+      HOB_APPS_URL: ${HOB_APPS_URL:-}
+    cap_drop: [ALL]
+    # 用户的目录只有 Hob 自己的账号进得去，这里要认得出它们在哪
+    cap_add: [DAC_READ_SEARCH]
+    read_only: true
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ${HOB_DATA_DIR:-data}:/data:ro
+      - sandbox-run:/run/hob-sandbox
+    networks: [sandbox]
+    # 停之前把开着的云桌面好好关掉，浏览器来得及存登录状态
+    stop_grace_period: 1m
+    healthcheck:
+      test: [CMD, node, -e, "require('net').connect('/run/hob-sandbox/control.sock').on('connect',()=>process.exit()).on('error',()=>process.exit(1))"]
+      start_period: 30s
+      start_interval: 1s
+
+  postgres:
+    <<: *service
+    image: postgres:18.7-alpine
+    environment:
+      POSTGRES_USER: hob
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      # 排序规则用数据库自带的，换镜像里的系统版本不会让索引失效
+      POSTGRES_INITDB_ARGS: --locale-provider=builtin --builtin-locale=C.UTF-8
+    shm_size: 256m
+    volumes: ["postgres:/var/lib/postgresql"]
+    networks: [db]
+    healthcheck:
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, hob]
+      start_period: 60s
+      start_interval: 1s
+
+  # 登录限速这类丢了也没关系的数据，不写盘
+  redis:
+    <<: *service
+    image: redis:8.12.2-alpine
+    command: [redis-server, --save, "", --appendonly, "no", --maxmemory, 128mb, --maxmemory-policy, volatile-lru]
+    tmpfs: [/data]
+    networks: [db]
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      start_period: 30s
+      start_interval: 1s
+
+  # 自动申请证书的反向代理。前面已经有反向代理的，把 .env 里 COMPOSE_PROFILES 的 caddy 去掉
+  caddy:
+    <<: *service
+    profiles: [caddy]
+    image: caddy:2.11.9-alpine
+    ports: ["${HOB_HTTP_PORT:-80}:80", "${HOB_HTTPS_PORT:-443}:443", "${HOB_HTTPS_PORT:-443}:443/udp"]
+    configs: [{ source: caddyfile, target: /etc/caddy/Caddyfile }]
+    volumes: ["caddy:/data", "./certs:/certs:ro"]
+    networks: [web]
+
+  # 可选：文件在 S3 兼容的存储里再留一份。有现成的（云厂商的、自己的）就不用开它，直接在 .env 里填 HOB_S3_*
+  s3:
+    <<: *service
+    profiles: [s3]
+    image: versity/versitygw:v1.12.0
+    entrypoint: [sh, -c, "mkdir -p /data/hob && exec versitygw --port :7070 posix /data"]
+    environment:
+      ROOT_ACCESS_KEY: ${HOB_S3_ACCESS_KEY:-}
+      ROOT_SECRET_KEY: ${HOB_S3_SECRET_KEY:-}
+    volumes: ["${HOB_S3_DIR:-s3}:/data"]
+    networks: [db]
+
+networks:
+  web: {}
+  # 数据库只有 Hob 连得到，也上不了外网
+  db: { internal: true }
+  sandbox: {}
+
+volumes:
+  data: {}
+  postgres: {}
+  caddy: {}
+  s3: {}
+  # 放 Hob 和沙箱服务说话用的 socket
+  sandbox-run: {}
+
+configs:
+  caddyfile:
+    content: |
+      {
+        email ${HOB_OWNER_EMAIL}
+        on_demand_tls {
+          ask http://hob:30148/api/tls-check
+        }
+      }
+      # 第一次有人打开时签证书，所以应用用不着泛域名证书
+      (auto) {
+        tls {
+          on_demand
+        }
+      }
+      # 自己的证书：certs/cert.pem 和 certs/key.pem，要同时管 Hob 的地址和 *.应用的域名
+      (files) {
+        tls /certs/cert.pem /certs/key.pem
+      }
+      # 只在内网用：Caddy 自己签，每台设备都要先信任它的根证书
+      (internal) {
+        tls {
+          issuer internal
+          on_demand
+        }
+      }
+      https:// {
+        import ${HOB_TLS:-auto}
+        # 网页文件压缩了再发，第一次打开少下载三分之二。只列这几种：事件流要一条条马上送到，图片和压缩包再压也不会小
+        encode zstd gzip {
+          match {
+            header Content-Type text/html*
+            header Content-Type text/css*
+            header Content-Type text/javascript*
+            header Content-Type application/javascript*
+            header Content-Type application/json*
+            header Content-Type application/manifest+json*
+            header Content-Type image/svg+xml*
+          }
+        }
+        reverse_proxy hob:30148
+      }

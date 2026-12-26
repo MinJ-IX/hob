@@ -27,8 +27,8 @@ describe("对话里的内联图按容器自适应", () => {
   it("图片卡宽度跟着容器走，不再写死 320px", () => {
     const card = rule(".imgcard");
     expect(decl(card, "width")).toBe("fit-content");
-    // 上限：卡片宽 --card-w（桌面上 380px、手机上是列宽的 88%），再被容器 100% 兜住
-    expect(decl(card, "max-width")).toBe("min(var(--card-w), 100%)");
+    // 上限 380px，再被容器 100% 兜住
+    expect(decl(card, "max-width")).toBe("min(380px, 100%)");
     expect(card).not.toMatch(/width:\s*320px/);
   });
 
@@ -36,8 +36,8 @@ describe("对话里的内联图按容器自适应", () => {
     const img = rule(".imgcard img");
     expect(decl(img, "width")).toBe("auto");
     expect(decl(img, "height")).toBe("auto");
-    // 容器 .imgcard 已有 max-width: min(var(--card-w), 100%)；图片自身必须用 100%，
-    // 否则移动端 --card-w: 88% 会相对卡片再乘一次 88%，造成二次缩放与右侧留白
+    // 容器 .imgcard 已有 max-width: min(380px, 100%)；图片自身必须用 100%，
+    // 写成百分比会相对卡片再乘一次，造成二次缩放与右侧留白
     expect(decl(img, "max-width")).toBe("100%");
     // 超高竖图允许按视口高度再收一档，但必须按比例缩（contain），不能 cover 硬裁
     expect(decl(img, "max-height")).toBe("min(60vh, 520px)");
@@ -45,7 +45,7 @@ describe("对话里的内联图按容器自适应", () => {
   });
 
   it("小卡片共用的那条规则不再把图片卡固定成 --card-w（含触屏手势包装）", () => {
-    // 文件卡、音视频卡照旧占满 --card-w；图片卡只留间距，宽度由 .imgcard 自己定
+    // 音视频卡占满 --card-w；文件卡跟着内容、最宽 --card-w；图片卡只留间距，宽度由 .imgcard 自己定
     const shared = rule(":is(.col, .vrow) > .filecard,\n:is(.col, .vrow) > .media-audio,\n:is(.col, .vrow) > .media-video");
     expect(decl(shared, "width")).toBe("var(--card-w)");
     const imageOnly = rule(":is(.col, .vrow) > .imgcard");
@@ -53,8 +53,11 @@ describe("对话里的内联图按容器自适应", () => {
     expect(decl(imageOnly, "margin")).toBe("var(--sp-4) 0 0");
 
     // 触屏 (hover: none) 下 .message-card-gesture 包裹同样不能把 .imgcard 拉成 --card-w
-    const touchShared = rule(":is(.col, .vrow) > .message-card-gesture > :is(.filecard, .media-audio, .media-video)");
+    const touchShared = rule(":is(.col, .vrow) > .message-card-gesture > :is(.media-audio, .media-video)");
     expect(decl(touchShared, "width")).toBe("var(--card-w)");
+    const touchFile = rule(":is(.col, .vrow) > .message-card-gesture > .filecard");
+    expect(decl(touchFile, "width")).toBe("fit-content");
+    expect(decl(touchFile, "max-width")).toBe("var(--card-w)");
     expect(css).not.toMatch(/:is\(\.col, \.vrow\) > \.message-card-gesture > :is\([^)]*\.imgcard[^)]*\)/);
     const touchImageOnly = rule(":is(.col, .vrow) > .message-card-gesture > .imgcard");
     expect(decl(touchImageOnly, "width")).toBeUndefined();
@@ -79,8 +82,8 @@ describe("对话里的内联图按容器自适应", () => {
     expect(css).not.toMatch(/\.mmsgs \.album-item img\s*\{/);
   });
 
-  it("生成图卡片跟着 --card-w 走，窄屏收进容器，图不裁切", () => {
-    expect(decl(rule(".igen"), "width")).toBe("min(var(--card-w, 320px), 100%)");
+  it("生成图卡片最宽 380px，窄屏收进容器，图不裁切", () => {
+    expect(decl(rule(".igen"), "width")).toBe("min(380px, 100%)");
     expect(decl(rule(".igen-img img"), "object-fit")).toBe("contain");
   });
 

@@ -1,16 +1,17 @@
 // Webhook 助手工具、权限边界（externalDriven / userInitiated）与全链路脱敏测试。
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createStreamRedactor, redactWebhookSecrets } from "../../shared/redact.ts";
 import { systemDir } from "../src/config.ts";
-import { activityLabel, thinkingLine } from "../src/router-activity.ts";
+import { activityLabel } from "../src/router-activity.ts";
 import { searchHistory } from "../src/history.ts";
 import { buildRouterTools } from "../src/router-tools.ts";
 import { buildWebhookTools } from "../src/webhook-tools.ts";
 import { deriveSteps, JOB_REMINDER_LEAD, toolStep, withOutput } from "../src/transcript.ts";
 import { deliverWebhook } from "../src/webhook-delivery.ts";
 import { call, makeHob, text, waitFor } from "./helpers.ts";
+import { existsSync, fileOf, logAt, readFileSync, rmSync, writeFileSync } from "./stored-files.ts";
 
 const cleanups: Array<() => void> = [];
 
@@ -271,11 +272,10 @@ describe("Webhook 助手工具：权限与安全边界", () => {
     // 幂等性
     expect(redactWebhookSecrets(redactWebhookSecrets(`key=${secret}`))).toBe(`key=${masked}`);
 
-    // 活动标签与思考摘要脱敏
+    // 活动标签脱敏
     const act = activityLabel("bash", { command: `curl -H "Authorization: Bearer ${secret}" http://localhost` });
     expect(act).not.toContain(secret);
     expect(act).not.toContain("aabbccdd");
-    expect(thinkingLine(`准备写入 ${secret}`)).not.toContain(secret);
 
     // 任务步骤参数与输出脱敏
     const step = toolStep({ id: "tc-1", name: "bash", args: { command: `echo ${secret}` } });
@@ -350,7 +350,7 @@ describe("B1–B3：externalDriven 边界防洗白、重启续跑与队列隔离
 
     const recent = new Date(Date.now() - 60_000).toISOString();
     const recentMs = Date.parse(recent);
-    const sessionFile = hob.runtime.store.routerFile("hob");
+    const sessionFile = fileOf(hob.runtime.store.routerLog("hob"));
     const lines = [
       JSON.stringify({ type: "session", version: 3, id: "s-b2", timestamp: recent, cwd: hob.home }),
       JSON.stringify({ type: "custom", id: "u1", parentId: null, timestamp: recent, customType: "hob.user", data: { text: "之前聊过一句" } }),
@@ -419,7 +419,7 @@ describe("B1–B3：externalDriven 边界防洗白、重启续跑与队列隔离
     // 场景 3：群聊 Webhook 轮次被中断（写入 hob.turn_origin 后悬空工具），重启 recover() 续跑同样保持 externalDriven
     const group = hob.runtime.groups.create({ name: "重启群", purpose: "测试", ownerId: "hob", members: ["hob"] });
     const groupWh = hob.runtime.webhooks.create({ name: "群重启入口", assistantId: "hob", delivery: "message", groupId: group.id });
-    const groupFile = hob.runtime.store.groupMemberFile(group.id, "hob");
+    const groupFile = fileOf(hob.runtime.store.groupMemberLog(group.id, "hob"));
     const gLines = [
       JSON.stringify({ type: "session", version: 3, id: "s-b2-group", timestamp: recent, cwd: hob.home }),
       JSON.stringify({ type: "custom", id: "o1", parentId: null, timestamp: recent, customType: "hob.turn_origin", data: { userInitiated: true, externalDriven: false } }),
@@ -467,7 +467,7 @@ describe("B1–B3：externalDriven 边界防洗白、重启续跑与队列隔离
     await hob.runtime.router.waitIdle("hob");
 
     // 模拟用户在空闲状态下发送新消息，hob.user 已落盘但尚未写入 role=user 即重启
-    const sessionFile = hob.runtime.store.routerFile("hob");
+    const sessionFile = fileOf(hob.runtime.store.routerLog("hob"));
     const existingLines = readFileSync(sessionFile, "utf8").trim().split("\n");
     const lastEntry = JSON.parse(existingLines[existingLines.length - 1]!) as { id?: string };
     const nowIso = new Date().toISOString();
@@ -514,7 +514,7 @@ describe("B1–B3：externalDriven 边界防洗白、重启续跑与队列隔离
     const recent = new Date(Date.now() - 30_000).toISOString();
     const recentMs = Date.parse(recent);
     writeFileSync(
-      hobDangling.runtime.store.routerFile("hob"),
+      fileOf(hobDangling.runtime.store.routerLog("hob")),
       [
         JSON.stringify({ type: "session", version: 3, id: "s-r2-dangling", timestamp: recent, cwd: hobDangling.home }),
         JSON.stringify({ type: "custom_message", id: "e1", parentId: null, timestamp: recent, customType: "hob.event", content: "[hob-event] 外部 Webhook 投递", display: false, details: { userInitiated: false, workDone: false, externalDriven: true, webhookId: wh1.webhook.id } }),
@@ -551,7 +551,7 @@ describe("B1–B3：externalDriven 边界防洗白、重启续跑与队列隔离
     cleanups.push(() => hobShutdown.close());
     const wh2 = hobShutdown.runtime.webhooks.create({ name: "关机对照", assistantId: "hob", delivery: "message" });
     writeFileSync(
-      hobShutdown.runtime.store.routerFile("hob"),
+      fileOf(hobShutdown.runtime.store.routerLog("hob")),
       [
         JSON.stringify({ type: "session", version: 3, id: "s-r2-shutdown", timestamp: recent, cwd: hobShutdown.home }),
         JSON.stringify({ type: "custom_message", id: "e1", parentId: null, timestamp: recent, customType: "hob.event", content: "[hob-event] 外部 Webhook 投递", display: false, details: { userInitiated: false, workDone: false, externalDriven: true, webhookId: wh2.webhook.id } }),
@@ -864,7 +864,7 @@ describe("B6：全链路持久化/读取脱敏与 spillDir 豁免", () => {
     expect(reportContent).toContain(masked);
 
     // 2. transcript.deriveSteps 对 user 追问与 JOB_REMINDER_LEAD 脱敏
-    const workerFile = hob.runtime.store.workerFile("t-derive-redact");
+    const workerFile = fileOf(hob.runtime.store.workerLog("t-derive-redact"));
     mkdirSync(dirname(workerFile), { recursive: true });
     const nowIso = new Date().toISOString();
     const nowMs = Date.now();
@@ -877,7 +877,7 @@ describe("B6：全链路持久化/读取脱敏与 spillDir 豁免", () => {
         JSON.stringify({ type: "message", id: "r1", parentId: "u1", timestamp: nowIso, message: { role: "user", content: [{ type: "text", text: `${JOB_REMINDER_LEAD}15 分钟，超过派活时预计的 10 分钟（${secret}）` }], timestamp: nowMs + 20 } }),
       ].join("\n") + "\n",
     );
-    const derived = deriveSteps(workerFile);
+    const derived = deriveSteps(logAt(workerFile));
     expect(derived).toHaveLength(2);
     expect(JSON.stringify(derived)).not.toContain(secret);
     expect(derived[0]!.text).toContain(masked);

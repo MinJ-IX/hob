@@ -11,7 +11,8 @@ function causeReason(cause: unknown, seen = new Set<unknown>()): string | undefi
     const nested = causeReason(obj.errors[0], seen);
     if (nested) return nested;
   }
-  if (code && message) return message.includes(code) ? message : `${code}: ${message}`;
+  // Hob 自己拦下的（sandbox/public-address.ts）已经是一句完整的话
+  if (code && message) return message.includes(code) || code === "EHOBPRIVATE" ? message : `${code}: ${message}`;
   if (message) return message;
   if (code) return code;
   return causeReason(obj.cause, seen);

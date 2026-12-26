@@ -1,0 +1,17 @@
+{
+  "name": "plain",
+  "displayName": "纸条",
+  "version": "1.0.0",
+  "extensions": {
+    "com.hob.plugins": {
+      "keepAlive": true,
+      "channel": {
+        "config": [
+          { "key": "api", "title": "服务器地址", "required": true },
+          { "key": "token", "title": "机器人令牌", "sensitive": true, "required": true }
+        ],
+        "capabilities": { "maxText": 300 }
+      }
+    }
+  }
+}

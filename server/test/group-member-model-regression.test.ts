@@ -42,7 +42,7 @@ describe("群成员模型回归", () => {
       const workerModels: string[] = [];
       const open = hob.runtime.pi.open.bind(hob.runtime.pi);
       vi.spyOn(hob.runtime.pi, "open").mockImplementation(async (options) => {
-        if (options.file.endsWith("worker.jsonl")) workerModels.push(options.model);
+        if (options.log.path.endsWith("worker.jsonl")) workerModels.push(options.model);
         return open(options);
       });
       const seen: string[] = [];

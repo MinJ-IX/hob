@@ -1,7 +1,7 @@
-import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { call, makeHob, text, waitFor } from "./helpers.ts";
+import { readFileSync } from "./stored-files.ts";
 
 describe("回复时的停滞处理", () => {
   it("命令指定较长 timeout 时不因对话看门狗中断", async () => {

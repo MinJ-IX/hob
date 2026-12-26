@@ -1,14 +1,16 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, posix, resolve } from "node:path";
 import { Type } from "typebox";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { computerPlace, parseComputerPlace, shownPath, type ComputerPlace } from "../../shared/computers.ts";
 import { t } from "../../shared/i18n.ts";
 import type { Approval, AppAccess } from "../../shared/types.ts";
 import { newId } from "./ids.ts";
 import { installMarketAppTool, requestAppSecretsTool, showAppEnvTool, updateAppEnvTool } from "./app-cards.ts";
 import { AppMissingConfigError } from "./app-env.ts";
-import { iconFromArg } from "./app-icon.ts";
+import { ICON_EXT, iconFromArg } from "./app-icon.ts";
+import { hobRootsOf, locateAbsolute } from "./computers/session-tools.ts";
 import { assistantFilesDir, assistantWorkDir } from "./config.ts";
 import { boundKnowledge } from "./knowledge-tools.ts";
 import { pluginCommandToolsForAssistant, pluginToolsForAssistant } from "./plugin-host.ts";
@@ -16,10 +18,11 @@ import { buildRouterTools } from "./router-tools.ts";
 import { scriptToolList, type ScriptTool } from "./script-tools.ts";
 import { hobBuiltinSkillFile } from "./skills.ts";
 import { agoText } from "./time.ts";
-import { expandHome, isInside, validateWorkspaceCwd } from "./workspace.ts";
+import { expandHome, isInside, localCwd, validateWorkspaceCwd } from "./workspace.ts";
 import type { AppRecord } from "./apps.ts";
 import type { AppStats, Place } from "../../shared/types.ts";
 import type { HobRuntime } from "./runtime.ts";
+import { readInside } from "./sandbox/workspace.ts";
 
 const STATUS_TEXT = { running: "运行中", stopped: "已停止", failed: "出错停下" } as const;
 
@@ -68,7 +71,8 @@ const DELETE_DESCRIPTION = "停掉并删除一个应用：它从列表里消失�
 
 /**
  * 应用的五个工具（助手和任务都有，前提是开着执行命令）。应用归属记助手和 place；
- * 任务里启动的，place 是任务所在的会话。cwd 是这个会话的工作目录，相对的 dir 按它算。
+ * 任务里启动的，place 是任务所在的会话。cwd 是这个会话的工作目录，相对的 dir 按它算；
+ * bound 是会话绑定的那台电脑上的目录，有它时 dir 说的是那边的，和文件工具一样。
  */
 /**
  * 应用目录：会话工作目录下面的都可以。助手没绑定工作目录时，它的工作目录（assistants/<id>/work）本来就在数据目录里，
@@ -92,6 +96,7 @@ export function appTools(
   place: Place | undefined,
   cwd: string,
   jobId?: string,
+  bound?: ComputerPlace,
 ): ToolDefinition<any, any>[] {
   const { router, apps } = runtime;
   const canManage = (rec: AppRecord) => runtime.apps.manageable(assistantId).some((item) => item.id === rec.id);
@@ -102,25 +107,47 @@ export function appTools(
     if (!canManage(rec)) throw new Error(`应用「${rec.name}」（${rec.id}）不是这个助手的，不能由你操作。`);
     return rec;
   };
+  const hobRoots = hobRootsOf(runtime, assistantId, place?.groupId ? runtime.store.group(place.groupId) : undefined);
+  /** 在用户电脑上的，先问过那台电脑有没有这个文件夹 */
+  const dirOf = async (raw: string, existing?: AppRecord): Promise<string> => {
+    const { computer, path } = locateAbsolute({ ...(bound ? { bound } : {}), hobRoots }, raw.trim());
+    if (!computer) return appDir(path, runtime.home, cwd, existing, assistantId);
+    const dir = computerPlace(computer, posix.resolve(path));
+    await runtime.computers.checkCwd(dir, assistantId);
+    return dir;
+  };
   const addressLine = (rec: AppRecord): string => {
     const address = apps.address(rec);
     return address.url ?? (rec.web ? `（${address.unavailable}）` : "（后台应用，没有网页）");
   };
+  /** 助手自己怎么看：命令里直连程序；云桌面里用带登录的地址 */
+  const tryLines = (rec: AppRecord): string[] => {
+    const url = apps.assistantUrl(rec), on = parseComputerPlace(rec.dir)?.computer;
+    return [
+      ...(rec.web && rec.command && apps.alive(rec.id) ? [`${on ? `在 ${on} 上` : "本机"}试用：curl http://127.0.0.1:${apps.listens(rec.id)}/（直连程序，不用登录）。`] : []),
+      ...(url ? [`你自己要在云桌面里打开看，用这个地址：${url}（带登录，10 分钟内能用一次，过期了用 show_app 再拿；不要发给用户）。`] : []),
+    ];
+  };
+  /** 在用户电脑上的，数据放在哪和平时不一样，说一声 */
+  const dataLine = (rec: AppRecord): string[] => {
+    const on = parseComputerPlace(rec.dir)?.computer, data = on && runtime.computers.hub.link(on)?.info.data;
+    return data ? [`数据目录（HOB_APP_DATA）：${on} 上的 ${shownPath(posix.join(data, rec.id))}`] : [];
+  };
   const whoCanOpen = (rec: AppRecord) => ({ private: "只有登录 Hob 的用户", key: "有访问密钥的人", public: "任何拿到地址的人" })[rec.access];
   const isAccess = (value: unknown): value is AppAccess => value === "private" || value === "key" || value === "public";
 
-  /** icon 参数落在哪个应用上：助手用 generate_image 生成的那张图允许，它不在应用目录里，要复制进应用数据。 */
-  const iconArg = (rec: Pick<AppRecord, "id" | "dir">, value: unknown) => iconFromArg(value, {
-    dir: rec.dir,
-    seed: rec.id,
-    imagesDir: assistantFilesDir(runtime.home, assistantId, "images"),
-    cwd,
-  });
+  /** icon 参数落在哪个应用上：助手用 generate_image 生成的那张图允许，它不在应用目录里，要复制进应用数据。图在用户电脑上的，先取一份过来，也是复制进去。 */
+  const iconArg = async (rec: Pick<AppRecord, "id" | "dir">, value: unknown) => {
+    const text = typeof value === "string" ? value.trim() : "", on = parseComputerPlace(rec.dir);
+    const at = ICON_EXT.test(text) ? locateAbsolute({ ...(on ? { bound: on } : {}), hobRoots }, text) : undefined;
+    const file = at?.computer ? await runtime.computers.fetch(assistantId, { computer: at.computer, path: at.path }) : undefined;
+    return iconFromArg(file ?? value, { dir: rec.dir, seed: rec.id, imagesDir: file ? dirname(file) : assistantFilesDir(runtime.home, assistantId, "images"), cwd });
+  };
 
   /** 把图标存到记录上：图不在应用目录里的（生成的那张）读出来存进应用数据，不引用原路径。 */
-  const applyIcon = (rec: AppRecord, arg: ReturnType<typeof iconArg>): void => {
+  const applyIcon = (rec: AppRecord, arg: ReturnType<typeof iconFromArg>): void => {
     if (!arg.ok) throw new Error(arg.error);
-    if ("image" in arg) apps.saveIconImage(rec, readFileSync(arg.image.file), arg.image.ext, "assistant");
+    if ("image" in arg) apps.saveIconImage(rec, readInside(runtime.home, arg.image.file), arg.image.ext, "assistant");
     else apps.setIcon(rec, arg.choice);
   };
 
@@ -131,7 +158,7 @@ export function appTools(
     parameters: Type.Object({
       name: Type.String({ description: "应用名，用户在列表和卡片上看到的，如「每日打卡」" }),
       summary: Type.String({ description: "一句话说它做什么" }),
-      dir: Type.String({ description: "应用目录。相对路径按当前工作目录算" }),
+      dir: Type.String({ description: `应用目录。相对路径按当前工作目录算${runtime.computers.usable(assistantId).length ? "；写「电脑 id:/绝对路径」就在用户的那台电脑上运行" : ""}` }),
       command: Type.Optional(Type.String({ description: "在 dir 里启动它的命令；只有静态网页时不填" })),
       web: Type.Optional(Type.Boolean({ description: "有没有网页" })),
       access: Type.Optional(Type.Union([Type.Literal("private"), Type.Literal("key"), Type.Literal("public")], { description: ACCESS_DESCRIPTION })),
@@ -150,8 +177,10 @@ export function appTools(
         if (!web && !command) throw new Error("没有网页也没有命令，应用没有东西可以跑。要么填 command，要么 web 填 true。");
         const existing = params.app !== undefined && params.app !== "" ? owned(params.app) : undefined;
         let dir: string;
-        try { dir = appDir(String(params.dir ?? ""), runtime.home, cwd, existing, assistantId); }
+        try { dir = await dirOf(String(params.dir ?? ""), existing); }
         catch (error) { throw new Error(`应用目录不对：${errorText(error)}`); }
+        const on = parseComputerPlace(dir)?.computer;
+        if (on && !command) throw new Error(`没有 command 的静态网页由 Hob 直接读目录里的文件，目录要在 Hob 这边。用 copy_files 把它从 ${on} 复制过来；一定要在 ${on} 上提供的，填 command 在那边起一个网页服务。`);
         if (web && !command && !existsSync(join(dir, "index.html"))) throw new Error(`静态网页的目录里没有 index.html：${dir}。首页要叫 index.html；需要后端的，填 command。`);
 
         const now = new Date().toISOString();
@@ -162,7 +191,7 @@ export function appTools(
         const rec: AppRecord = existing
           ? { ...existing, name, summary, dir, command, web, ...(autostart === undefined ? {} : { autostart }), ...(source ? { source } : {}) }
           : { id: apps.uniqueId(name), name, summary, assistantId, ...(place ? { place } : {}), dir, command, web, access: "private", running: false, status: "stopped", since: now, autostart: autostart ?? true, createdAt: now };
-        const icon = params.icon === undefined || params.icon === "" ? undefined : iconArg(rec, params.icon);
+        const icon = params.icon === undefined || params.icon === "" ? undefined : await iconArg(rec, params.icon);
         if (icon && !icon.ok) throw new Error(icon.error);
         if (existing) apps.stop(existing);
         // 用户在界面上设过的图标不会被助手重启应用时覆盖；助手没填 icon 时保持原样
@@ -171,13 +200,16 @@ export function appTools(
         const firstCard = !rec.itemId;
         if (firstCard) rec.itemId = (await router.addItem(assistantId, { kind: "app", appId: rec.id }, place)).id;
         // 换回只有登录的用户不用确认；换成 key 或 public 只发确认卡，用户选了才改（卡片答完之前照旧）
-        let pending: AppAccess | undefined;
+        let asked: string | undefined;
         const access = params.access;
         if (isAccess(access)) {
           if (access === "private") rec.access = "private";
           else if (access !== rec.access) {
-            pending = access;
-            await askAccess(runtime, rec, assistantId, place, access);
+            // 确认卡没发出去也照样启动，访问范围不变，把原因告诉模型
+            asked = await askAccess(runtime, rec, assistantId, place, access).then(
+              () => `已请用户确认（${WHO_CAN_OPEN[access]}），确认之前${WHO_CAN_OPEN[rec.access]}`,
+              (error) => `${WHO_CAN_OPEN[rec.access]}（改成${WHO_CAN_OPEN[access]}的确认卡没有发出：${errorText(error)}）`,
+            );
           }
         }
         apps.save(rec);
@@ -191,21 +223,23 @@ export function appTools(
           throw error;
         }
         const address = apps.address(rec);
-        const who = pending ? `已请用户确认（${WHO_CAN_OPEN[pending]}），确认之前${WHO_CAN_OPEN[rec.access]}` : WHO_CAN_OPEN[rec.access];
+        const who = asked ?? WHO_CAN_OPEN[rec.access];
+        if (command && !child) return ok(`「${rec.name}」（${rec.id}）已登记，现在还没有运行：${apps.summary(rec).unavailable ?? "启动过程中又被停止或重新启动了。"}`, { app: rec.id });
         if (child && rec.web) {
           const up = await apps.waitReady(rec.id, child);
           if (!up) {
             const tail = apps.logs(rec.id).slice(-20).map((line) => line.text).join("\n");
             if (child.exitCode !== null || child.signalCode !== null) {
-              return fail(`启动后 15 秒内 127.0.0.1:${apps.port(rec.id)} 没有响应，进程已退出（退出码 ${child.exitCode ?? child.signalCode}）。最后 20 行输出：\n${tail || "（没有输出）"}\n程序要监听环境变量 PORT 给的端口。改好后用 start_app 带 app 重启。`);
+              return fail(`启动后 15 秒内 127.0.0.1:${apps.listens(rec.id)} 没有响应，进程已退出（退出码 ${child.exitCode ?? child.signalCode}）。最后 20 行输出：\n${tail || "（没有输出）"}\n程序要监听环境变量 PORT 给的端口。改好后用 start_app 带 app 重启。`);
             }
-            return fail(`启动后 15 秒内 127.0.0.1:${apps.port(rec.id)} 没有响应，进程还在跑。最后 20 行输出：\n${tail || "（没有输出）"}\n程序要监听环境变量 PORT 给的端口。用 show_app 看输出，改好后用 start_app 带 app 重启。`);
+            return fail(`启动后 15 秒内 127.0.0.1:${apps.listens(rec.id)} 没有响应，进程还在跑。最后 20 行输出：\n${tail || "（没有输出）"}\n程序要监听环境变量 PORT 给的端口。用 show_app 看输出，改好后用 start_app 带 app 重启。`);
           }
         }
         const lines = [`已启动「${rec.name}」（${rec.id}），${rec.web ? `地址 ${addressLine(rec)}，${who}。` : "在后台一直跑，没有网页。"}${autostartLine(rec)}`];
         if (rec.access === "key") lines.push("带密钥的链接在 Hob 的应用页复制，发给要用的人。");
         if (address.unavailable) lines.push(`用户那边的地址还没配好：${address.unavailable}`);
-        if (child && rec.web) lines.push(`本机试用：curl http://127.0.0.1:${apps.port(rec.id)}/（直连程序，不用登录）。`);
+        if (on) lines.push(`程序在 ${on} 上运行：那台电脑离线或断开时应用也停，${rec.autostart ? "连上以后自动再起来" : "连上以后要手动启动"}。`);
+        lines.push(...dataLine(rec), ...tryLines(rec));
         lines.push(firstCard ? "对话里已经发了这个应用的卡片。" : "这次是重启，没有新发卡片：卡片还在第一次启动它的那个对话里。要在这个对话里给用户看卡片，用 show_app 带 app 和 card。");
         return ok(lines.join("\n"), { app: rec.id });
       } catch (error) {
@@ -243,7 +277,7 @@ export function appTools(
           if (!all.length) return ok("还没有应用。");
           return ok(all.map((rec) => {
             const src = rec.source ? ` · 来自 ${sourceNameOf(rec.source)} v${rec.source.version}${rec.source.modified ? "（本地已改）" : ""}` : "";
-            return `- ${rec.name}（${rec.id}）· ${STATUS_TEXT[rec.status]} · ${addressLine(rec)} · 谁能打开：${whoCanOpen(rec)} · ${autostartLine(rec)}${src}`;
+            return `- ${rec.name}（${rec.id}）· ${apps.waitingFor(rec) ? `电脑 ${apps.waitingFor(rec)} 离线` : STATUS_TEXT[rec.status]} · ${addressLine(rec)} · 谁能打开：${whoCanOpen(rec)} · ${autostartLine(rec)}${src}`;
           }).join("\n"));
         }
         const rec = owned(params.app);
@@ -275,14 +309,16 @@ export function appTools(
           : [];
         return ok([
           `${rec.name}（${rec.id}）：${rec.summary}`,
-          `状态：${STATUS_TEXT[rec.status]}，${runningFor}`,
+          `状态：${apps.waitingFor(rec) ? `电脑 ${apps.waitingFor(rec)} 离线，等它连上再启动` : `${STATUS_TEXT[rec.status]}，${runningFor}`}`,
           `数据：${statsText(rec, stats, runtime.settings.settings.general.timezone)}`,
           ...sourceLine,
           ...envLine,
           ...missingLine,
           `目录：${rec.dir}`,
+          ...dataLine(rec),
           `启动命令：${rec.command ?? "（静态网页，直接提供目录里的文件）"}`,
           `地址：${addressLine(rec)}，谁能打开：${whoCanOpen(rec)}`,
+          ...(rec.running ? tryLines(rec) : []),
           `随 Hob 启动：${autostartText(rec)}`,
           `最近输出：\n${out || "（没有输出）"}`,
           ...(params.card === true ? ["这个应用的卡片已经发到这个对话。"] : []),
@@ -302,7 +338,7 @@ export function appTools(
     execute: async (_id: string, params: any) => {
       try {
         const rec = owned(params.app);
-        applyIcon(rec, iconArg(rec, params.icon));
+        applyIcon(rec, await iconArg(rec, params.icon));
         return ok(`已换「${rec.name}」（${rec.id}）的图标，应用照常运行。`);
       } catch (error) { return fail(errorText(error)); }
     },
@@ -373,13 +409,7 @@ async function askAccess(runtime: HobRuntime, rec: AppRecord, assistantId: strin
     ...(place?.groupId ? { groupId: place.groupId } : {}),
     ...(place?.topicId ? { topicId: place.topicId } : {}),
   };
-  runtime.store.saveApproval(approval);
-  // 转交回合里提的卡要登记到这次转交上，答完才好回到发起转交的助手
-  const delegationId = runtime.router.currentDelegation(assistantId, place);
-  if (delegationId) runtime.delegations.addApproval(delegationId, approval.id);
-  runtime.router.expirePendingApprovals(assistantId, place, { excludeId: approval.id });
-  await runtime.router.addItem(assistantId, { kind: "question", approvalId: approval.id }, place);
-  runtime.bus.emit({ type: "approval", approval });
+  await runtime.router.presentApproval(approval);
 }
 
 /**
@@ -387,7 +417,7 @@ async function askAccess(runtime: HobRuntime, rec: AppRecord, assistantId: strin
  * 应用停掉或删掉，令牌作废（AppHost 负责）。
  */
 export async function appScriptTools(runtime: HobRuntime, app: AppRecord): Promise<ScriptTool[]> {
-  const builtin = buildRouterTools(runtime, app.assistantId, app.place, app.dir);
+  const builtin = buildRouterTools(runtime, app.assistantId, app.place, localCwd(app.dir));
   const reserved = new Set(builtin.map((tool) => tool.name));
   const plugins = pluginToolsForAssistant(runtime.plugins, app.assistantId, reserved);
   for (const tool of plugins) reserved.add(tool.name);
@@ -403,5 +433,5 @@ export async function appScriptTools(runtime: HobRuntime, app: AppRecord): Promi
       return ok("已收到");
     },
   }) as unknown as ScriptTool;
-  return [...scriptToolList(builtin, knowledge, plugins, commands), relay("$notify", false), relay("$handoff", true)];
+  return [...runtime.plugins.hooks.guardTools({ assistantId: app.assistantId, place: app.place }, scriptToolList(builtin, knowledge, plugins, commands)), relay("$notify", false), relay("$handoff", true)];
 }

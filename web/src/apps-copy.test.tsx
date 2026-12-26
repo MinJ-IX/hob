@@ -22,7 +22,7 @@ describe("应用的中英文词条", () => {
 
   it("应用操作失败的提示也有英文", () => {
     setLocale("en");
-    for (const key of ["没能取到输出：{error}", "操作失败：{error}", "没能改谁能打开：{error}", "没能删除应用：{error}"]) {
+    for (const key of ["获取输出失败：{error}", "操作失败：{error}", "修改访问权限失败：{error}", "删除应用失败：{error}"]) {
       expect(t(key), key).not.toBe(key);
     }
   });

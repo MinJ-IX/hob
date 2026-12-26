@@ -6,6 +6,8 @@ const state = vi.hoisted(() => ({ groups: [] as Group[], assistants: [] as Assis
 
 vi.mock("../store.ts", () => ({
   useApp: () => ({ assistants: state.assistants, groups: state.groups }),
+  useAppSelect: (pick: (s: unknown) => unknown) => pick({ computers: [] }),
+  loadComputers: async () => undefined,
   createGroup: async () => null,
   newAssistant: () => undefined,
 }));

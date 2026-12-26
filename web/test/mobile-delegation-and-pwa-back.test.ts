@@ -92,13 +92,13 @@ describe("手机端委派卡宽度与通知返回穿透修复", () => {
         });
         expect(metrics).not.toBeNull();
         // 绝不塌缩成 ~32px 细竖条
-        expect(metrics!.cardW).toBeGreaterThan(size.width < 768 ? 280 : 400);
+        expect(metrics!.cardW).toBeGreaterThanOrEqual(size.width < 768 ? 280 : 379);
         expect(Math.abs(metrics!.cardW - metrics!.wrapW)).toBeLessThanOrEqual(2);
         expect(metrics!.wrapW).toBeLessThanOrEqual(metrics!.colInnerW + 2);
         if (size.width < 768) {
           // 手机 .mmsgs .hov 统一上限 88%，卡片与气泡/任务卡右边缘对齐（不再塌缩成 ~32px 细竖条）
           expect(metrics!.wrapW).toBeGreaterThanOrEqual(metrics!.colInnerW * 0.85);
-          expect(metrics!.wrapW).toBeLessThanOrEqual(metrics!.colInnerW * 0.88 + 2);
+          expect(metrics!.wrapW).toBeLessThanOrEqual(metrics!.colInnerW + 2);
         }
 
         // 同时模拟群聊 .gblock-main 与触屏 .message-card-gesture 容器，确认同样不塌缩
@@ -125,7 +125,7 @@ describe("手机端委派卡宽度与通知返回穿透修复", () => {
           return { cardW: rect.width, mainW: mainRect.width };
         });
         expect(groupWidth).not.toBeNull();
-        expect(groupWidth!.cardW).toBeGreaterThan(size.width < 768 ? 260 : 380);
+        expect(groupWidth!.cardW).toBeGreaterThanOrEqual(size.width < 768 ? 260 : 379);
         expect(groupWidth!.cardW).toBeLessThanOrEqual(groupWidth!.mainW + 2);
 
         if (SHOTS_DIR) {

@@ -583,7 +583,7 @@ export async function captureDesktopScreenshot(
         signal: boundedSignal(signal, 1_000), verifyCurrent,
       });
       if (listed.screenRunning && Array.isArray(listed.windows) && listed.windows.length === 0) {
-        windowNote = "当前屏上没有可见的普通应用窗口，例如浏览器还没打开；使用 playwright-cli 浏览器命令会打开浏览器。";
+        windowNote = "当前屏上没有可见的普通应用窗口，例如浏览器还没打开；网页操作用 browser 工具，它会打开浏览器。";
       }
     } catch {
       windowNote = "本次未能查询窗口列表，无法判断屏上是否有打开的窗口。";

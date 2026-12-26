@@ -7,7 +7,7 @@ import type { AppSummary, Approval, AssistantSummary, HobEvent, Job } from "../.
 import { createCliClient, readLocalConfigSnapshot, resolveLocalAuthCookie, type CliClient, type LiveStatusData } from "./cli-client.ts";
 import { createStyler, displayWidth, padDisplayEnd, renderTerminalFlame, supportsColor, truncateDisplay } from "./cli-sprite.ts";
 import { layoutFile } from "./config.ts";
-import { isFilePath, listSubdirs } from "./fs-scan.ts";
+import { existingDb } from "./db.ts";
 
 export type StatusFormat = "text" | "json" | "waybar";
 
@@ -75,24 +75,16 @@ function readLayoutVersion(home: string): number | undefined {
 }
 
 function readOfflineAssistants(home: string): Array<{ id: string; name: string; sprite: string }> {
-  const root = join(home, "assistants");
-  const out: Array<{ id: string; name: string; sprite: string }> = [];
-  for (const name of listSubdirs(root)) {
-    const profilePath = join(root, name, "profile.json");
-    if (!isFilePath(profilePath)) continue;
-    try {
-      const profile = JSON.parse(readFileSync(profilePath, "utf8")) as { id?: unknown; name?: unknown; sprite?: unknown; hidden?: unknown };
-      if (profile.hidden === true) continue;
-      out.push({
-        id: typeof profile.id === "string" ? profile.id : name,
-        name: typeof profile.name === "string" ? profile.name : name,
-        sprite: typeof profile.sprite === "string" ? profile.sprite : "hob",
-      });
-    } catch {
-      // 跳过损坏的档案文件
-    }
-  }
-  return out;
+  const db = existingDb(home);
+  return (db?.dirs("assistants", "profile.json") ?? []).flatMap((dir) => {
+    const profile = db!.read<{ id?: unknown; name?: unknown; sprite?: unknown; hidden?: unknown }>(`assistants/${dir}/profile.json`, {});
+    if (profile.hidden === true) return [];
+    return [{
+      id: typeof profile.id === "string" ? profile.id : dir,
+      name: typeof profile.name === "string" ? profile.name : dir,
+      sprite: typeof profile.sprite === "string" ? profile.sprite : "hob",
+    }];
+  });
 }
 
 function assistantNameMap(assistants: readonly AssistantSummary[]): Map<string, string> {

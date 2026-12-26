@@ -1,7 +1,9 @@
 import { isAbsolute, relative } from "node:path";
 import { t } from "../../shared/i18n.ts";
-import { redactWebhookSecrets } from "../../shared/redact.ts";
+import { staff } from "../../shared/service.ts";
+import { containsSensitiveFragment, redactSensitiveText } from "../../shared/redact.ts";
 import type { ProviderOAuthErrorCode } from "../../shared/types.ts";
+import { admin } from "./quota.ts";
 
 /** 左栏头像下的小字：去掉多余空白，超过 max 个字符按 Unicode 码点截断（不劈开代理对，不补省略号）。 */
 export function clampDuty(value: string, max = 8): string {
@@ -115,77 +117,7 @@ export function oauthReloginHint(providerId?: string, kind: OAuthFailureKind = "
     : t("OAuth 登录凭据已过期且尝试刷新失败，请先在本机 pi 重新登录，再到「设置 → 服务商 → 从本机导入」重新导入。");
 }
 
-const HEADER_SECRET_RE =
-  /["']?\b(authorization|proxy-authorization|x-api-key|x-goog-api-key|api-key|x-auth-token|cookie|set-cookie)\b["']?\s*[:=]\s*["']?(?:bearer\s+|basic\s+)?[^\s"',;}\]]+["']?/gi;
-const BEARER_TOKEN_RE = /\bBearer\s+[A-Za-z0-9._~+/=-]{6,}/gi;
-const KV_SECRET_RE =
-  /["']?\b((?:[A-Za-z0-9_-]+_)?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|auth[_-]?token|private[_-]?key|secret|password|passwd|token|signature|x-amz-signature|sessionid))\b["']?\s*[:=]\s*["']?[^\s"',;}\]]+["']?/gi;
-const KNOWN_TOKEN_RE =
-  /\b(?:sk-[A-Za-z0-9._-]{6,}|ya29\.[A-Za-z0-9._-]+|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{6,}(?:\.[A-Za-z0-9_-]*)?|gh[pousr]_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9_]{16,}|AKIA[0-9A-Z]{16}|rt-[A-Za-z0-9._-]{8,})\b/g;
-const PEM_PRIVATE_KEY_RE =
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g;
-const URL_WITH_SENSITIVE_PARTS_RE = /https?:\/\/[A-Za-z0-9._~:/?#[\]@!$&'()*+,;=%-]+/gi;
-const LOCAL_PATH_RE =
-  /(?:(?:\/(?:home|Users|root|tmp|var|private|etc|opt|mnt|Volumes)\/[^\s"'<>)\]}]+)|(?:[A-Za-z]:\\[^\s"'<>)\]}]+)|(?:~\/\.[^\s"'<>)\]}]+))/g;
-
-const SENSITIVE_TEST_PATTERNS = [
-  HEADER_SECRET_RE,
-  BEARER_TOKEN_RE,
-  KV_SECRET_RE,
-  KNOWN_TOKEN_RE,
-  PEM_PRIVATE_KEY_RE,
-  LOCAL_PATH_RE,
-].map((re) => new RegExp(re.source, re.flags.replace("g", "")));
-
-/** 检查文本是否包含显式已知秘密值、敏感头、常见令牌格式或本机绝对路径。 */
-export function containsSensitiveFragment(text: string, knownSecrets?: Iterable<string>): boolean {
-  if (!text) return false;
-  if (knownSecrets) {
-    for (const secret of knownSecrets) {
-      const s = secret.trim();
-      if (s.length >= 6 && text.includes(s)) return true;
-    }
-  }
-  return SENSITIVE_TEST_PATTERNS.some((re) => re.test(text));
-}
-
-/** 对字符串脱敏：清除显式已知秘密值、Webhook 密钥、鉴权头、常见令牌格式、私钥、URL 凭据/查询参数；默认也脱敏本机路径。 */
-export function redactSensitiveText(
-  raw: string,
-  knownSecrets?: Iterable<string>,
-  preserveLocalPaths = false,
-): string {
-  let out = raw;
-  if (knownSecrets) {
-    const sorted = [...knownSecrets]
-      .map((s) => s.trim())
-      .filter((s) => s.length >= 4)
-      .sort((a, b) => b.length - a.length);
-    for (const secret of sorted) {
-      if (out.includes(secret)) out = out.replaceAll(secret, "[REDACTED]");
-    }
-  }
-  out = redactWebhookSecrets(out);
-  out = out.replace(PEM_PRIVATE_KEY_RE, "[REDACTED]");
-  out = out.replace(URL_WITH_SENSITIVE_PARTS_RE, (match) => {
-    const trailing = match.match(/[.,;!?]+$/)?.[0] ?? "";
-    const candidate = trailing ? match.slice(0, -trailing.length) : match;
-    try {
-      const u = new URL(candidate);
-      return `${u.origin}${trailing}`;
-    } catch {
-      return "[REDACTED_URL]";
-    }
-  });
-  out = out.replace(HEADER_SECRET_RE, "$1: [REDACTED]");
-  out = out.replace(BEARER_TOKEN_RE, "Bearer [REDACTED]");
-  out = out.replace(KV_SECRET_RE, "$1=[REDACTED]");
-  out = out.replace(KNOWN_TOKEN_RE, "[REDACTED]");
-  if (!preserveLocalPaths) {
-    out = out.replace(LOCAL_PATH_RE, "[REDACTED_PATH]");
-  }
-  return out;
-}
+export { containsSensitiveFragment, redactSensitiveText };
 
 /** 提取 HTTP 状态码（优先 `(401)` / `status 401` / 开头 `401 `）。 */
 function extractHttpStatus(raw: string): string | undefined {
@@ -269,6 +201,23 @@ function extractStandardHttpReason(text: string): string | undefined {
   return matchStandardHttpReason(suffix);
 }
 
+/** Hob 自己没让发的那次调用（超了上限、没有提供模型）说的话。 */
+const ownWords = new Map<string, string>();
+/**
+ * 整句就是写给用户看的：不当成服务商的报错去抹字、截短、套上「某某调用失败，可重新发送」。
+ * 联系方式先不带上，给用户看的时候再补回来：里面的手机号碰巧有 500、429，引擎会当成服务商出错，重试好几轮才肯说。
+ * 反过来，要引擎重试的把状态码写在 code 里，用户看不到它。
+ */
+export function plainError(message: string, code = ""): Error {
+  if (ownWords.size >= 1000) ownWords.clear();
+  const bare = message.replaceAll(admin(), staff()) + (code && `（${code}）`);
+  ownWords.set(bare, message);
+  return new Error(bare);
+}
+
+/** 是不是 plainError 写的那句 */
+export const isPlainError = (message: string | undefined): boolean => ownWords.has(message ?? "");
+
 /**
  * 统一的模型/传输层错误脱敏与受控摘要：
  * - 401/403 一律丢弃上游响应体，防止上游回显请求头或 API Key；
@@ -283,6 +232,7 @@ export function sanitizeModelErrorMessage(
 ): string {
   if (!raw?.trim()) return "模型服务出错";
   const text = raw.trim();
+  if (ownWords.has(text)) return text;
   const oauthKind = classifyOAuthFailure(text);
   if (oauthKind) {
     return oauthReloginHint(options.providerId, oauthKind);
@@ -381,6 +331,7 @@ export function briefModelError(raw: string | undefined, knownSecrets?: Iterable
 
 /** 拼出模型调用失败的用户提示：带模型名（有的话）和简短原因；forReply 为 true 时用于对话里「未能回复：…」。 */
 export function modelCallFailureText(raw: string | undefined, modelName?: string, forReply = false): string {
+  if (raw && ownWords.has(raw)) return ownWords.get(raw)!;
   const name = modelName?.trim();
   const oauthKind = classifyOAuthFailure(raw);
   if (oauthKind) {
@@ -533,10 +484,10 @@ export function overflowCompactionModelNote(raw: string | undefined, kind?: stri
   }
 }
 
-/** 模型因输出长度上限被截断、回复内容为空或极短时的用户提示。 */
-export function truncatedReplyText(modelName?: string): string {
-  const name = modelName?.trim();
-  return name
-    ? t("未能回复：{model} 的输出被截断，回复内容为空或过短。可重新发送，或更换上下文更大的模型。", { model: name })
-    : t("未能回复：模型输出被截断，回复内容为空或过短。可重新发送，或更换上下文更大的模型。");
+/** 模型因输出长度上限被截断、回复内容为空或极短时的用户提示。shared：用的是服务器上共用的模型，上限不归他改。 */
+export function truncatedReplyText(modelName: string | undefined, shared = false): string {
+  const model = modelName?.trim() || t("该模型");
+  return shared
+    ? t("未能回复：{model} 已达到「单次最多输出」上限，未生成回复。可重新发送、更换模型，或联系{admin}提高上限。", { model, admin: admin() })
+    : t("未能回复：{model} 已达到「单次最多输出」上限，未生成回复。可重新发送；如经常出现，请在「设置 → 服务商」中打开该模型，提高「单次最多输出」。", { model });
 }

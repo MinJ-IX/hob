@@ -1,24 +1,29 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it } from "vitest";
 import type { GroupItem, Item } from "../../shared/types.ts";
 import {
-  countAssistantMessagesInFile,
+  countAssistantMessages,
   EVENT_TYPE,
   ITEM_TYPE,
   ITEM_UPDATE_TYPE,
   readGroupHeadFromTail,
-  readGroupWindowFromFile,
+  readGroupWindowFromLog,
+  readLead,
+  readRecentGroupItems,
+  readRecentItems,
+  RECENT_TALK,
   readSessionHeadFromTail,
   readSessionTailSliceFromEntries,
-  readSessionTailSliceFromFile,
+  readSessionTailSliceFromLog,
   readSessionWindowFromEntries,
-  readSessionWindowFromFile,
+  readSessionWindowFromLog,
   USER_TYPE,
   walkSessionEntries,
 } from "../src/session-tail.ts";
+import { logAt, rmSync, writeFileSync } from "./stored-files.ts";
 
 const tempDirs: string[] = [];
 
@@ -238,7 +243,7 @@ describe("session-tail 反向分页与全量 walk 等价性", () => {
     writeSessionFile(file, entries);
 
     const expectedAll = walkSessionEntries(entries).items;
-    const totalAssistantCount = countAssistantMessagesInFile(file);
+    const totalAssistantCount = countAssistantMessages(logAt(file));
     expect(totalAssistantCount).toBe(entries.filter((e) => e.type === "message" && e.message.role === "assistant").length);
 
     for (const limit of [17, 50]) {
@@ -250,7 +255,7 @@ describe("session-tail 反向分页与全量 walk 等价性", () => {
       while (safety < 100) {
         safety += 1;
         const oldPage = sliceOldWay(expectedAll, { before, limit });
-        const filePage = readSessionWindowFromFile(file, { before, limit }, totalAssistantCount);
+        const filePage = readSessionWindowFromLog(logAt(file), { before, limit }, totalAssistantCount);
         const memPage = readSessionWindowFromEntries(entries, { before, limit });
 
         expect(filePage.items).toEqual(oldPage.items);
@@ -270,6 +275,48 @@ describe("session-tail 反向分页与全量 walk 等价性", () => {
     }
   });
 
+  it("近况和全量推导的末尾一样，只读到那么久以前；再早的留最后几句话", () => {
+    const file = join(makeTmpDir(), "router.jsonl");
+    const entries = buildRichEntries();
+    writeSessionFile(file, entries);
+    const log = logAt(file), full = walkSessionEntries(entries).items, total = countAssistantMessages(log);
+    const talk = (items: readonly { kind: string }[]) => items.filter((item) => item.kind === "user" || item.kind === "assistant").length;
+    const lineCount = log.lines().length;
+    for (const back of [0, 1, 7, 60, 300, 2000]) {
+      const since = Date.parse(full[Math.max(0, full.length - 1 - back)]!.at);
+      let read = 0;
+      const items = readRecentItems(new Proxy(log, { get: (target, key) => key === "backward"
+        ? function* (size: number) { for (const part of target.backward(size)) { read += part.lines.length; yield part; } }
+        : Reflect.get(target, key) }), since, total);
+      expect(items).toEqual(full.slice(-items.length));
+      expect(full.slice(0, -items.length).every((item) => Date.parse(item.at) < since)).toBe(true);
+      expect(talk(items)).toBeGreaterThanOrEqual(Math.min(RECENT_TALK, talk(full)));
+      if (back < 10) expect(read).toBeLessThan(lineCount / 2);
+    }
+    expect(readRecentItems(log, Infinity, total).length).toBeLessThan(40);
+  });
+
+  it("群的近况也一样", () => {
+    const file = join(makeTmpDir(), "timeline.jsonl");
+    const all: GroupItem[] = Array.from({ length: 400 }, (_, i) => ({ kind: i % 5 ? "assistant" : "user", id: `g-${i + 1}`, at: new Date(Date.UTC(2026, 0, 1, 0, i)).toISOString(), speaker: i % 5 ? "hob" : "user", text: `第 ${i} 句` }) as GroupItem);
+    writeFileSync(file, all.map((item) => JSON.stringify(item)).join("\n") + "\n");
+    expect(readRecentGroupItems(logAt(file), Date.parse(all[150]!.at))[0]!.id <= all[150]!.id).toBe(true);
+    const items = readRecentGroupItems(logAt(file), Date.parse(all[390]!.at));
+    expect(items).toEqual(all.slice(-items.length));
+    expect(items.length).toBeLessThan(100);
+  });
+
+  it("助手条数接着上次数到的往后数，和整份数的一样", () => {
+    const file = join(makeTmpDir(), "router.jsonl");
+    const entries = buildRichEntries();
+    writeSessionFile(file, entries.slice(0, -30));
+    const log = logAt(file), before = readSessionHeadFromTail(log, true);
+    expect(before.assistantCount).toBe(countAssistantMessages(log));
+    for (const entry of entries.slice(-30)) log.append(entry);
+    expect(readSessionHeadFromTail(log).assistantCount).toBeUndefined();
+    expect(readSessionHeadFromTail(log, false, before).assistantCount).toBe(countAssistantMessages(log));
+  });
+
   it("head 摘要与尾部缓存切片与全量推导一致", () => {
     const dir = makeTmpDir();
     const file = join(dir, "router.jsonl");
@@ -277,10 +324,10 @@ describe("session-tail 反向分页与全量 walk 等价性", () => {
     writeSessionFile(file, entries);
 
     const full = walkSessionEntries(entries);
-    const totalAssistant = countAssistantMessagesInFile(file);
+    const totalAssistant = countAssistantMessages(logAt(file));
 
-    const headNoCount = readSessionHeadFromTail(file, false);
-    const headWithCount = readSessionHeadFromTail(file, true);
+    const headNoCount = readSessionHeadFromTail(logAt(file), false);
+    const headWithCount = readSessionHeadFromTail(logAt(file), true);
     const expectedTimes = full.items.filter((item) => item.kind === "assistant").map((item) => item.at).sort().slice(-100);
     const expectedLast = [...full.items].reverse().find((item) => item.kind === "assistant" || item.kind === "user" || item.kind === "note");
 
@@ -289,11 +336,12 @@ describe("session-tail 反向分页与全量 walk 等价性", () => {
     expect(headWithCount.assistantCount).toBe(totalAssistant);
     expect(headWithCount.recentAssistantTimes).toEqual(expectedTimes);
 
-    const tailFile = readSessionTailSliceFromFile(file, 120, totalAssistant);
+    const tailFile = readSessionTailSliceFromLog(logAt(file), 120, totalAssistant);
     const tailMem = readSessionTailSliceFromEntries(entries, 120);
     expect(tailFile.items).toEqual(full.items.slice(-120));
     expect(tailFile.hasMoreBefore).toBe(true);
     expect(tailFile.lead).toBe(full.lead);
+    expect(readLead(logAt(file))).toBe(full.lead);
     expect(tailMem.items).toEqual(full.items.slice(-120));
     expect(tailMem.hasMoreBefore).toBe(true);
     expect(tailMem.lead).toBe(full.lead);
@@ -306,7 +354,7 @@ describe("session-tail 反向分页与全量 walk 等价性", () => {
     writeSessionFile(file, entries);
 
     const expectedAll = walkSessionEntries(entries).items;
-    const totalAssistant = countAssistantMessagesInFile(file);
+    const totalAssistant = countAssistantMessages(logAt(file));
     const firstId = expectedAll[0]!.id;
     const lastId = expectedAll.at(-1)!.id;
     const middleAssistant = expectedAll[Math.floor(expectedAll.length / 2)]!.id;
@@ -315,7 +363,7 @@ describe("session-tail 反向分页与全量 walk 等价性", () => {
     for (const target of [firstId, updatedImg, middleAssistant, lastId, "a-999999", "missing-id"]) {
       for (const limit of [10, 21]) {
         const expected = sliceOldWay(expectedAll, { around: target, limit });
-        const fromFile = readSessionWindowFromFile(file, { around: target, limit }, totalAssistant);
+        const fromFile = readSessionWindowFromLog(logAt(file), { around: target, limit }, totalAssistant);
         const fromMem = readSessionWindowFromEntries(entries, { around: target, limit });
 
         expect(fromFile.items).toEqual(expected.items);
@@ -364,7 +412,7 @@ describe("群 timeline 反向分页与全量还原等价性", () => {
     writeFileSync(file, `${raw.map((item) => JSON.stringify(item)).join("\n")}\n`);
 
     const expectedAll = expectedGroupTimeline(raw);
-    const head = readGroupHeadFromTail(file);
+    const head = readGroupHeadFromTail(logAt(file));
     expect(head.maxSeq).toBe(seq);
     expect(head.hasStreaming).toBe(false);
     expect(head.recentAssistantTimes).toEqual(
@@ -376,7 +424,7 @@ describe("群 timeline 反向分页与全量还原等价性", () => {
     const collected: GroupItem[] = [];
     for (let step = 0; step < 30; step += 1) {
       const oldPage = sliceOldWay(expectedAll, { before, limit: 25 });
-      const tailPage = readGroupWindowFromFile(file, { before, limit: 25 });
+      const tailPage = readGroupWindowFromLog(logAt(file), { before, limit: 25 });
       expect(tailPage.items).toEqual(oldPage.items);
       expect(tailPage.hasMore).toBe(oldPage.hasMore);
       collected.unshift(...tailPage.items);
@@ -388,7 +436,7 @@ describe("群 timeline 反向分页与全量还原等价性", () => {
     // around= 对照（含早期被跨块更新的图、首条、中间条、末条、不存在 id）
     for (const target of [expectedAll[0]!.id, earlyImg.id, expectedAll[Math.floor(expectedAll.length / 2)]!.id, expectedAll.at(-1)!.id, "g-999999"]) {
       const oldPage = sliceOldWay(expectedAll, { around: target, limit: 15 });
-      const tailPage = readGroupWindowFromFile(file, { around: target, limit: 15 });
+      const tailPage = readGroupWindowFromLog(logAt(file), { around: target, limit: 15 });
       expect(tailPage.items).toEqual(oldPage.items);
       expect(tailPage.hasMore).toBe(oldPage.hasMore);
       expect(tailPage.hasMoreAfter).toBe(oldPage.hasMoreAfter);

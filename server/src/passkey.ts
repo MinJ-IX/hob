@@ -382,7 +382,12 @@ export class PasskeySession {
     }
     const original = meta.mountedOriginals.get(credential.credentialId)
       ?? [...meta.mountedOriginals.values()].find((item) => samePasskeyCredentialId(item.credentialId, credential.credentialId));
-    this.finish({ kind: "asserted", credential, ...(original ? { original } : {}), check });
+    // 不可发现的钥匙签名后，Chrome 的事件里不带 userHandle（挂载时给了也不带）：按挂上去的那把补回来，
+    // 不然写回时会当成另一把钥匙，计数存不下来，网站下次看到计数没涨就拒绝登录
+    const signed = original && !credential.isResidentCredential && !credential.userHandle
+      ? { ...credential, userHandle: toCdpCredential(original).userHandle }
+      : credential;
+    this.finish({ kind: "asserted", credential: signed, ...(original ? { original } : {}), check });
   }
 
   private finish(outcome: PasskeyOutcome): void {

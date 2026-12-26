@@ -1,10 +1,11 @@
-import { appendFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { ItemsPage } from "../../shared/types.ts";
 import { createApp } from "../src/http.ts";
 import { MAX_ITEM_CACHE_SESSIONS, RouterManager, USER_TYPE } from "../src/router.ts";
 import { makeHob } from "./helpers.ts";
+import { appendFileSync, fileOf, rmSync, writeFileSync } from "./stored-files.ts";
 
 const entry = (id: string, text: string) => JSON.stringify({ type: "custom", id, parentId: null, timestamp: new Date().toISOString(), customType: "hob.item", data: { kind: "note", icon: "info", text } }) + "\n";
 
@@ -41,7 +42,7 @@ describe("对话缓存", () => {
     const hob = makeHob();
     try {
       const router = hob.runtime.router;
-      const file = hob.runtime.store.routerFile("hob");
+      const file = fileOf(hob.runtime.store.routerLog("hob"));
       writeFileSync(file, entry("1", "第一条"));
       const first = router.items("hob").items;
       expect(router.items("hob").items[0]).toBe(first[0]);
@@ -80,7 +81,7 @@ describe("对话缓存", () => {
       for (let i = 0; i < totalAssistants; i += 1) {
         const id = i === 0 ? "hob" : `a-${i}`;
         if (i > 0) hob.runtime.store.saveAssistant({ ...base, id, name: `助手${i}`, primary: false });
-        const file = hob.runtime.store.routerFile(id);
+        const file = fileOf(hob.runtime.store.routerLog(id));
         let raw = "";
         for (let m = 0; m < 4; m += 1) {
           const at = new Date(t0 + (i * 10 + m) * 1000).toISOString();
@@ -115,7 +116,7 @@ describe("对话缓存", () => {
   it("摘要和文件对不上或删掉 state.json 时自动从尾部恢复，收藏与引用的老 a-N 编号不变", async () => {
     const hob = makeHob({}, { memory: "off" });
     try {
-      const file = hob.runtime.store.routerFile("hob");
+      const file = fileOf(hob.runtime.store.routerLog("hob"));
       const t0 = Date.UTC(2026, 0, 1);
       // 写 150 轮对话（> 64 KB，保证从末尾只读一小段也覆盖测试）
       const pad = "天文观测台校准记录：".repeat(30);
@@ -192,9 +193,9 @@ describe("对话缓存", () => {
         topicRaw += userLine(`tu-${i}`, null, at, `话题 ${i}`);
         topicRaw += assistantLine(`tm-${i}`, `tu-${i}`, at, `话题答 ${i}`);
       }
-      mkdirSync(dirname(hob.runtime.store.assistantTopicRouterFile("writer", "tp-1")), { recursive: true });
-      writeFileSync(hob.runtime.store.routerFile("hob"), dmRaw);
-      writeFileSync(hob.runtime.store.assistantTopicRouterFile("writer", "tp-1"), topicRaw);
+      mkdirSync(dirname(fileOf(hob.runtime.store.assistantTopicLog("writer", "tp-1"))), { recursive: true });
+      writeFileSync(fileOf(hob.runtime.store.routerLog("hob")), dmRaw);
+      writeFileSync(fileOf(hob.runtime.store.assistantTopicLog("writer", "tp-1")), topicRaw);
 
       const app = createApp(hob.runtime, { home: hob.home });
       const login = await app.request("/api/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ password: "test" }) });

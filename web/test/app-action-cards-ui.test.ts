@@ -35,10 +35,11 @@ describe("市场应用安装确认卡与安全配置卡交互", () => {
     const openInstallCard = page.locator(".app-action-card", { hasText: "Webhook 转发器" });
     await openInstallCard.waitFor({ state: "visible" });
     expect(await openInstallCard.textContent()).toContain("第三方");
-    expect(await openInstallCard.textContent()).toContain("以 Hob 的权限运行");
-    // 准备命令、启动命令默认收在「会运行什么」折叠区里
-    expect(await openInstallCard.textContent()).not.toContain("npm ci --omit=dev");
-    await openInstallCard.locator(".disclosure-row", { hasText: "会运行什么" }).click();
+    // 卡面上只有要填的、风险提醒和按钮；用途、来源、命令、变量名都收在「详情」里
+    expect(await openInstallCard.locator(".aac-risk").textContent()).toContain("以 Hob 的权限运行");
+    for (const text of ["我帮你预填了巡检周期", "npm ci --omit=dev", "API_TOKEN"]) expect(await openInstallCard.textContent()).not.toContain(text);
+    await openInstallCard.locator(".disclosure-row", { hasText: "详情" }).click();
+    for (const text of ["我帮你预填了巡检周期", "健康状态自检频率"]) expect(await openInstallCard.textContent()).toContain(text);
     expect(await openInstallCard.textContent()).toContain("npm ci --omit=dev");
     expect(await openInstallCard.textContent()).toContain("node server.mjs");
     expect(await openInstallCard.textContent()).toContain("API_TOKEN");
@@ -47,9 +48,18 @@ describe("市场应用安装确认卡与安全配置卡交互", () => {
     const intervalInput = openInstallCard.locator("[data-env-key='CHECK_INTERVAL'] input");
     expect(await intervalInput.inputValue()).toBe("30");
 
-    // 敏感项输入框带占位提示「加密保存在本机」
+    // 这一项的说明写在输入框里
     const tokenField = openInstallCard.locator("[data-env-key='API_TOKEN']");
-    expect(await tokenField.locator("input").getAttribute("placeholder")).toBe("加密保存在本机");
+    expect(await tokenField.locator("input").getAttribute("placeholder")).toBe("用于上游接口签名验证的访问令牌");
+    // 点进去以后移到框下面，别的项的说明不出来
+    const hints = openInstallCard.locator(".aac-hint");
+    const seen = () => hints.evaluateAll((all) => all.filter((el) => el.clientHeight > 0).map((el) => el.textContent));
+    expect(await seen()).toEqual([]);
+    await tokenField.locator("input").focus();
+    expect(await seen()).toEqual(["用于上游接口签名验证的访问令牌"]);
+    // 离开输入框也不收，不然下面的按钮往上跑，按下去的那一下点空
+    await openInstallCard.locator(".hc-actions .hob-btn-primary").focus();
+    expect(await seen()).toEqual(["用于上游接口签名验证的访问令牌"]);
 
     // 不填必填敏感项 API_TOKEN 直接点「安装」→ 就地标红，保持待处理态
     await openInstallCard.locator(".hc-actions .hob-btn-primary").click();
@@ -81,6 +91,7 @@ describe("市场应用安装确认卡与安全配置卡交互", () => {
     const officialCard = page.locator(".app-action-card", { hasText: "站点巡检" });
     await officialCard.waitFor({ state: "visible" });
     expect(await officialCard.textContent()).toContain("官方");
+    await officialCard.locator(".disclosure-row", { hasText: "详情" }).click();
     expect(await officialCard.textContent()).not.toContain("以 Hob 的权限运行");
   });
 

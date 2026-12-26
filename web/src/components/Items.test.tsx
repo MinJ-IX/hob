@@ -314,7 +314,7 @@ describe("对话卡片出处", () => {
         entry: { ...entryBase.login!.entry!, provider: "vault", username: "buyer@example.org", state: "filled", result: "已填好" },
       },
     });
-    expect(entryFilled).toContain("密码管理器里还没有这个网站的账号");
+    expect(entryFilled).toContain("密码管理器中没有此网站的账号");
     expect(entryFilled).toContain("shop.example.org");
     expect(entryFilled).toContain("buyer@example.org");
     expect(entryFilled).toContain('value="••••••"');
@@ -437,7 +437,7 @@ describe("对话卡片出处", () => {
       return renderToStaticMarkup(<ItemList items={[{ kind: "question", id: "qi", at: "2026-01-01T00:00:00Z", approvalId: "q-capture" }]} />);
     };
     const fresh = html(approval);
-    expect(fresh).toContain("检测到你在 chat.example.org 登录了 lin@example.com");
+    expect(fresh).toContain("检测到已在 chat.example.org 登录 lin@example.com");
     expect(fresh).toContain("备注");
     expect(fresh).toContain("存进 密码库");
     expect(fresh).toContain("不用");

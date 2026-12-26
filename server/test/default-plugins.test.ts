@@ -1,4 +1,4 @@
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -8,6 +8,7 @@ import { PluginHost } from "../src/plugin-host.ts";
 import { OFFICIAL_SOURCE } from "../src/plugin-sources.ts";
 import { findPluginUpdates } from "../src/plugin-updates.ts";
 import { makeHob } from "./helpers.ts";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "./stored-files.ts";
 
 describe("default bundled plugins", () => {
   it("ships bundled default plugins in vendor/ (included in npm package and Dockerfile)", () => {

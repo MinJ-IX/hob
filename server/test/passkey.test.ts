@@ -145,6 +145,34 @@ describe("passkey credentials", () => {
     }
   });
 
+  it("restores the user handle Chrome leaves out of credentialAsserted for non-resident keys, so the counter can be saved", async () => {
+    const hob = makeHob();
+    const handlers = new Map<string, (event: unknown) => void>();
+    const cdp = {
+      send: async (method: string) => (method === "WebAuthn.addVirtualAuthenticator" ? { authenticatorId: "auth-1" } : {}),
+      on: (name: string, handler: (event: unknown) => void) => { handlers.set(name, handler); },
+      off: () => {},
+      detach: async () => {},
+    };
+    const page = { url: () => "https://example.org/login", context: () => ({ newCDPSession: async () => cdp }) };
+    const openSpy = vi.spyOn(DesktopToolSession.prototype, "openCurrentPage").mockResolvedValue({ page, browser: { on: () => {}, off: () => {} }, close: async () => {} } as any);
+    const disposeSpy = vi.spyOn(DesktopToolSession.prototype, "dispose").mockResolvedValue();
+    try {
+      const original = key({ discoverable: false });
+      const session = await PasskeySession.mount(hob.runtime, "hob", {
+        uris: ["https://example.org/"], expectedUrl: "https://example.org/login", host: "example.org", passkeys: [original], purpose: "present",
+      });
+      const { userHandle: _omitted, ...signed } = toCdpCredential(original);
+      handlers.get("WebAuthn.credentialAsserted")!({ credential: { ...signed, signCount: 5 } });
+      expect(await session.done).toMatchObject({ kind: "asserted", original, credential: { userHandle: toCdpCredential(original).userHandle, signCount: 5 } });
+      await session.dispose();
+    } finally {
+      openSpy.mockRestore();
+      disposeSpy.mockRestore();
+      hob.close();
+    }
+  });
+
   it("decodes Bitwarden native UUID, b64. prefix, unpadded base64url, and PEM passkey formats into canonical CDP base64", () => {
     const pair = generateKeyPairSync("ec", { namedCurve: "P-256" });
     const der = pair.privateKey.export({ format: "der", type: "pkcs8" });

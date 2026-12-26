@@ -1,9 +1,10 @@
 import { createServer, type Server } from "node:http";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { pluginToolsForAssistant } from "../src/plugin-host.ts";
 import { makeHob } from "./helpers.ts";
+import { writeFileSync } from "./stored-files.ts";
 
 let server: Server | undefined;
 afterEach(async () => { await new Promise<void>((resolve) => server ? server.close(() => resolve()) : resolve()); server = undefined; });

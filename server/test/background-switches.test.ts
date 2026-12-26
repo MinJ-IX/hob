@@ -1,6 +1,6 @@
 // 后台功能开关（票 358）：旧设置怎么补、关掉以后每个功能在调用模型之前就停下、后台调用的用量记在哪里。
 // 不碰真实模型和网络：model 调用用 makeHob 的假模型数次数，用量看 system/background-usage.jsonl。
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -8,13 +8,14 @@ import { fauxAssistantMessage, fauxText, type Model } from "@earendil-works/pi-a
 import { backgroundSettings, DEFAULT_BACKGROUND } from "../../shared/background.ts";
 import { lookOf } from "../../shared/look.ts";
 import type { Assistant, BackgroundSettings, Job } from "../../shared/types.ts";
-import { assistantTodosPath } from "../src/config.ts";
+import { assistantTodos } from "../src/config.ts";
 import { createApp } from "../src/http.ts";
 import { RouterManager } from "../src/router.ts";
 import { assistantJobResultEvent, sedimentHint } from "../src/jobs.ts";
 import { defaultSettings, SettingsStore } from "../src/settings.ts";
 import { writeTodos } from "../src/todos.ts";
 import { makeHob, text, waitFor, type TestHob } from "./helpers.ts";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "./stored-files.ts";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -162,7 +163,7 @@ describe("关掉以后不调模型", () => {
   it("首页推荐：关掉时 refresh 不调模型，已有的推荐清掉", async () => {
     const hob = makeHob({}, { followUpSuggestions: true });
     try {
-      writeTodos(assistantTodosPath(hob.home, "hob"), [{ text: "写周报初稿", status: "todo" }]);
+      writeTodos(assistantTodos(hob.home, "hob"), [{ text: "写周报初稿", status: "todo" }]);
       hob.faux.setResponses([fauxAssistantMessage([fauxText(JSON.stringify([{ assistantId: "hob", text: "周报初稿先给我看看" }]))])]);
       await hob.runtime.homeSuggestions.refresh();
       expect(hob.faux.state.callCount).toBe(1);
@@ -265,7 +266,7 @@ describe("关掉开关以后清掉界面上的旧结果", () => {
       await hob.runtime.router.send("hob", { text: "把周报提纲整理一下" });
       await waitFor(() => (hob.runtime.router.suggestionsFor("hob")?.length ?? 0) > 0);
 
-      writeTodos(assistantTodosPath(hob.home, "hob"), [{ text: "写周报初稿", status: "todo" }]);
+      writeTodos(assistantTodos(hob.home, "hob"), [{ text: "写周报初稿", status: "todo" }]);
       hob.faux.setResponses([fauxAssistantMessage([fauxText(JSON.stringify([{ assistantId: "hob", text: "周报初稿先给我看看" }]))])]);
       await hob.runtime.homeSuggestions.refresh();
       expect(hob.runtime.homeSuggestions.items()).toHaveLength(1);
@@ -300,7 +301,7 @@ describe("后台调用的用量", () => {
       expect(backgroundUsageLines(hob).at(-1)!.input).toBeGreaterThan(0);
 
       // 首页推荐
-      writeTodos(assistantTodosPath(hob.home, "hob"), [{ text: "写周报初稿", status: "todo" }]);
+      writeTodos(assistantTodos(hob.home, "hob"), [{ text: "写周报初稿", status: "todo" }]);
       hob.faux.setResponses([fauxAssistantMessage([fauxText(JSON.stringify([{ assistantId: "hob", text: "周报初稿先给我看看" }]))])]);
       await hob.runtime.homeSuggestions.refresh();
       expect(backgroundUsageLines(hob).some((line) => line.source === "home")).toBe(true);

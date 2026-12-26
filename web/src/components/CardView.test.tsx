@@ -67,9 +67,9 @@ describe("CardView", () => {
   });
 
   it("explains why unavailable plugin cards cannot reply while preserving the form", () => {
-    const unavailable: CardRecord = { ...record, feedback: { unavailable: "密码箱 现在用不了" } };
+    const unavailable: CardRecord = { ...record, feedback: { unavailable: "密码箱 当前不可用" } };
     const html = renderToStaticMarkup(<CardView record={unavailable} fresh={false} itemId="item-card" />);
-    expect(html.match(/密码箱 现在用不了/g)).toHaveLength(1);
+    expect(html.match(/密码箱 当前不可用/g)).toHaveLength(1);
     expect(html).toMatch(/<button[^>]*class="hob-btn[^>]*disabled=""/);
   });
   it("disables plugin controls while the callback is in progress", () => {
@@ -887,8 +887,16 @@ describe("CardView", () => {
     );
     expect(html).not.toContain("<img");
     expect(html).toContain("示例");
-    expect(html).toContain('<span class="hc-badge hc-badge-neutral" data-siu-part="badge">甲</span> 和 <span class="hc-badge hc-badge-neutral" data-siu-part="badge">乙</span>');
-    expect(html).toContain('<span class="hc-badge hc-badge-success" data-siu-part="badge">丙</span> 和 <span class="hc-badge hc-badge-danger" data-siu-part="badge">丁</span>');
+    expect(html).toContain('<span class="hc-badge hc-badge-neutral">甲</span> 和 <span class="hc-badge hc-badge-neutral">乙</span>');
+    expect(html).toContain('<span class="hc-badge hc-badge-success">丙</span> 和 <span class="hc-badge hc-badge-danger">丁</span>');
+  });
+
+  it("文字里带徽标或计算结果时，列表还是列表", () => {
+    const seg = parseReply('<card title="检查">\n<slider name="n" label="人数" min="1" max="9" default="4" />\n- 结果：<badge tone="success">正常</badge>\n- 总价：**{n * 120}** 元\n</card>').segments[0];
+    if (seg?.type !== "card") throw new Error("应该是一张卡片");
+    const html = renderToStaticMarkup(<CardView record={{ id: "c-list", owner: { type: "assistant", assistantId: "hob" }, card: seg.card, status: "open", createdAt: "2026-01-01T00:00:00Z" }} fresh={false} />);
+    expect(html).toContain('<li>结果：<span class="hc-badge hc-badge-success">正常</span></li>');
+    expect(html).toContain("<li>总价：<strong>480</strong> 元</li>");
   });
 
   it("473：SIU 0.4.3 图标覆盖（spark/search 走 Hob、tag 走 SIU）、别名归一与未知图标圆点占位", () => {

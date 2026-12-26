@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -23,6 +23,7 @@ import { memoryRegistry, MemoryRegistry } from "../src/memory/registry.ts";
 import { buildSystemPrompt } from "../src/prompt.ts";
 import type { MemoryProvider } from "../../shared/types.ts";
 import { call, makeHob, text } from "./helpers.ts";
+import { existsSync, logAt, readFileSync, writeFileSync } from "./stored-files.ts";
 
 function resolveMemoryProvider(
   explicit: MemoryProvider | undefined,
@@ -134,7 +135,7 @@ describe("插件加载", () => {
     const hob = makeHob();
     try {
       const opened = await hob.runtime.pi.open({
-        file: join(hob.home, "probe.jsonl"),
+        log: logAt(join(hob.home, "probe.jsonl")),
         cwd: hob.home,
         model: "hob-faux/faux-1",
         thinking: "off",
@@ -181,7 +182,7 @@ describe("插件加载", () => {
     const hob = makeHob();
     try {
       const opened = await hob.runtime.pi.open({
-        file: join(hob.home, "probe-lore.jsonl"),
+        log: logAt(join(hob.home, "probe-lore.jsonl")),
         cwd: hob.home,
         model: "hob-faux/faux-1",
         thinking: "off",
@@ -203,7 +204,7 @@ describe("插件加载", () => {
     const hob = makeHob();
     try {
       const opened = await hob.runtime.pi.open({
-        file: join(hob.home, "probe-kioku.jsonl"),
+        log: logAt(join(hob.home, "probe-kioku.jsonl")),
         cwd: hob.home,
         model: "hob-faux/faux-1",
         thinking: "off",
@@ -228,7 +229,7 @@ describe("插件加载", () => {
     const hob = makeHob();
     try {
       const opened = await hob.runtime.pi.open({
-        file: join(hob.home, "probe-off.jsonl"),
+        log: logAt(join(hob.home, "probe-off.jsonl")),
         cwd: hob.home,
         model: "hob-faux/faux-1",
         thinking: "off",
@@ -363,7 +364,7 @@ describe("插件加载", () => {
 
       // 首次以 local provider 真实加载插件，触发 PI_MEMORY_IMPORT_LEGACY=1 内置迁移
       const firstOpen = await hob.runtime.pi.open({
-        file: join(hob.home, "migrate-1.jsonl"),
+        log: logAt(join(hob.home, "migrate-1.jsonl")),
         cwd: hob.home,
         model: "hob-faux/faux-1",
         thinking: "off",
@@ -405,7 +406,7 @@ describe("插件加载", () => {
 
       // 二次初始化：幂等跳过，不重复写入条目、不重复合并 daily、不生成第二份备份
       const secondOpen = await hob.runtime.pi.open({
-        file: join(hob.home, "migrate-2.jsonl"),
+        log: logAt(join(hob.home, "migrate-2.jsonl")),
         cwd: hob.home,
         model: "hob-faux/faux-1",
         thinking: "off",
@@ -678,7 +679,7 @@ describe("插件加载", () => {
 
       // 首次打开会话触发旧格式转换（保留 2026-02-02 日期）
       const opened = await hob.runtime.pi.open({
-        file: join(hob.home, "old-notes-convert.jsonl"),
+        log: logAt(join(hob.home, "old-notes-convert.jsonl")),
         cwd: hob.home,
         model: "hob-faux/faux-1",
         thinking: "off",

@@ -15,6 +15,7 @@ const state = vi.hoisted(() => ({
   section: "general" as const,
   gen: {} as Record<string, number>,
   groupGen: {} as Record<string, number>,
+  groupActivity: {} as Record<string, any>,
   groupPages: {} as Record<string, any>,
   itemPages: {} as Record<string, any>,
   groupMore: {} as Record<string, boolean>,
@@ -136,7 +137,7 @@ vi.mock("./use-menu.ts", () => {
   return {
     useMenu: () => {
       const idx = callIndex++;
-      // GroupPanel 里第 1 次是成员菜单，第 2 次是「没点名时」菜单
+      // GroupPanel 里第 1 次是成员菜单，第 2 次是「未点名时」菜单
       const isReplyMenu = idx % 2 === 1;
       return {
         menu: isReplyMenu && state.replyMenuOpen ? { id: "replyMode", anchor: null } : null,
@@ -182,22 +183,22 @@ describe("群和话题「全员回应」界面", () => {
     vi.stubGlobal("window", { innerWidth: 1440, matchMedia: () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }) });
   });
 
-  it("群和话题右栏在设置组里显示「没点名时」及各自当前值（含跟随群与本话题）", () => {
+  it("群和话题右栏在设置组里显示「未点名时」及各自当前值（含跟随群与本话题）", () => {
     // 群：群主回应
     state.gsel = "g-1";
     const groupHtml = renderToStaticMarkup(<Panel page={null} />);
-    expect(groupHtml).toContain("<span>没点名时</span><small>群主回应</small><b>›</b>");
-    expect(groupHtml.indexOf("<span>规则</span>")).toBeLessThan(groupHtml.indexOf("没点名时"));
+    expect(groupHtml).toContain("<span>未点名时</span><small>群主回应</small><b>›</b>");
+    expect(groupHtml.indexOf("<span>规则</span>")).toBeLessThan(groupHtml.indexOf("未点名时"));
 
     // 话题未覆盖时：跟随群 · 全员回应
     state.gsel = "t-1";
     const followHtml = renderToStaticMarkup(<Panel page={null} />);
-    expect(followHtml).toContain("<span>没点名时</span><small>跟随群 · 全员回应</small><b>›</b>");
+    expect(followHtml).toContain("<span>未点名时</span><small>跟随群 · 全员回应</small><b>›</b>");
 
     // 话题覆盖后：本话题 · 全员回应
     state.groups[1] = makeGroup({ id: "t-1", parentId: "g-1", name: "预算讨论", replyMode: "all", overrides: { replyMode: "all" } });
     const topicHtml = renderToStaticMarkup(<Panel page={null} />);
-    expect(topicHtml).toContain("<span>没点名时</span><small>本话题 · 全员回应</small><b>›</b>");
+    expect(topicHtml).toContain("<span>未点名时</span><small>本话题 · 全员回应</small><b>›</b>");
   });
 
   it("展开菜单（amenu）在话题里显示「跟随群」与两项二选一且当前项打勾", () => {

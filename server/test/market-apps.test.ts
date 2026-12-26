@@ -1,12 +1,13 @@
 import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { cachedAppSnapshotDigest, computeAppSnapshotDigest, installMarketApp, rollbackMarketApp, updateMarketApp } from "../src/app-market.ts";
+import { existsSync, fileOf, readFileSync, rmSync, writeFileSync } from "./stored-files.ts";
 import { appTools } from "../src/apps-tools.ts";
-import { assistantAppCodeDir, assistantAppDataDir, assistantAppsPath } from "../src/config.ts";
+import { assistantAppCodeDir, assistantAppDataDir } from "../src/config.ts";
 import { createApp } from "../src/http.ts";
 import { readSecrets } from "../src/secrets.ts";
 import { makeHob, type TestHob } from "./helpers.ts";
@@ -148,7 +149,7 @@ describe("market apps install, update, rollback", () => {
       VERSION: "1.0.0",
     });
 
-    const appsJsonRaw = readFileSync(assistantAppsPath(hob.home, "hob"), "utf8");
+    const appsJsonRaw = readFileSync(join(hob.home, "assistants", "hob", "apps.json"), "utf8");
     expect(appsJsonRaw).toContain("hello-pub");
     expect(appsJsonRaw).not.toContain("super-secret-xyz-999");
 
@@ -162,7 +163,7 @@ describe("market apps install, update, rollback", () => {
     // First start added app card and [hob-event] to hob's main conversation
     const items = runtime.router.items("hob").items;
     expect(items.some((item) => item.kind === "app" && item.appId === "env-probe")).toBe(true);
-    const routerLog = readFileSync(runtime.store.routerFile("hob"), "utf8");
+    const routerLog = readFileSync(fileOf(runtime.store.routerLog("hob")), "utf8");
     expect(routerLog).toContain("[hob-event]");
     expect(routerLog).toContain("env-probe");
 

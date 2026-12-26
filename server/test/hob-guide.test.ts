@@ -7,6 +7,7 @@ import {
   BACKGROUND_MODEL_FALLBACK,
   BACKGROUND_MODEL_LABELS,
 } from "../../shared/background.ts";
+import { PLUGIN_HOOK_EVENTS, PLUGIN_HOOK_FIELDS } from "../../shared/plugin-hooks.ts";
 import { SETTINGS_SECTIONS } from "../../web/src/route.ts";
 import { sectionLabel } from "../../web/src/settings-nav.ts";
 import { SETTINGS_AREAS } from "../src/settings-areas.ts";
@@ -144,7 +145,8 @@ describe("自带技能 hob-guide", () => {
       for (const tag of tags) covered.add(tag);
     }
 
-    for (const section of SETTINGS_SECTIONS) {
+    // 没有名字的是托管服务才有的那一页，讲它的在那边自己的技能里
+    for (const section of SETTINGS_SECTIONS.filter((id) => sectionLabel(id))) {
       expect(covered.has(`settings/${section}`), `missing coverage for settings/${section}`).toBe(true);
     }
     for (const entrance of REQUIRED_ENTRANCES) {
@@ -204,15 +206,14 @@ describe("自带技能 hob-guide", () => {
 
       const desktopSession = new DesktopToolSession(hob.runtime, "hob");
       const realTools = new Set<string>([
+        "copy_files", // 接入了电脑才有，见 computer-tools.test.ts
         ...buildRouterTools(hob.runtime, "hob").map((t) => t.name),
         ...buildRouterTools(hob.runtime, "worker").map((t) => t.name),
         ...buildRouterTools(hob.runtime, "worker", { topicId: topic.id }).map((t) => t.name),
         ...buildRouterTools(hob.runtime, "hob", { groupId: group.id }).map((t) => t.name),
         ...buildRouterTools(hob.runtime, "hob", { groupId: groupTopic.id }).map((t) => t.name),
         ...desktopSession.tools().map((t) => t.name),
-        desktopSession.execTool().name,
         desktopSession.appTool().name,
-        desktopSession.filesTool({ cwd: hob.home, allowedWriteRoots: [hob.home] }).name,
         ...searchTools(hob.home, () => [{ name: "searxng", enabled: true, baseUrl: "http://127.0.0.1:8888" }]).map((t) => t.name),
         ...STATIC_KIOKU_TOOLS.map((t) => t.name),
         READ_TOOL_OUTPUT_TOOL_NAME,
@@ -299,6 +300,20 @@ describe("自带技能 hob-guide", () => {
             : "对话模型",
       );
     }
+  });
+
+  // 用户问「这一版更新了什么」时助手读的是这一篇：发版忘了写，它就只会讲上一版
+  it("changelog.md 最上面一节是当前版本", () => {
+    const { version } = JSON.parse(readFileSync(join(import.meta.dirname, "../../package.json"), "utf8")) as { version: string };
+    const text = readFileSync(join(REFERENCES_DIR, "changelog.md"), "utf8");
+    expect(/^## (\d+\.\d+(?:\.\d+)?)$/m.exec(text)?.[1]).toBe(version);
+  });
+
+  it("plugin-hooks.md 里的时机和清单字段与代码一致", () => {
+    const text = readFileSync(join(REFERENCES_DIR, "plugin-hooks.md"), "utf8");
+    const rows = (heading: string) => [...text.split(`### ${heading}`)[1]!.split("\n### ")[0]!.matchAll(/^\| (`[^|]+) \|/gm)].flatMap((row) => [...row[1]!.matchAll(/`([^`]+)`/g)].map((name) => name[1]!));
+    expect(rows("时机")).toEqual([...PLUGIN_HOOK_EVENTS]);
+    expect(rows("清单").sort()).toEqual([...PLUGIN_HOOK_FIELDS].sort());
   });
 
   it("home-and-nav.md 里写的进行中说法与上下文进度条和代码一致", () => {

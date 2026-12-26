@@ -1,6 +1,6 @@
 // 设置 → Webhook：按助手筛选与分组折叠展示入站 Webhook，支持单条与助手级总并发上限双保险配置、
 // 新建、改、停用、换密钥、删、试跑，以及最近的投递记录。
-// 密钥以 AES-256-GCM 密文保存在本机 webhooks.json 中，界面只在新建、换密钥或切换鉴权方式时展示一次。
+// 密钥以 AES-256-GCM 密文保存在本机 webhooks.json 中，界面只在新建、更换密钥或切换鉴权方式时展示一次。
 import { useEffect, useId, useState } from "react";
 import { t } from "../../../shared/i18n.ts";
 import type { AssistantSummary } from "../../../shared/types.ts";
@@ -101,7 +101,7 @@ function CredentialPanel({ credential, onClose }: { credential: WebhookCredentia
           </div>
         ))}
         <div className="note" style={{ margin: 0 }}>
-          {t("密钥已通过本机 AES-256-GCM 加密保存在 webhooks.json 中，磁盘不落明文，界面仅在新建、换密钥或切换鉴权方式时展示这一次。别把它写进聊天记录、文件或截图。")}
+          {t("密钥已通过本机 AES-256-GCM 加密保存在 webhooks.json 中，磁盘不落明文，界面仅在新建、更换密钥或切换鉴权方式时展示这一次。别把它写进聊天记录、文件或截图。")}
         </div>
       </div>
     </Group>
@@ -159,7 +159,7 @@ function TriggerForm({
     try {
       const maxPendingRuns = parsePendingRunsLimit(maxPending);
       if (maxPendingRuns === null) {
-        throw new Error(t("同时没做完的任务上限请填写 1–{max} 的整数", { max: MAX_PENDING_RUNS_LIMIT }));
+        throw new Error(t("未完成任务数上限请填写 1–{max} 的整数", { max: MAX_PENDING_RUNS_LIMIT }));
       }
       const types = eventTypes.split(",").map((item) => item.trim()).filter(Boolean).slice(0, WEBHOOK_EVENT_TYPES_MAX);
       const body: WebhookInput = {
@@ -201,7 +201,7 @@ function TriggerForm({
 
       <label className="lbl" htmlFor={`${fieldIds}-name`}>{t("名字")}</label>
       <div className="field">
-        <input id={`${fieldIds}-name`} value={name} disabled={busy} onChange={(e) => setName(e.target.value)} placeholder={t("如「手机脚本结束」")} />
+        <input id={`${fieldIds}-name`} value={name} disabled={busy} onChange={(e) => setName(e.target.value)} placeholder={t("例如「手机脚本结束」")} />
       </div>
 
       <div className="lbl">{t("交给哪个助手")}</div>
@@ -214,10 +214,10 @@ function TriggerForm({
         aria-label={t("交给哪个助手")}
       />
 
-      <div className="lbl" id={`${fieldIds}-delivery`}>{t("收到以后做什么")}</div>
+      <div className="lbl" id={`${fieldIds}-delivery`}>{t("收到后的操作")}</div>
       <Seg
         items={[
-          { key: "job" as const, label: t("起一个后台任务") },
+          { key: "job" as const, label: t("创建后台任务") },
           { key: "message" as const, label: t("往助手的对话里投一条") },
         ]}
         value={delivery}
@@ -240,7 +240,7 @@ function TriggerForm({
       </div>
       <div className="note" id={`${fieldIds}-instruction-note`}>{t("收到的内容会交给这个助手处理，它能用自己的全部能力，包括执行命令。别人也能写进内容的来源（比如公开仓库的 issue），在说明里写清只做什么。")}</div>
 
-      <div className="lbl" id={`${fieldIds}-auth`}>{t("发送方怎么证明身份")}</div>
+      <div className="lbl" id={`${fieldIds}-auth`}>{t("发送方身份验证")}</div>
       <Seg
         items={[
           { key: "bearer" as const, label: t("密钥放 Authorization: Bearer") },
@@ -255,7 +255,7 @@ function TriggerForm({
         <div className="note">{t("切换鉴权方式后会自动生成新密钥，保存后请更新发送方配置。")}</div>
       ) : null}
 
-      <label className="lbl" htmlFor={`${fieldIds}-event-types`}>{t("只收这些事件类型（逗号分隔，留空全收）")}</label>
+      <label className="lbl" htmlFor={`${fieldIds}-event-types`}>{t("仅接收以下事件类型（逗号分隔，留空则全部接收）")}</label>
       <div className="field">
         <input id={`${fieldIds}-event-types`} value={eventTypes} disabled={busy} onChange={(e) => setEventTypes(e.target.value)} placeholder="script.done, push" />
       </div>
@@ -265,7 +265,7 @@ function TriggerForm({
         <textarea id={`${fieldIds}-filter`} rows={2} value={filterText} disabled={busy} onChange={(e) => setFilterText(e.target.value)} placeholder={"status=done\nmeta.env=prod"} />
       </div>
 
-      <label className="lbl" htmlFor={`${fieldIds}-max-pending`}>{t("同时没做完的任务最多几个")}</label>
+      <label className="lbl" htmlFor={`${fieldIds}-max-pending`}>{t("未完成任务数上限")}</label>
       <div className="field wh-num-field">
         <input
           id={`${fieldIds}-max-pending`}
@@ -360,7 +360,7 @@ function TriggerRow({
             </span>
           </div>
           <div className="wh-card-meta">
-            <span>{webhook.delivery === "job" ? t("起任务") : t("投消息")}</span>
+            <span>{webhook.delivery === "job" ? t("创建任务") : t("发送消息")}</span>
             <span>·</span>
             <span>{webhook.auth === "hmac" ? "HMAC-SHA256" : "Bearer"}</span>
             <span>·</span>
@@ -392,7 +392,7 @@ function TriggerRow({
             <div className="wh-kv-v">
               <code className="wh-mono">{webhook.secretMasked}</code>
               <span className="wh-kv-note">
-                {t("本机加密保存，界面仅在新建、换密钥或切换鉴权方式时展示一次")}
+                {t("本机加密保存，界面仅在新建、更换密钥或切换鉴权方式时展示一次")}
               </span>
             </div>
           </div>
@@ -408,7 +408,7 @@ function TriggerRow({
 
           {webhook.eventTypes?.length ? (
             <div className="wh-kv-row">
-              <span className="wh-kv-k">{t("只收这些事件")}</span>
+              <span className="wh-kv-k">{t("仅接收以下事件")}</span>
               <div className="wh-kv-v">
                 <span className="wh-mono">{webhook.eventTypes.join(", ")}</span>
               </div>
@@ -434,10 +434,10 @@ function TriggerRow({
             disabled={busy}
             onClick={() => void act(async () => {
               await testWebhook(webhook.id);
-              setNotice(webhook.delivery === "message" ? t("试跑了一次，看助手对话") : t("试跑了一次，看任务列表"));
+              setNotice(webhook.delivery === "message" ? t("已试运行一次，请查看助手对话") : t("已试运行一次，请查看任务列表"));
             })}
           >
-            {t("试跑")}
+            {t("试运行")}
           </button>
           <button
             type="button"
@@ -456,14 +456,14 @@ function TriggerRow({
             disabled={busy}
             onClick={() => void act(async () => { onCredential(await rotateWebhookSecret(webhook.id)); })}
           >
-            {t("换密钥")}
+            {t("更换密钥")}
           </button>
           <button
             type="button"
             className="hob-btn hob-btn-sm hob-btn-danger-quiet wh-delete-btn"
             disabled={busy}
             onClick={() => {
-              if (!confirm(t("删掉「{name}」？发送方会立刻收到 404。", { name: webhook.name }))) return;
+              if (!confirm(t("删除「{name}」？发送方将立即收到 404。", { name: webhook.name }))) return;
               void act(() => deleteWebhook(webhook.id));
             }}
           >
@@ -777,7 +777,7 @@ export function WebhooksSection() {
     <>
       <PageHead
         title={t("Webhook")}
-        desc={t("别的程序往一个固定地址发一条 JSON，Hob 就按这里的设置给助手起任务或投消息。手机脚本、GitHub、路由器这些都能用。")}
+        desc={t("其他程序向固定地址发送一条 JSON 后，Hob 会按此处的设置为助手创建任务或发送消息。适用于手机脚本、GitHub、路由器等。")}
         actions={view && !creating ? (
           <button type="button" className="hob-btn hob-btn-primary" onClick={() => openCreate()}>
             {t("新建 Webhook")}
@@ -834,7 +834,7 @@ export function WebhooksSection() {
       {view && !visibleGroups.length && !allGroups.length && !view.webhooks.length && !creating ? (
         <Group>
           <div className="group-card wh-empty">
-            <div className="note">{t("还没有 Webhook。点右上角「新建 Webhook」，建完把地址和密钥填进发送方就行。")}</div>
+            <div className="note">{t("暂无 Webhook。请点击右上角「新建 Webhook」创建，再将地址和密钥填写到发送方。")}</div>
             <button type="button" className="hob-btn hob-btn-primary" onClick={() => openCreate()}>
               {t("新建 Webhook")}
             </button>
@@ -894,7 +894,7 @@ export function WebhooksSection() {
             aria-expanded={guideOpen}
             onClick={() => setGuideOpen((open) => !open)}
           >
-            <span className="disclosure-label">{t("发送方怎么写")}</span>
+            <span className="disclosure-label">{t("发送方配置示例")}</span>
             <Icon name="down" size={14} />
           </button>
           {guideOpen ? (
@@ -903,7 +903,7 @@ export function WebhooksSection() {
                 {t("往入站地址 POST，Bearer 模式把密钥放 Authorization: Bearer <密钥>；HMAC 模式用签名密钥对原始请求正文算 HMAC-SHA256，放 X-Webhook-Signature: sha256=<值>。")}
               </div>
               <div className="note">
-                {t("密钥通过本机 AES-256-GCM 密文保存在 webhooks.json（主密钥 0600 权限存于 webhook-key），磁盘不落明文；界面仅在新建、换密钥或切换鉴权方式时展示一次。")}
+                {t("密钥通过本机 AES-256-GCM 密文保存在 webhooks.json（主密钥 0600 权限存于 webhook-key），磁盘不落明文；界面仅在新建、更换密钥或切换鉴权方式时展示一次。")}
               </div>
               <div className="note">
                 {t("每条 Webhook 与每个助手都有独立的未完成任务并发上限（默认均为 3），防单源挤爆也防多源并发压垮助手。")}

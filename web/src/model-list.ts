@@ -39,8 +39,24 @@ export function groupByProvider(models: ModelInfo[]): { provider: string; models
   return groups;
 }
 
-/** 模型下拉的选项：可用模型；已经选了、后来又从可用模型里去掉的，照实列在最后，不显示成空。 */
-export function rosterOptions(roster: { ref: string }[], current: string | undefined, name: (ref: string) => string) {
-  const options = roster.map((entry) => ({ value: entry.ref, label: name(entry.ref) }));
-  return current && !roster.some((entry) => entry.ref === current) ? [...options, { value: current, label: t("{name}（不在可用模型里）", { name: name(current) }) }] : options;
+export const SHARED_PROVIDER = "hob-shared";
+export const isShared = (ref: string) => ref.startsWith(`${SHARED_PROVIDER}/`);
+
+/** 模型的名字。管理员撤掉的共用模型照实说停了，不把内部编号摆出来；列表还没取到时先用编号。 */
+export function modelName(ref: string, models: ModelInfo[] | undefined): string {
+  const found = models?.find((model) => model.ref === ref)?.name;
+  return found ?? (models && isShared(ref) ? t("{name}（已停止提供）", { name: ref.split("/").at(-1)! }) : ref);
+}
+
+/** 可用模型里现在真能用的。停了的共用模型还留在名单里等管理员放回来，但不能让人选：选了会改用别的模型。 */
+export function usableRoster<T extends { ref: string }>(roster: T[], models: ModelInfo[] | undefined): T[] {
+  return models ? roster.filter((entry) => models.some((model) => model.ref === entry.ref)) : roster;
+}
+
+/** 模型下拉的选项：现在能用的；已经选了、后来用不了或者从可用模型里去掉的，照实列在最后，不显示成空。 */
+export function rosterOptions(roster: { ref: string }[], current: string | undefined, models: ModelInfo[] | undefined) {
+  const options = usableRoster(roster, models).map((entry) => ({ value: entry.ref, label: modelName(entry.ref, models) }));
+  if (!current || options.some((option) => option.value === current)) return options;
+  const name = modelName(current, models);
+  return [...options, { value: current, label: models && isShared(current) && !models.some((model) => model.ref === current) ? name : t("{name}（不在可用模型里）", { name }) }];
 }

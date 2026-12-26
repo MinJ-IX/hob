@@ -130,8 +130,40 @@ function matchPairedBadge(src: string): { raw: string; text: string; tone: strin
   return { raw: m[0], text, tone: badgeToneName(typeof attrs.tone === "string" ? attrs.tone : undefined) };
 }
 
+/** 这段里写了正文的脚注，按出现的先后编号；没写正文的 [^…] 照原样（可能是正则）。 */
+const notes = new Map<string, number>();
+const written = new Set<string>();
+const noteNumber = (id: string) => notes.get(id) ?? notes.set(id, notes.size + 1).size;
+
 const markdown = new Marked({
+  hooks: {
+    preprocess(src) {
+      notes.clear();
+      written.clear();
+      for (const m of src.matchAll(/^\[\^([^\]\s]+)\]:/gm)) written.add(m[1]!);
+      return src;
+    },
+  },
   extensions: [
+    {
+      // marked 会把一个词的脚注正文当成链接地址吞掉，提前接住
+      name: "noteText", level: "block",
+      start(src) { return src.search(/^\[\^[^\]\s]+\]:/m); },
+      tokenizer(src) {
+        const m = /^\[\^([^\]\s]+)\]:[ \t]*([^\n]*(?:\n(?=[ \t]+\S)[^\n]*)*)(?:\n+|$)/.exec(src);
+        if (m) return { type: "noteText", raw: m[0], id: m[1], tokens: this.lexer.inlineTokens(m[2]!.replace(/\n[ \t]+/g, "\n")) };
+      },
+      renderer(token) { return `<p><sup>${noteNumber(String(token.id))}</sup> ${this.parser.parseInline(token.tokens!)}</p>\n`; },
+    },
+    {
+      name: "note", level: "inline",
+      start(src) { return src.indexOf("[^"); },
+      tokenizer(src) {
+        const m = /^\[\^([^\]\s]+)\]/.exec(src);
+        if (m && written.has(m[1]!)) return { type: "note", raw: m[0], text: m[1] };
+      },
+      renderer(token) { return `<sup>${noteNumber(String(token.text))}</sup>`; },
+    },
     {
       // 单独一行的自闭合 `<badge text="…"/>` 会被 CommonMark 的 HTML 块规则截走，提前接住按段落里的徽标渲染
       name: "cardBadgeBlock", level: "block",
@@ -184,7 +216,11 @@ const markdown = new Marked({
     },
   ],
   renderer: {
-    html(token) { return escapeHtml(token.text ?? ""); },
+    // 网页标签只认换行和上下标，其余照原样显示
+    html(token) {
+      const tag = /^\s*<(\/?)(br|sup|sub)\s*\/?>\s*$/i.exec(token.text ?? "");
+      return tag ? `<${tag[1]}${tag[2]!.toLowerCase()}>` : escapeHtml(token.text ?? "");
+    },
     image(token) {
       const href = (token.href ?? "").trim();
       if (!SAFE_IMAGE_SRC.test(href)) {
@@ -200,7 +236,9 @@ const markdown = new Marked({
       const highlighted = lang && highlightFn ? highlightFn(token.text, lang) : null;
       const body = highlighted ?? escapeHtml(token.text);
       const cls = highlighted ? ' class="hljs"' : "";
-      return `<div class="code-block">${head}<button type="button" class="code-copy" aria-label="${t("复制代码")}" title="${t("复制代码")}">${iconSvg("copy", 15)}</button><pre><code${cls}>${body}\n</code></pre></div>`;
+      const block = `<div class="code-block">${head}<button type="button" class="code-copy" aria-label="${t("复制代码")}" title="${t("复制代码")}">${iconSvg("copy", 15)}</button><pre><code${cls}>${body}\n</code></pre></div>`;
+      // 写完的图示由 Markdown 组件换成图；围栏没收尾的照旧是代码
+      return lang.toLowerCase() === "mermaid" && /\n[ \t]*(`{3,}|~{3,})\s*$/.test(token.raw) ? `<div class="md-diagram" data-source="${escapeHtml(token.text)}">${block}</div>` : block;
     },
   },
 });
@@ -230,6 +268,8 @@ export function renderInlineMarkdown(text: string): string {
 export function renderMarkdown(text: string, mentions?: string[]): string {
   const html = markdown.parse(text, { async: false, gfm: true, breaks: true }) as string;
   const linked = enhanceLinks(html)
+    // 序号是样式里数出来的，从几开始要写给它
+    .replace(/<ol start="(\d+)">/g, (_m, n: string) => `<ol start="${n}" style="counter-reset:n ${Number(n) - 1}">`)
     // 表格套一层：比栏宽时在框里左右滑，不把列挤成一字一行
     .replace(/<table>/g, '<div class="md-table"><table>').replace(/<\/table>/g, "</table></div>");
   return mentions?.length ? markMentions(linked, mentions) : linked;

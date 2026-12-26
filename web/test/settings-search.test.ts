@@ -75,7 +75,8 @@ describe("设置搜索", () => {
 
   it("按分区可代调性与搜索词生成主助手预填引导语", () => {
     const adjustable = SETTINGS_SECTIONS.filter((id) => isAssistantAdjustableSection(id));
-    expect(adjustable).toHaveLength(17);
+    expect(adjustable).toHaveLength(18);
+    expect(adjustable).toContain("remote-access");
     expect(adjustable).toContain("webhooks");
     expect(isAssistantAdjustableSection("apps")).toBe(false);
     expect(isAssistantAdjustableSection("about")).toBe(false);

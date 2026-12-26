@@ -36,9 +36,13 @@ import {
   type ProviderImportCandidate,
   type SourceFileFingerprint,
 } from "./imports.ts";
+import { DEFAULT_CONTEXT, DEFAULT_MAX_TOKENS, startMaxTokens } from "../../shared/model-defaults.ts";
+import { t } from "../../shared/i18n.ts";
 import { guessModelScores } from "../../shared/model-note.ts";
+import { sharedName } from "../../shared/service.ts";
 import { thinkingPlan } from "../../shared/thinking.ts";
-import { fitThinking, type ModelCatalog } from "./models.ts";
+import { fitThinking, SHARED_PROVIDER, type ModelCatalog } from "./models.ts";
+import { isHostHome } from "./user-context.ts";
 import {
   BLOCKED_SUBSCRIPTION_OAUTH_PROVIDERS,
   CUSTOM_UNSUPPORTED_APIS,
@@ -93,9 +97,6 @@ const DISCOVER_TIMEOUT_MS = 15_000;
 const IMPORT_PREVIEW_TTL_MS = 10 * 60 * 1000;
 const MAX_IMPORT_PREVIEWS = 32;
 const SLUG = /^[a-z0-9][a-z0-9._-]*$/;
-/** 兼容接口没填的元数据用这些值：引擎要求每个字段都有。 */
-const DEFAULT_CONTEXT = 128_000;
-const DEFAULT_MAX_TOKENS = 8_192;
 
 const STATIC_BUILTIN_PROVIDERS = builtinProviderCatalog.builtinProviders();
 const STATIC_BUILTIN_BY_ID = new Map(STATIC_BUILTIN_PROVIDERS.map((p) => [p.id.toLowerCase(), p]));
@@ -791,6 +792,8 @@ export interface ProviderServiceOptions {
   settings: SettingsStore;
   pi: PiHost;
   catalog: ModelCatalog;
+  /** models.dev 上这个模型单次最多能输出多少；不知道就是 undefined */
+  outputLimit?: (modelId: string) => Promise<number | undefined>;
   /** 测试注入假服务器 */
   fetchImpl?: typeof fetch;
   /** 测试注入可控时钟（默认 Date.now） */
@@ -1921,8 +1924,11 @@ export class ProviderService {
         models[id] = list;
       }
     }
+    const given = !isHostHome(this.options.home);
+    if (given) models[SHARED_PROVIDER] = this.thinkingViews(SHARED_PROVIDER, this.modelsOf({ kind: "builtin", id: SHARED_PROVIDER }, runtime), settings.models.thinking);
     return {
       providers: await this.views(runtime),
+      ...(given ? { given: { name: sharedName() } } : {}),
       ...(pluginSummary?.summaries.length ? { pluginProviders: pluginSummary.summaries } : {}),
       builtin,
       settings: this.settings.get(),
@@ -2290,6 +2296,21 @@ export class ProviderService {
     return rollbackIssues;
   }
 
+  /** 新加的、刚标上会推理的、把数清空的模型，没填「单次最多输出」就填一个起点，界面上看得到、能改。一直没填过的不动：有的服务商对超过上限的数直接报错。 */
+  private async withMaxTokens(next: ProviderSettings, existing: ProviderSettings | undefined): Promise<ProviderSettings> {
+    if (next.kind !== "custom") return next;
+    const before = new Map((existing?.kind === "custom" ? existing.models : []).map((model) => [model.id, model]));
+    return {
+      ...next,
+      models: await Promise.all(next.models.map(async (model) => {
+        const old = before.get(model.id);
+        if (model.maxTokens || (old && !old.maxTokens && (old.reasoning || !model.reasoning))) return model;
+        const maxTokens = startMaxTokens(model.reasoning, await this.options.outputLimit?.(model.id));
+        return maxTokens ? { ...model, maxTokens } : model;
+      })),
+    };
+  }
+
   /**
    * 新建或修改一个服务商（统一预检、CAS 写入、运行时生效与失败回滚）：
    * - 换 Key（含同源换 Key）、切换 OAuth/Key、换协议、换源/租户路径、改模型级协议或旧绑定失效时，
@@ -2301,8 +2322,8 @@ export class ProviderService {
   async put(id: string, body: unknown): Promise<ProvidersView> {
     return this.runSerialized(async () => {
       const validated = await this.validateProviderUpdate(id, body);
+      const next = await this.withMaxTokens(validated.next, validated.existing);
       const {
-        next,
         existing,
         existingBinding,
         existingBindingValid,

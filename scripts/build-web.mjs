@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { lstatSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { buildConnect } from "./build-connect.mjs";
 
 const rootDir = fileURLToPath(new URL("..", import.meta.url));
 const webDir = join(rootDir, "dist", "web");
@@ -17,3 +18,4 @@ try {
 
 const viteBin = join(rootDir, "node_modules", "vite", "bin", "vite.js");
 execFileSync(process.execPath, [viteBin, "build"], { cwd: rootDir, stdio: "inherit" });
+await buildConnect(webDir);

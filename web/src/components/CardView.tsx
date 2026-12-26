@@ -15,8 +15,10 @@ import { answerCard, openEmbeddedImage, saveCardValues } from "../store.ts";
 import { ApiError } from "../api.ts";
 import { appUrl } from "../base-url.ts";
 import { Markdown } from "./Markdown.tsx";
+import { fitWide } from "../fit-wide.ts";
 import { Icon, isIconName } from "../icons.tsx";
 import { AppEnvCard, AppInstallCard } from "./AppActionCards.tsx";
+import { SetupCard } from "./SetupCards.tsx";
 
 export { SHARE_COLORS };
 
@@ -47,12 +49,12 @@ function cardFailureText(error: unknown, action: "save" | "submit"): { message: 
   }
   if (status === 409) {
     return {
-      message: action === "save" ? t("卡片已经交过了，刚才的改动没存") : t("卡片已经交过了，这次操作没交上"),
+      message: action === "save" ? t("卡片已提交，刚才的修改未保存") : t("卡片已提交，此次操作未提交"),
       final: true,
     };
   }
-  const reason = status === 0 ? t("网络断了") : status >= 500 ? t("Hob 这边出错了") : t("服务端没收下这次改动");
-  return { message: action === "save" ? t("没保存上：{reason}", { reason }) : t("没交上：{reason}", { reason }), final: false };
+  const reason = status === 0 ? t("网络断了") : status >= 500 ? t("Hob 内部错误") : t("服务端未接受此次修改");
+  return { message: action === "save" ? t("保存失败：{reason}", { reason }) : t("提交失败：{reason}", { reason }), final: false };
 }
 
 function renderHobMarkdown({ text, className, inline }: CardMarkdownProps) {
@@ -113,6 +115,8 @@ export function CardView({
       />
     );
   }
+
+  if (record.setup) return <SetupCard record={record} fresh={fresh} itemId={itemId} bare={bare} readOnly={readOnly} className={className} />;
 
   const plugin = record.owner.type === "plugin";
   const isSecretCard = Boolean(record.secret);
@@ -211,11 +215,12 @@ export function CardView({
       onValuesChange={assistantMode ? handleValuesChange : undefined}
       onAction={handleAction}
       renderMarkdown={renderHobMarkdown}
+      markdownBadges
       renderIcon={renderHobIcon}
       messages={currentLocale() === "en" ? DEFAULT_CARD_MESSAGES : ZH_CARD_MESSAGES}
     />
   );
 
   if (bare) return body;
-  return <div className={`hov${fresh ? " enter" : ""}`} data-item-id={itemId}>{body}</div>;
+  return <div ref={fitWide} className={`hov${fresh ? " enter" : ""}`} data-item-id={itemId}>{body}</div>;
 }

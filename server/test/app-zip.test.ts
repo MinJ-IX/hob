@@ -65,7 +65,7 @@ describe("app zip export and local install", () => {
     const hob = makeHob();
     homes.push(hob);
     hob.runtime.apps.save(appRecord(dir));
-    const exported = exportAppZip(hob.runtime, "demo-app");
+    const exported = exportAppZip(hob.runtime, hob.runtime.apps.get("demo-app")!);
     const entries = readZip(exported.zip, { maxFileBytes: 1024 * 1024, maxTotalBytes: 20 * 1024 * 1024 });
     const names = entries.map((entry) => entry.name);
     expect(names).toEqual(["index.html", "server.mjs", "app.json"]);
@@ -74,7 +74,7 @@ describe("app zip export and local install", () => {
     expect(names).not.toContain(".env");
 
     writeFileSync(join(dir, "config.mjs"), "const token = 'github_pat_12345678901234567890';\n");
-    expect(() => exportAppZip(hob.runtime, "demo-app")).toThrow(/config\.mjs:1.*GitHub token/);
+    expect(() => exportAppZip(hob.runtime, hob.runtime.apps.get("demo-app")!)).toThrow(/config\.mjs:1.*GitHub token/);
   });
 
   it("rejects an absolute command path outside the app and keeps the preview config", async () => {
@@ -82,7 +82,7 @@ describe("app zip export and local install", () => {
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, "server.mjs"), "console.log('ok')\n");
     expect(relativizeCommand(`node ${join(dir, "server.mjs")}`, dir)).toBe("node server.mjs");
-    expect(() => relativizeCommand("node /tmp/missing-outside-app.mjs", dir)).toThrow(/应用目录外面/);
+    expect(() => relativizeCommand("node /tmp/missing-outside-app.mjs", dir)).toThrow(/应用目录之外/);
 
     const hob = makeHob();
     homes.push(hob);

@@ -5,7 +5,7 @@ import { ApiError, realApi } from "../api.ts";
 import { createMock } from "../mock.ts";
 import { renderMarkdown } from "../markdown.ts";
 
-vi.mock("../store.ts", () => ({ patchAssistant: vi.fn().mockResolvedValue(null), reindexKnowledge: vi.fn().mockResolvedValue({ ok: true }), loadKnowledge: vi.fn().mockResolvedValue(undefined), setNotice: vi.fn(), getKnowledgeEntry: vi.fn(), openFilePreview: vi.fn(), openSettings: vi.fn(), setSection: vi.fn() }));
+vi.mock("../store.ts", () => ({ getState: () => ({ me: null }), patchAssistant: vi.fn().mockResolvedValue(null), reindexKnowledge: vi.fn().mockResolvedValue({ ok: true }), loadKnowledge: vi.fn().mockResolvedValue(undefined), setNotice: vi.fn(), getKnowledgeEntry: vi.fn(), openFilePreview: vi.fn(), openSettings: vi.fn(), setSection: vi.fn() }));
 import { getKnowledgeEntry, openFilePreview, patchAssistant, reindexKnowledge, setNotice } from "../store.ts";
 import { openKnowledgeCitation } from "./Markdown.tsx";
 import { AssistantChoices, CollectionStatus, IndexRetry } from "./Knowledge.tsx";

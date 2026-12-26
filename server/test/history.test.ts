@@ -1,10 +1,10 @@
-import { writeFileSync, rmSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { Store } from "../src/store.ts";
 import { searchHistory } from "../src/history.ts";
 import { buildRouterTools } from "../src/router-tools.ts";
 import { createApp } from "../src/http.ts";
 import { makeHob } from "./helpers.ts";
+import { fileOf, rmSync, writeFileSync } from "./stored-files.ts";
 
 describe("收藏和历史搜索", () => {
   it("持久化收藏并搜索已关闭话题，多词、大小写、排序和上限", async () => {
@@ -22,7 +22,7 @@ describe("收藏和历史搜索", () => {
       expect(result.results).toHaveLength(50);
       expect(result.results[0].itemId).toBe("g-54");
       expect((await searchHistory(hob.runtime.store, { starred: true })).results[0].snippet).toBe("Greenhouse Report 1");
-      rmSync(hob.runtime.store.groupTimelineFile(topic.id));
+      rmSync(fileOf(hob.runtime.store.groupTimeline(topic.id)));
       expect((await searchHistory(hob.runtime.store, { starred: true })).total).toBe(1);
       hob.runtime.store.deleteStar(ref, "g-1");
       expect(new Store(hob.home).stars()).toEqual([]);
@@ -49,7 +49,7 @@ describe("收藏和历史搜索", () => {
   it("接口根据原消息存快照，并拒绝不存在的消息", async () => {
     const hob = makeHob({}, { memory: "off" });
     try {
-      const file = hob.runtime.store.routerFile("hob");
+      const file = fileOf(hob.runtime.store.routerLog("hob"));
       writeFileSync(file, `${JSON.stringify({ type: "custom", customType: "hob.user", id: "u-1", timestamp: "2026-01-01T00:00:00.000Z", data: { text: "种植记录" } })}\n`);
       const app = createApp(hob.runtime, { home: hob.home });
       const login = await app.request("/api/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ password: "test" }) });
@@ -67,7 +67,7 @@ describe("收藏和历史搜索", () => {
   it("bootstrap 返回 feedUnreadCount，items 返回当页 starredIds，/api/stars 支持按会话过滤", async () => {
     const hob = makeHob({}, { memory: "off" });
     try {
-      const file = hob.runtime.store.routerFile("hob");
+      const file = fileOf(hob.runtime.store.routerLog("hob"));
       writeFileSync(
         file,
         [
@@ -109,7 +109,7 @@ describe("收藏和历史搜索", () => {
     try {
       const userCardSyntax = '<card title="排班"><toggle name="shift" checked label="夜班"/></card>';
       const assistantCard = '<card title="排班" subtitle="下周轮班表" badge="待确认" tone="warning"><toggle name="shift" checked label="夜班"/><toggle name="backup" label="备勤"/></card>';
-      const file = hob.runtime.store.routerFile("hob");
+      const file = fileOf(hob.runtime.store.routerLog("hob"));
       writeFileSync(
         file,
         [

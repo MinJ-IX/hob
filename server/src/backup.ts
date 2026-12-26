@@ -1,5 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { Cron } from "croner";
 import {
   BACKUP_CATEGORIES,
@@ -36,6 +36,7 @@ import {
   type BackupTarget,
 } from "./backup-targets.ts";
 import { systemDir } from "./config.ts";
+import { userDb } from "./db.ts";
 import type { HobRuntime } from "./runtime.ts";
 import { readSecrets, writeSecret } from "./secrets.ts";
 import { readCurrentVersion } from "./update-check.ts";
@@ -48,7 +49,7 @@ export const BACKUP_S3_ACCESS_KEY_SECRET = "backup:s3AccessKey";
 export const BACKUP_S3_SECRET_KEY_SECRET = "backup:s3SecretKey";
 export const BACKUP_WEBDAV_PASSWORD_SECRET = "backup:webdavPassword";
 
-const STATE_FILE = "backup-state.json";
+const STATE_FILE = "system/backup-state.json";
 
 interface PersistedBackupState {
   lastSuccessAt?: string;
@@ -143,7 +144,7 @@ function missingFieldLabel(field: BackupMissingField): string {
 
 export class BackupService {
   private cron?: Cron;
-  private running = false;
+  running = false;
 
   constructor(
     private readonly runtime: HobRuntime,
@@ -159,26 +160,13 @@ export class BackupService {
     return this.runtime.settings.settings.general.timezone;
   }
 
-  private get statePath(): string {
-    return join(systemDir(this.home), STATE_FILE);
-  }
-
   private loadState(): PersistedBackupState {
-    if (!existsSync(this.statePath)) return {};
-    try {
-      const raw = JSON.parse(readFileSync(this.statePath, "utf8")) as Partial<PersistedBackupState>;
-      return raw && typeof raw === "object" ? raw : {};
-    } catch {
-      return {};
-    }
+    const raw = userDb(this.home).read<PersistedBackupState | null>(STATE_FILE, null);
+    return raw && typeof raw === "object" ? raw : {};
   }
 
   private saveState(state: PersistedBackupState): void {
-    const path = this.statePath;
-    mkdirSync(dirname(path), { recursive: true });
-    const tmp = `${path}.${process.pid}.tmp`;
-    writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`);
-    renameSync(tmp, path);
+    userDb(this.home).write(STATE_FILE, state);
   }
 
   envOverrides(): { target: boolean; path: boolean; password: boolean } {

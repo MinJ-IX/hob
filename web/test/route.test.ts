@@ -15,6 +15,12 @@ describe("地址 hash", () => {
     expect(parseRoute("#/knowledge").knowledge).toBe(true);
   });
 
+  it("登录卡的云桌面有自己的地址", () => {
+    expect(parseRoute("#/desktop/ap%201").login).toBe("ap 1");
+    expect(parseRoute("#/desktop").login).toBeUndefined();
+    expect(parseRoute("#/desktop/screen/s%201")).toEqual({ sel: null, settings: false, section: null, screen: "s 1" });
+  });
+
   it("动态是整页，地址可以恢复", () => {
     expect(routeHash({ page: "feed", section: null, sel: null, mobile: "list" }, false)).toBe("#/feed");
     expect(parseRoute("#/feed").feed).toBe(true);
@@ -137,5 +143,22 @@ describe("地址 hash", () => {
 
     expect(parseRoute("#/group/g-1/turn/gh-16").panel).toEqual({ kind: "turn", groupId: "g-1", assistantId: "", itemId: "gh-16" });
     expect(parseRoute("#/group/g-1/turn/current").panel).toBeUndefined();
+  });
+
+  it("密码页列表、新建、最近删除、详情路由及旧入口 #/plugins/vault 可以往返还原", () => {
+    expect(routeHash({ page: "settings", section: "passwords", sel: null, mobile: "list" }, false)).toBe("#/settings/passwords");
+    expect(parseRoute("#/settings/passwords")).toEqual({ sel: null, settings: true, section: "passwords" });
+
+    expect(routeHash({ page: "settings", section: "passwords", sub: { kind: "passwordNew" }, sel: null, mobile: "list" }, false)).toBe("#/settings/passwords/new");
+    expect(parseRoute("#/settings/passwords/new")).toEqual({ sel: null, settings: true, section: "passwords", passwordSub: { kind: "new" } });
+
+    expect(routeHash({ page: "settings", section: "passwords", sub: { kind: "passwordsDeleted" }, sel: null, mobile: "list" }, false)).toBe("#/settings/passwords/deleted");
+    expect(parseRoute("#/settings/passwords/deleted")).toEqual({ sel: null, settings: true, section: "passwords", passwordSub: { kind: "deleted" } });
+
+    expect(routeHash({ page: "settings", section: "passwords", sub: { kind: "passwordDetail", id: "vault-forum" }, sel: null, mobile: "list" }, false)).toBe("#/settings/passwords/vault-forum");
+    expect(parseRoute("#/settings/passwords/vault-forum")).toEqual({ sel: null, settings: true, section: "passwords", passwordSub: { kind: "detail", id: "vault-forum" } });
+
+    // 旧入口 #/plugins/vault 重定向到「设置 → 密码」
+    expect(parseRoute("#/plugins/vault")).toEqual({ sel: null, settings: true, section: "passwords" });
   });
 });

@@ -472,7 +472,7 @@ describe("StorageBackupSettingsSection", () => {
     expect(buttons).toContain("从备份文件恢复");
     expect(buttons).not.toContain("立即备份");
     expect(dom.container.textContent).not.toContain("旧的报错");
-    expect(dom.container.textContent).not.toContain("还没有备份记录");
+    expect(dom.container.textContent).not.toContain("暂无备份记录");
     expect(dom.container.textContent).not.toContain("30 天没用过的删");
 
     // 点击「设置备份」展开表单

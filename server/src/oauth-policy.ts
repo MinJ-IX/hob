@@ -18,6 +18,7 @@ import {
   writeSync,
 } from "node:fs";
 import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
+import { refuseInside } from "./network-proxy.ts";
 
 /** pi-ai 的 OAuth 自动刷新阈值：剩余 ≤ 5 分钟即触发刷新。 */
 export const OAUTH_REFRESH_THRESHOLD_MS = 5 * 60 * 1000;
@@ -77,6 +78,7 @@ export const NON_SUBSCRIPTION_BUILTIN_OAUTH_PROVIDERS: ReadonlySet<string> = new
 /** 插件/系统保留的服务商 ID，禁止自定义/内置手动配置或导入覆盖。 */
 export const RESERVED_PROVIDER_IDS: ReadonlySet<string> = new Set([
   "claude-bridge",
+  "hob-shared",
 ]);
 
 /** 静态保留的服务商 ID 前缀（覆盖 PUT、导入、恢复、加载与发现）。 */
@@ -353,6 +355,7 @@ export function validateProviderBaseUrl(raw: string): {
   if (url.hash) {
     throw new Error("服务地址不能包含片段（#）。");
   }
+  refuseInside(url);
   for (const [param, value] of url.searchParams) {
     const cleanParam = param.trim().toLowerCase();
     if (!ALLOWED_BASE_URL_QUERY_PARAMS.has(cleanParam)) {

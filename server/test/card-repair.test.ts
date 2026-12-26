@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
-import { readFileSync } from "node:fs";
 import type { HobEvent } from "../../shared/types.ts";
 import { deriveItems } from "../src/router.ts";
 import { makeHob, text, waitFor } from "./helpers.ts";
+import { fileOf, readFileSync } from "./stored-files.ts";
 
 // 一张拍板卡片写到最后一个条目时断了（引号没闭合、也没写 </card>），后面还有正文
 const BROKEN = [
@@ -47,7 +47,7 @@ describe("写坏的卡片在后台重写，原地换上", () => {
       // 界面上只有这一条回复，没有多出一条「重写」的消息；重写不进会话、不给模型留写法问题
       expect(hob.runtime.router.items("hob").items.filter((item) => item.kind === "assistant")).toHaveLength(1);
       expect(hob.faux.state.callCount).toBe(2);
-      const entries = readFileSync(hob.runtime.store.routerFile("hob"), "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
+      const entries = readFileSync(fileOf(hob.runtime.store.routerLog("hob")), "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
       expect(entries.some((entry) => entry.type === "custom_message" && entry.customType === "hob.context")).toBe(false);
       const reloaded = deriveItems(entries).find((item) => item.kind === "assistant" && item.text.includes("两家搬家公司"));
       expect(reloaded?.kind === "assistant" ? reloaded.text : "").toContain('value="860 元"');
@@ -63,10 +63,10 @@ describe("写坏的卡片在后台重写，原地换上", () => {
       hob.faux.setResponses([text(BROKEN), text("这张卡片我写不出来。")]);
       await hob.runtime.router.send("hob", { text: "搬家公司定哪家" });
       await hob.runtime.router.waitIdle("hob");
-      await waitFor(() => readFileSync(hob.runtime.store.routerFile("hob"), "utf8").includes("hob.context"));
+      await waitFor(() => readFileSync(fileOf(hob.runtime.store.routerLog("hob")), "utf8").includes("hob.context"));
       const reply = hob.runtime.router.items("hob").items.find((item) => item.kind === "assistant");
       expect(reply?.kind === "assistant" ? reply.text : "").toBe(BROKEN);
-      expect(readFileSync(hob.runtime.store.routerFile("hob"), "utf8")).toContain("卡片写到一半断了");
+      expect(readFileSync(fileOf(hob.runtime.store.routerLog("hob")), "utf8")).toContain("卡片写到一半断了");
     } finally {
       hob.close();
     }

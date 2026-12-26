@@ -10,10 +10,11 @@ import { Select } from "./Select.tsx";
 import { Seg } from "./SettingsParts.tsx";
 import { DelayedSkeleton } from "./Skeleton.tsx";
 import { PluginLogins, type LoginData } from "./PluginLogins.tsx";
-import { PluginIcon, pluginDescription, pluginName, PluginStatus } from "./Plugins.tsx";
+import { PluginIcon, PluginStatus } from "./Plugins.tsx";
 import { DeviceCodeLoginCard } from "./DeviceCodeCard.tsx";
+import { PluginHooks } from "./PluginHooks.tsx";
 import { approvePlugin, PluginProvidersSection, PluginUpdateApprovalBanner } from "./PluginProviders.tsx";
-import { hasProviderContribution, isUnofficialPlugin, pluginDetailText, pluginReviewedVersion, pluginUpdateVersion } from "./plugin-meta.ts";
+import { canSignIn, hasProviderContribution, isUnofficialPlugin, pluginDescription, pluginDetailText, pluginName, pluginReviewedVersion, pluginUpdateVersion } from "./plugin-meta.ts";
 
 export function InlineLinks({ text }: { text: string }) {
   return <>{text.split(/(\[[^\]]+\]\(https?:\/\/[^)]+\))/g).map((part, index) => {
@@ -172,7 +173,7 @@ export function FileField({ configured, onChange, disabled = false, id, "aria-re
   };
   return <div className="plugin-file">
     <button id={id} type="button" className="hob-btn plugin-btn-white" disabled={disabled} aria-required={ariaRequired} aria-invalid={ariaInvalid} aria-describedby={ariaDescribedBy} onClick={() => input.current?.click()}>{configured || name ? t("重新选择文件") : t("选择文件")}</button>
-    <span>{name ? t("已选 {name}，保存后生效", { name }) : configured ? t("已上传") : t("还没选文件")}</span>
+    <span>{name ? t("已选 {name}，保存后生效", { name }) : configured ? t("已上传") : t("尚未选择文件")}</span>
     <input ref={input} type="file" hidden disabled={disabled} onChange={(e) => { void pick(e.target.files?.[0]); e.target.value = ""; }} />
     {error ? <span className="badline" role="alert">{error}</span> : null}
   </div>;
@@ -374,15 +375,15 @@ export function PluginDetail({ id }: { id: string }) {
   const subtitle = item.plugin.source === "builtin" && hasList
     ? t("Hob 自带 · 存在这台机器上，加密保存")
     : unofficial
-      ? t("非官方 · 社区维护 · 我们审过的版本 {version}", { version: reviewed })
+      ? t("非官方 · 社区维护 · 已审核版本 {version}", { version: reviewed })
       : [publisher, origin, t("版本 {version}", { version: item.plugin.version })].filter(Boolean).join(" · ");
   const detailDesc = pluginDetailText(item.manifest, pluginDescription(item.manifest, id));
   const configFields = fields.length > 0 && !profileMode;
   const missingProfile = item.profiles?.find(candidate => candidate.missing.length);
   const missingProfileLabels = missingProfile ? fieldMissing(item.config, missingProfile.missing) : [];
   const missingText = missingProfile
-    ? t("「{name}」还差：{fields}。填好保存后自动连接。", { name: missingProfile.name, fields: missingProfileLabels.join("、") })
-    : missing.length ? t("还差：{fields}。填好保存后自动连接。", { fields: missing.join("、") }) : "";
+    ? t("「{name}」缺少：{fields}。填写并保存后自动连接。", { name: missingProfile.name, fields: missingProfileLabels.join("、") })
+    : missing.length ? t("缺少：{fields}。填写并保存后自动连接。", { fields: missing.join("、") }) : "";
 
   const save = async () => {
     const next = Object.fromEntries(Object.entries(values).filter(([key, value]) => !(activeConfig[key]?.sensitive && value === "")));
@@ -417,7 +418,7 @@ export function PluginDetail({ id }: { id: string }) {
     });
   };
   const removeProfile = (candidate: NonNullable<PluginView["profiles"]>[number]) => {
-    if (window.confirm(t("删除这个{title}？会删掉它的配置和密码。", { title: profileTitle }))) void run(() => deletePluginProfile(id, candidate.id));
+    if (window.confirm(t("删除这个{title}？其配置和密码将一并删除。", { title: profileTitle }))) void run(() => deletePluginProfile(id, candidate.id));
   };
   const renderField = ([key, field]: typeof fields[number]) => {
     const value = values[key] ?? (field.sensitive ? "" : field.value ?? "");
@@ -447,7 +448,7 @@ export function PluginDetail({ id }: { id: string }) {
       {field.type === "file" ? <FileField configured={Boolean(field.configured || field.value)} onChange={text => setValues({ ...values, [key]: text })} /> : <input className="field" type={field.sensitive ? "password" : field.type === "number" ? "number" : "text"} min={typeof field.min === "number" ? field.min : undefined} max={typeof field.max === "number" ? field.max : undefined} placeholder={field.sensitive && field.configured ? t("已填，留空不改") : undefined} value={String(value)} onChange={e => setValues({ ...values, [key]: field.type === "number" && e.target.value !== "" ? Number(e.target.value) : e.target.value })} />}
       {typeof field.description === "string" && <Description text={field.description} />}</label>;
   };
-  const serviceOAuth = item.services.filter(candidate => candidate.oauth?.declared);
+  const serviceOAuth = item.services.filter(canSignIn);
   const toolLogin = item.login;
   const toolLoginReady = Boolean(toolLogin) && (serviceStatus === "connected" || serviceStatus === "idle");
   const toolLoginSignedIn = toolLogin?.status?.signedIn === true || toolLogin?.status?.optional === true;
@@ -490,7 +491,7 @@ export function PluginDetail({ id }: { id: string }) {
   const statusBlock = serviceStatus === "connected" || serviceStatus === "idle" ? <div className="plugin-connection-top"><PluginStatus status={serviceStatus} />{toolSummary}<span className="sp" />{configButton}</div>
     : <div className="plugin-connection-top"><PluginStatus status={serviceStatus} /><span className="sp" />{serviceStatus === "error" ? <button className="hob-icon-btn plugin-retry" title={t("重试")} aria-label={t("重试")} onClick={() => void refresh()}><Icon name="retry" size={16} /></button> : serviceOAuth.length ? <button className="hob-btn hob-btn-primary" disabled={busy || missing.length > 0} onClick={() => connect(serviceOAuth[0]!.name)}>{serviceStatus === "needs_relogin" ? t("重新连接") : serviceStatus === "needs_login" ? t("登录") : tIn("动作", "连接")}</button> : null}</div>;
 
-  const assistantSection = <section className="plugin-section"><h2>{t("给哪些助手用")} <span className="plugin-state">{chosenSummary(assistants.filter(a => selected.includes(a.id)).map(a => a.name), assistants.length)}</span></h2><div className="plugin-assistants">{assistants.map(a => <button type="button" role="switch" aria-label={a.name} aria-checked={selected.includes(a.id)} className={`plugin-assistant${selected.includes(a.id) ? " selected" : ""}`} key={a.id} title={a.name} onClick={() => { const next = selected.includes(a.id) ? selected.filter(value => value !== a.id) : [...selected, a.id]; void run(() => patchPlugin(id, { assistants: next })); }}><Avatar assistantId={a.id} sprite={a.sprite ?? "hob"} size={40} />{selected.includes(a.id) ? <span className="avatar-check"><Icon name="check" size={11} /></span> : null}</button>)}</div></section>;
+  const assistantSection = <section className="plugin-section"><h2>{t("可用的助手")} <span className="plugin-state">{chosenSummary(assistants.filter(a => selected.includes(a.id)).map(a => a.name), assistants.length)}</span></h2><div className="plugin-assistants">{assistants.map(a => <button type="button" role="switch" aria-label={a.name} aria-checked={selected.includes(a.id)} className={`plugin-assistant${selected.includes(a.id) ? " selected" : ""}`} key={a.id} title={a.name} onClick={() => { const next = selected.includes(a.id) ? selected.filter(value => value !== a.id) : [...selected, a.id]; void run(() => patchPlugin(id, { assistants: next })); }}><Avatar assistantId={a.id} sprite={a.sprite ?? "hob"} size={40} />{selected.includes(a.id) ? <span className="avatar-check"><Icon name="check" size={11} /></span> : null}</button>)}</div></section>;
 
   return <div className="plugin-content">
     <div className="plugin-identity">
@@ -605,7 +606,7 @@ export function PluginDetail({ id }: { id: string }) {
     {item.autoLogins?.length ? <section className="plugin-section"><h2>{t("自动填写的网站")} <span className="plugin-state">{t("不用每次批准")}</span></h2><div className="plugin-list">{item.autoLogins.map((entry) => (
       <div className="plugin-tool" key={`${entry.host}:${entry.username}`}>
         <div className="tool-info"><div className="tool-name">{entry.host}</div><div className="tool-desc">{entry.username}</div></div>
-        <button className="plugin-link" disabled={busy} onClick={() => void run(() => removePluginLoginAuto(id, entry.host, entry.username))}>{t("改成每次问")}</button>
+        <button className="plugin-link" disabled={busy} onClick={() => void run(() => removePluginLoginAuto(id, entry.host, entry.username))}>{t("改为每次确认")}</button>
       </div>
     ))}</div></section> : null}
 
@@ -637,6 +638,7 @@ export function PluginDetail({ id }: { id: string }) {
       {toolErrors.map(toolError => <div className="plugin-tool-error" key={`${toolError.name}:${toolError.reason}`}>{toolError.name}: {toolError.reason}</div>)}
     </section> : toolErrors.length ? <div className="plugin-tool-errors">{toolErrors.map(toolError => <div className="plugin-tool-error" key={`${toolError.name}:${toolError.reason}`}>{toolError.name}: {toolError.reason}</div>)}</div> : null}
 
+    <PluginHooks hooks={item.hooks ?? []} />
     {!hasList && !dataOnly && (!hasProviders || tools.total > 0) ? assistantSection : null}
     {!!item.skills?.length && <section className="plugin-section"><h2>{t("技能")}</h2><div className="plugin-list">{item.skills.map(skill => <div className="plugin-tool" key={skill}>{skill}</div>)}</div></section>}
     {item.avatarSeries?.length ? <section className="plugin-section"><h2>{t("头像")} <span className="plugin-state">{t("只带数据，不运行代码")}</span></h2><div className="plugin-list">{item.avatarSeries.map(series => <div className="plugin-tool" key={series.id}>{series.errors.length ? <span className="plugin-tool-name">{series.name}</span> : <button type="button" className="rbtn plugin-tool-link" onClick={() => openAvatarSeries(series.id)}>{series.name}<Icon name="chev" size={13} /></button>}{series.errors.length ? <span className="plugin-series-errors">{series.errors.join("；")}</span> : null}</div>)}</div></section> : null}
