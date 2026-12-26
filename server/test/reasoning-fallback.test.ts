@@ -488,13 +488,15 @@ describe("溢出自动整理的兜底恢复与兜底也做不了时的用户提�
         await hob.runtime.router.waitIdle("hob");
       }
 
-      // 本轮对话触发 context_length_exceeded，溢出整理摘要被截断 -> 自动改用简版摘要并重试回复
+      // 本轮对话触发 context_length_exceeded，溢出整理摘要被截断（续写最多 2 次仍截断）-> 自动改用简版摘要并重试回复
       hob.faux.setResponses([
         () =>
           fauxAssistantMessage("", {
             stopReason: "error",
             errorMessage: 'API error (400): {"error":{"code":"context_length_exceeded","message":"maximum context length exceeded"}}',
           }),
+        () => fauxAssistantMessage("半截摘要", { stopReason: "length" }),
+        () => fauxAssistantMessage("半截摘要", { stopReason: "length" }),
         () => fauxAssistantMessage("半截摘要", { stopReason: "length" }),
         text("整理后已继续回复"),
       ]);
