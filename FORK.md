@@ -46,9 +46,10 @@
 - [#3 feat/custom-search](https://github.com/MinJ-IX/hob/pull/3) —— 自定义联网搜索
 - [#10 feat/compact-retry](https://github.com/MinJ-IX/hob/pull/10) —— 压缩摘要截断续写
 - [#9 feat/manual-compact](https://github.com/MinJ-IX/hob/pull/9) —— 主动压缩上下文
+- [#11 feat/feed-image-proxy](https://github.com/MinJ-IX/hob/pull/11) —— 动态卡片外链图代理
 
 ## 约定
 
 - 一条功能一个 `feat/*` 分支，PR 合入本 fork 的 `main`；不给上游开 PR。
-- 部署用 compose 从本仓库 `main` 源码 `docker build` 出镜像（如 `hob-fork:1.33.0`），`pull_policy: never`；数据在命名卷里，换镜像不动数据。
+- 部署用 compose 从本仓库 `main` 源码 `docker build` 出镜像（如 `hob-fork:2.0.0`），`pull_policy: never`；数据在命名卷里，换镜像不动数据。
 - 同步上游：`git fetch upstream && git merge upstream/main`，解决冲突后重新构建镜像。

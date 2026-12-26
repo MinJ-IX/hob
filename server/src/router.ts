@@ -3925,8 +3925,8 @@ export class RouterManager {
     const state = this.routers.get(sessionKey(assistantId, { groupId }));
     if (!state?.session?.isStreaming) return false;
     const cardChanges = this.peekCardValueChanges(assistantId, { groupId });
-    let fullText = `${text}${this.takeLapsedCards(state)}${cardChanges.text}`;
     this.expirePendingApprovals(assistantId, { groupId });
+    let fullText = `${text}${this.takeLapsedCards(state)}${cardChanges.text}`;
     const seesImages = Boolean(state.session.model?.input.includes("image"));
     const images = seesImages ? imageContents(this.runtime.home, this.safeImageFiles(files)) : [];
     if (files.length && !seesImages) {
